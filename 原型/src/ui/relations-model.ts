@@ -57,9 +57,10 @@ const MAX_INDENT = 3;
 
 /**
  * 项目页的对话列表：按开的先后，岔出去补的、接着学的紧跟在它来自的那段下面并缩进一层；
- * 来自的那段不在列表里（别的项目、已删）时不缩进，但照样标来历。
+ * 来自的那段不在列表里（别的项目、已删、在别的分组里）时不缩进，但照样标来历。
+ * newestFirst：顶层的按新开的在前排（下面缩进的仍按开的先后）。
  */
-export function taskRows(tasks: SessionSummary[]): TaskRow[] {
+export function taskRows(tasks: SessionSummary[], opts: { newestFirst?: boolean } = {}): TaskRow[] {
   const sorted = [...tasks].sort((a, b) => a.openedAt.localeCompare(b.openedAt));
   const ids = new Set(sorted.map((s) => s.sessionId));
   const out: TaskRow[] = [];
@@ -74,7 +75,8 @@ export function taskRows(tasks: SessionSummary[]): TaskRow[] {
     });
     for (const c of sorted) if (c.from?.loop === s.sessionId) visit(c, depth + 1);
   };
-  for (const s of sorted) if (s.from === undefined || !ids.has(s.from.loop)) visit(s, 0);
+  const roots = sorted.filter((s) => s.from === undefined || !ids.has(s.from.loop));
+  for (const s of opts.newestFirst === true ? roots.reverse() : roots) visit(s, 0);
   // 成环之类的坏数据：剩下的照原样平铺，不丢
   for (const s of sorted) visit(s, 0);
   return out;

@@ -6,6 +6,7 @@ import {
   ClipboardListIcon,
   FilePenLineIcon,
   GaugeIcon,
+  GitForkIcon,
   LayersIcon,
   LibraryIcon,
   ListTreeIcon,
@@ -23,6 +24,7 @@ import { CardEvidence } from './card-view.tsx';
 import { DisclosureView } from './disclosure-view.tsx';
 import { LoopView } from './loop-view.tsx';
 import { ClausePanel, PointPanel } from './m08-view.tsx';
+import { RelationsView } from './relations-view.tsx';
 import { ReviewPage } from './review-view.tsx';
 import { LearnedView, StateView, TeachingView } from './records-view.tsx';
 import { ToolsView } from './tools-view.tsx';
@@ -103,6 +105,8 @@ function View(props: { target: PanelTarget; loopId?: string | undefined }) {
       return <ToolsView key={t.name ?? ''} name={t.name} />;
     case 'disclosure':
       return <DisclosureView />;
+    case 'relations':
+      return <RelationsView />;
     case 'review':
       return <ReviewPage />;
     case 'practice':
@@ -210,6 +214,12 @@ function DevItems() {
         icon={<LayersIcon />}
         label={W.practice.reviewTitle}
         onClick={() => panel.show({ kind: 'practice' })}
+      />
+      <HomeItem
+        icon={<GitForkIcon />}
+        label={W.relations}
+        testId="nav-relations"
+        onClick={() => panel.show({ kind: 'relations' })}
       />
       <HomeItem
         icon={<GaugeIcon />}

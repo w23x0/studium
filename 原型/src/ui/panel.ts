@@ -17,6 +17,8 @@ export type PanelTarget =
   /** 教法（教学工具）：不给名字 = 列表；给名字 = 这一份的全文。 */
   | { kind: 'tools'; name?: string }
   | { kind: 'disclosure' }
+  /** 当前项目里学习之间的来龙去脉（开发者模式）。 */
+  | { kind: 'relations' }
   /** 候选与更正（书里的知识点上的补充、改动想法）。 */
   | { kind: 'review' }
   /** 练习里看到的（批 9）：常犯的错 + 这类题怎么想；summary 给了就展开那一份归纳。 */

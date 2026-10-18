@@ -1,7 +1,7 @@
 // 练习里看到的（批 9）：“常犯的错”（同一类错在两段以上的学习里出现，哪几段、哪几句，可跳回）与
-// “这类题怎么想”（据做完的练习写的归纳，先看头一句，点开看全文与依据）。依据面板与项目概览共用。
+// “这类题怎么想”（据做完的练习写的归纳，先看头一句，点开看全文与依据）。在依据面板里看（开发者模式的面板首页有入口）。
 import { useEffect, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon, LayersIcon, TriangleAlertIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, TriangleAlertIcon } from 'lucide-react';
 import type { ErrorPatternView, PracticeSummaryView } from '../../../shared/protocol.ts';
 import { cn } from '@/lib/utils';
 import { practiceApi } from '../../api-practice.ts';
@@ -39,47 +39,6 @@ export function PracticeReviewView(props: { summary?: string | undefined }) {
         )}
       </Section>
     </div>
-  );
-}
-
-/** 项目概览里的一节：有内容时才显示（两样都还没有就不占地方）。 */
-export function PracticeOverview() {
-  const p = useLoad('practice:patterns', () => practiceApi.errorPatterns());
-  const s = useLoad('practice:summaries', () => practiceApi.summaries());
-  const panel = usePanel();
-  const patterns = p.data?.patterns ?? [];
-  const summaries = s.data?.summaries ?? [];
-  if (patterns.length === 0 && summaries.length === 0) return null;
-  return (
-    <section data-testid="practice-overview" className="flex flex-col gap-3">
-      <div className="flex items-baseline gap-2 [&_svg]:size-4 [&_svg]:self-center">
-        <LayersIcon className="text-primary" />
-        <h2 className="font-medium">{WP.reviewTitle}</h2>
-        <button
-          type="button"
-          className="text-primary ms-auto text-xs hover:underline"
-          onClick={() => panel.show({ kind: 'practice' })}
-        >
-          {WP.summaryOpen}
-        </button>
-      </div>
-      <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
-        <Section title={WP.patterns}>
-          {patterns.length === 0 ? (
-            <div className="text-muted-foreground text-sm">{WP.patternsNone}</div>
-          ) : (
-            patterns.map((x) => <PatternItem key={x.label} pattern={x} />)
-          )}
-        </Section>
-        <Section title={WP.summaries}>
-          {summaries.length === 0 ? (
-            <div className="text-muted-foreground text-sm">{WP.summariesNone}</div>
-          ) : (
-            [...summaries].reverse().map((x) => <SummaryItem key={x.id} summary={x} />)
-          )}
-        </Section>
-      </div>
-    </section>
   );
 }
 

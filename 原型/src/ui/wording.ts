@@ -18,6 +18,34 @@ export const W = {
   // ── 项目页 ──
   projectHome: '项目概览', // 项目页（Overview）
   projectChat: '项目对话', // 主对话
+  openProjectChat: '打开项目对话',
+  projectInput: '说说你的打算，或点“下一步学什么”…',
+  /** 项目页顶部的进度（零的项不写）。 */
+  progress: (p: { closed: number; inProgress: number; unclosed: number }) =>
+    [
+      p.closed > 0 ? `学完 ${String(p.closed)} 段` : '',
+      p.inProgress > 0 ? `进行中 ${String(p.inProgress)}` : '',
+      p.unclosed > 0 ? `没学完 ${String(p.unclosed)}` : '',
+    ]
+      .filter((x) => x !== '')
+      .join(' · '),
+  /** 项目页的对话列表（按学习状态分组；其他 = 谈话、复盘、写产出）。 */
+  chats: '对话',
+  noChats: '还没有对话。在上面说说你的打算，或点“下一步学什么”。',
+  chatGroups: {
+    inProgress: '进行中',
+    unclosed: '没学完',
+    closed: '学完了',
+    other: '其他',
+  } as const,
+  chatGroupHints: {
+    inProgress: '正在学的，也算上先放一放的、等补完回来的',
+    unclosed: '没学完就先停下的：缺在哪、打算何时、从哪接上',
+    closed: '判断过你已经学会、你也确认了的',
+    other: '谈话、复盘、写产出',
+  } as const,
+  /** 进行中的那段现在的样子（小字）。 */
+  phase: { shelved: '先放一放', waitingFork: '等补完回来' } as const,
   /** 左栏对话列表里学习对话的来历。 */
   taskFrom: { fork: '岔出去补的', resume: '接着学的' } as const,
   goal: '想学的方向', // 方向目标
@@ -486,6 +514,7 @@ export const W = {
   // 学习之间的关系（来源、岔开、回来）
   relations: '学习之间的来龙去脉',
   relationsHint: '每段学习从哪来、中途岔开去补了什么、回来没有',
+  relationsNone: '这个项目里还没有中途岔开去补过。',
   origin: '从哪来',
   originCard: '从“下一步学什么”里选的',
   originFork: '从另一段学习里岔出来的',

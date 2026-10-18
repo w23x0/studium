@@ -2,12 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Thread } from '@/components/assistant-ui/thread';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { Button } from '@/components/ui/button';
-import {
-  ChevronLeftIcon,
-  LayoutGridIcon,
-  PanelRightCloseIcon,
-  PanelRightOpenIcon,
-} from 'lucide-react';
+import { ChevronLeftIcon, PanelRightCloseIcon, PanelRightOpenIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   AssistantRuntimeProvider,
@@ -274,7 +269,6 @@ export function App() {
                   tasks={tasks}
                   header={
                     <header className="flex h-12 shrink-0 items-center gap-2 px-4 text-sm">
-                      <span className="truncate font-medium">{W.projectHome}</span>
                       {panelButton}
                     </header>
                   }
@@ -290,18 +284,14 @@ export function App() {
                   key={current}
                   sessionId={current}
                   kind={currentSession?.kind ?? (current === projectId ? 'main' : 'loop')}
-                  title={
-                    current === projectId ? (project?.title ?? '') : (currentSession?.title ?? '')
-                  }
+                  title={current === projectId ? W.projectChat : (currentSession?.title ?? '')}
                   projectId={projectId}
                   projectTitle={project?.title ?? ''}
                   titleOf={titleOf}
                   isReview={isReview}
                   focus={focus?.sessionId === current ? focus : undefined}
                   headerExtra={panelButton}
-                  onOverview={() => setPage('overview')}
                   onError={fail}
-                  onBack={() => setCurrent(projectId)}
                   onProject={() => setPage('overview')}
                 />
               )}
@@ -344,10 +334,8 @@ function Conversation(props: {
   isReview: (id: string) => boolean;
   focus: Focus | undefined;
   headerExtra: ReactNode;
-  onOverview: () => void;
   onError: (e: unknown) => void;
-  onBack: () => void;
-  /** 顶部的项目名：回项目页。 */
+  /** 顶部的项目名、学完 / 谈完后的“回到项目”：回项目页。 */
   onProject: () => void;
 }) {
   const { sessionId, kind, onError, titleOf, isReview, focus } = props;
@@ -458,7 +446,7 @@ function Conversation(props: {
       ended ? (
         <EndedBar
           text={review !== undefined ? W.reviewEnded : '方向谈好了。'}
-          onBack={props.onBack}
+          onBack={props.onProject}
           backLabel={props.projectTitle}
         />
       ) : undefined
@@ -470,7 +458,7 @@ function Conversation(props: {
         titleOf={titleOf}
         running={running}
         onError={onError}
-        onBack={props.onBack}
+        onBack={props.onProject}
         projectId={props.projectId}
         projectTitle={props.projectTitle}
       />
@@ -478,32 +466,18 @@ function Conversation(props: {
   const header = (
     <div className="shrink-0">
       <header className="flex h-12 shrink-0 items-center gap-2 px-4 text-sm">
-        {!isMain && (
-          <>
-            <button
-              type="button"
-              className="text-muted-foreground hover:text-foreground flex items-center gap-1"
-              data-testid="crumb-project"
-              onClick={props.onProject}
-            >
-              <ChevronLeftIcon className="size-4" />
-              {props.projectTitle}
-            </button>
-            <span className="text-muted-foreground">/</span>
-          </>
-        )}
+        {/* 面包屑：项目名（点了回项目页） / 对话名 */}
+        <button
+          type="button"
+          className="text-muted-foreground hover:text-foreground flex min-w-0 shrink-0 items-center gap-1"
+          data-testid="crumb-project"
+          onClick={props.onProject}
+        >
+          <ChevronLeftIcon className="size-4" />
+          <span className="max-w-48 truncate">{props.projectTitle || W.projectHome}</span>
+        </button>
+        <span className="text-muted-foreground">/</span>
         <span className="truncate font-medium">{props.title}</span>
-        {isMain && (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground"
-            onClick={props.onOverview}
-          >
-            <LayoutGridIcon />
-            {W.projectHome}
-          </Button>
-        )}
         {props.headerExtra}
       </header>
       {side !== undefined && (

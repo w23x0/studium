@@ -10,6 +10,11 @@ const exe = process.env.PW_CHROMIUM_PATH;
 export default defineConfig({
   testDir: 'e2e',
   reporter: 'line',
+  // 项目页会新建项目、发消息：等主路径与左栏（共用一个数据目录）跑完再跑，免得互相影响
+  projects: [
+    { name: '基本', testIgnore: /项目页\.spec\.ts/ },
+    { name: '项目页', testMatch: /项目页\.spec\.ts/, dependencies: ['基本'] },
+  ],
   use: {
     baseURL: `http://127.0.0.1:${String(port)}`,
     ...(exe !== undefined ? { launchOptions: { executablePath: exe } } : {}),
