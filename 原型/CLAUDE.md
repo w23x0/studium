@@ -1,136 +1,86 @@
 # 原型 · 写代码的地图
 
-> 在 `原型/` 里写代码时读这页。产品结论与技术设计不在这里：设计以 `../docs/设计/` 为准（会话怎么跑看 `会话/`，
-> 存什么看 `记录/`），选型以 `../docs/设计/实现选型.md` 为准。
-> 进度看 `工单/README.md` 与 `工单/进度/`。
+> 在 `原型/` 里写代码时读这页。产品结论以 `../docs/设计/` 为准，选型以 `../docs/设计/实现选型.md` 为准；进度看 `工单/README.md`；界面怎么摆以 `界面说明.md` 为准。
+> 这页只写现在的样子。某样东西是哪张工单加的、为什么，查 `工单/`、`更新记录.md`、`提示词记录.md` 和 `git log`；标“试验中”的是还在等真用的。
 
-## 规矩（每次都适用）
+## 规矩
 
-- 改完跑 `npm run check`（类型 · lint · 格式）；不过不算完。Stop hook 也会跑它。
-- 不写自动测试、不用假模型（10-23 产品负责人定：假模型只证明程序按剧本走，证明不了真模型能用）；做完不专门验证，不截图、不另起服务、不跑真模型，出了问题产品负责人用到时会说（11-04）。
+- 改完跑 `npm run check`（类型 · lint · 格式；CI 和 Stop hook 跑同一条），不过不算完。不写自动测试、不用假模型、不另做验证（见根目录 `CLAUDE.md`）。
 - 模型 SDK 只能在 `src/core/model/` 的适配器里引用；界面与核心只经 `src/shared/` 相通。
-- 正本 JSONL 只追加、永不改写：不写任何改旧行、删行、重排的代码；格式升级只产出新文件或派生层。
+- 正本 JSONL 只追加：不写改旧行、删行、重排的代码；格式升级只产出新文件或派生层。记录类型只能加，不改旧字段的意思。
+- 读到不认的旧类型就跳过，不抛异常，文件不动。
 - 不写空 catch、不吞异常；确实要忽略的写明理由。
+- 工具名和参数名只能用英文（中文会被接口拒绝）；给模型看的说明可以用中文。
+- 改提示词（`src/core/prompts/`）每次记 `提示词记录.md`；使用者能感觉到的改动记 `更新记录.md`（见「正式使用中」）。
 
 ## 会话种类
 
-| 种类     | 日常叫法 | 提示词                                      | 何时开                                                                                                                                                                                                                                   |
-| -------- | -------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `main`   | 主对话   | `main.md`                                   | 一个项目一条，学习者在这里说话；开讨论串、给讨论串发话（W12 §3，照 Claude 项目的协调者）；不读本机、不在沙盒里跑                                                                                                                         |
-| `loop`   | 学习对话 | `loop.md`（`{{页面}}` 接 `loop-stream.md`） | 主对话 `start_thread` 开（W20 起只开这一种）；自己读记录，开场只定从哪接（#104 试验）；方向（学这个能做什么）由它判断何时主动谈；在沙盒里跑、能联网；结束照讨论串（`close_thread`，学习者也能在讨论串栏点），结束后能重开（W12 §2、W19） |
-| `import` | 导入处理 | `import.md`                                 | 导入的原件里有不是纯文字的文件、学过的要写总结、上传归哪边拿不准时程序在后台开（W11 试验；W12 §1.6 起它判归哪边、归谁）；界面不显示                                                                                                      |
+名单在 `src/shared/records.ts` 的 `CONVERSATION_KINDS`（提示词装载、`STUDIUM_PROFILES` 的键都从它取）。提示词在 `src/core/prompts/`：`project.md` 是各对话的分工，`main` `loop` 用 `{{项目}}` 接（`app.ts` 装载时替换）。
 
-种类名单在 `src/shared/records.ts` 的 `CONVERSATION_KINDS`（提示词装载从它取；`STUDIUM_PROFILES` 的可用键就是它，见 `src/core/model/profiles.ts`）。
+- `main` 主对话（`main.md`）：一个项目一条，学习者在这里说话；开讨论串、给讨论串发话（照 Claude 项目的协调者）；不读本机、不给内置工具、不在沙盒里跑。
+- `loop` 学习对话（`loop.md`，`{{页面}}` 接 `loop-stream.md`）：主对话 `start_thread` 开，讨论串都是它；自己读记录，开场只定从哪接（试验中）；在沙盒里跑、能联网；`close_thread` 或学习者在讨论串栏点结束，结束后再说话就重开。
+- `import` 导入处理（`import.md`）：导入的原件里有非纯文字文件、学过的要写总结、上传归哪边拿不准时，程序在后台开；判归哪边、归谁；界面不显示。
+- 旧种类（`talk` `guard` `nav` `state` `pedagogy` `retrieve` `output` `find` `editor`）的正本留在磁盘，索引跳过、界面不列；只有 `talk`（旧谈方向，里面有学习者的长期想法）模型还读（`src/core/goal.ts`）。
 
-磁盘上还有旧种类（`talk` `guard` `nav` `state` `pedagogy` `retrieve` `output` `find` `editor`）的正本：文件不动，派生索引跳过，界面不列。其中只有旧谈方向（`talk`）模型还读：里面有学习者的长期想法（`src/core/goal.ts`）。
+## 代码在哪
 
-## 目录
-
-| 路径                                  | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/shared/`                         | 正本记录类型（`records.ts`）、核心↔界面协议（`protocol.ts` `protocol-learned.ts`）、出处标记（`citation.ts`）、竖流学习页从正本算页面（`stream-page.ts`，W12 起唯一的学习页）、讨论串分组与“现在结束没有”（`threads.ts`：开着 / 已结束，W19）、学习页的组件（`screen.ts`）、左栏（`sidebar.ts`）、本地时间（`time.ts`）                                                                                                                                                                                                                                                                                                                              |
-| `src/core/log/`                       | 正本读写（`session-log.ts`，一个写者、只追加、fsync）与数据目录锁、数据版本（`data-dir.ts`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `src/core/model/`                     | 模型接口 `port.ts`（可选的 `quota()`：订阅额度，Claude / Codex 各自实现，W14）+ 适配器：`codex-app-server.ts`（Codex / GPT，配置与边界见 `Codex接入.md`）、`claude-agent-sdk.ts`（Claude；额度问 SDK 实验接口 `usage_EXPERIMENTAL_…` 并接流里的 `rate_limit_event`，只放内存）；`profiles.ts`（按会话类配模型与强度）、`sandbox-paths.ts`（沙盒里的路径）                                                                                                                                                                                                                                                                                            |
-| `src/core/main.ts` `app.ts`           | `main.ts` 读环境变量起服务；`app.ts` 组装核心：数据目录锁 → 派生索引 → 知识层 → Studium + Hub → 本地服务                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `src/core/hub.ts`                     | 会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `src/core/studium.ts`                 | 各会话的系统提示与工具：主对话（开讨论串、发话、读 / 列讨论串、改名、结束 / 重开、改自己上一条、表情）、讨论串之间（读主对话 / 别的讨论串、给主对话或别的讨论串发话）、讨论串结束（`close_thread`；学习者点结束 `endThread`；不是主对话结束的告诉主对话一声）、学习对话（整理学习者的话 `tidy_message`（W17）、页面工具；W16 起不再有 `read_project_chat`，主对话原文在只读区）、导入会话（判归哪边、mineru、交回）；删除讨论串、停止、改最后一句（W12）；讨论串都是学习对话；不是竖流开的旧学习只读                                                                                                                                                 |
-| `src/core/page/`                      | 学习页（W12 起竖流是唯一的学习页）：`store.ts` 组件的块与清单按指纹存 · `screens.ts` 学习者在组件上的操作（攒着 / 等回应立刻推）、组件报错、试跑、每轮附给学习对话的事、旧学习只读看的组件 · `stream-tools.ts` 页面工具 `read_page` `edit_page` `move_on_page` `remove_from_page` `bring_back` `put_component`；页面本身从正本算，纯函数在 `src/shared/stream-page.ts`（核心与界面共用；改动留以前的样子、文字里 `[[组件:名字]]` 嵌组件）                                                                                                                                                                                                            |
-| `src/core/sandbox.ts`                 | 沙盒：学习对话（工作区 + 只读区，每轮刷新；W16 起物理摆法 = 模型看到的 `只读/…`，工作区里有个 `只读` 链接指过去：说明、本次对话、学过的记录（按项目分目录、一次学习一个文件 = 头 + 整份原文，组件最新一版、索引按项目带距今多久）、主对话、跨次记录、项目说明、资料（`目录.md` + 指向正文的链接）；旧数据有才放：谈方向、方向，W20）、导入会话（只读原件、工作区 = 正文）；挡掉存密钥的位置（`denyRead`）；`localScope` 只用来判 `import_local` 的路径                                                                                                                                                                                               |
-| `src/core/cross-notes.ts`             | 跨次记录（W13，试验中）：`note_down` 的核对（出处行、学习者原话、替换 / 撤回的那条）与给模型看的清单（本项目每次学习的状态 + 学到哪 + 学习者说过的长期的话）；只读正本现算，按派生索引的 `sessionsWith` 只读有条目的会话                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `src/core/usage.ts`                   | 使用情况面板（W14 §4）：本项目各会话的四类 token 从正本现算（输入、缓存从 `model_raw` 助手消息的 `usage` 按消息 id 去重；输出取 `context_used.output` 算给那一轮的模型）；类型与 k / M / B 写法在 `src/shared/usage.ts`                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `src/core/learned.ts`                 | 学过的记录（每次学习的状态）与外部导入的指针（笔记、对话记录本身是资料，W11）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `src/core/sources.ts`                 | 原文与出处的视图与服务（资料浏览、全文检索、资料出处核对）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `src/core/uploads.ts`                 | 上传与分流（W9、W11、W12 §1.6）：存原样文件、按扩展名分；笔记、对话导出先按扩展名放、标待判（`classify`），由导入会话看内容判归哪边、归谁；两边都建成一份资料（学过的另加外部导入指针），记 `upload_routed`；主对话的 `import_local` 也从这里进                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `src/core/transcript.ts` `sidebar.ts` | 对话原文渲染（带行号）、左栏操作存放处                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `src/core/goal.ts`                    | 旧谈方向留下的（方向目标 `project_goal` 与谈方向对话的原文，索引不收，模型还读）；一次学习现在结束没有在 `src/shared/threads.ts`（`threadEnd`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `src/core/index/`                     | 派生索引（SQLite：会话列表、各会话有哪些类型的记录）；删掉可从正本重建                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `src/core/knowledge/`                 | 存放处：`materials.ts`（资料与外部导入存一处，每份带归属（学习者 / 项目），`ofProject` 按归属算本项目能读的；原件层 + 工作层（正文）+ 固定版本 + 来源与日期，`<数据>/资料/<资料 id>/`；读原文都经它；导入会话的 `mineru`）· `search.ts`（资料全文检索）· `chat-export.ts`（别处 AI 对话导出 → 逐条 md）· `jsonl.ts`                                                                                                                                                                                                                                                                                                                                  |
-| `src/core/http/`                      | 本地服务：只绑 127.0.0.1（手机经 `tailscale serve` 转进来，Host 认 `*.ts.net`）、口令、HTTP 命令 + SSE 事件、托管构建好的界面                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `src/core/prompts/`                   | 系统提示：`main` `loop`（+ `loop-stream`）`import`；`project.md` 是各对话的分工，`main` `loop` 用 `{{项目}}` 接（`app.ts` 装载时替换）；结构照 Claude 的系统提示（每段一个粗体小标题），每改一次记 `../提示词记录.md`                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `src/ui/`                             | 浏览器界面：React + Vite + assistant-ui；怎么摆以 `界面说明.md` 为准；`thread-model.ts` 是可单测的纯转换（讨论串卡片、改过的话、能不能改最后一句）；学习对话走 `components/learn/`（`stream-page.tsx` 竖流学习页：组件嵌进文字、改动标记、停止与改最后一句；不是竖流开的旧学习也在这里只读显示，W19），右栏讨论串 `threads-panel.tsx`（“⋯”里结束、删除；栏底“使用情况”）；右侧面板 `components/evidence/panel.tsx` 只剩资料与出处（点出处看那个文件那几行的文字，`components/sources/`）；额度与使用情况弹层 `components/usage/`（W14）；`route.ts` 地址里的“在哪”，`layout.ts` 窄屏，`theme.ts` 浅 / 深色，`files.ts` 上传用的文件类型 `PickedFile` |
-| `dist/`                               | 构建出来的界面（`npm start` 生成；不进 git）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `scripts/`                            | 检查命令、lint 一行格式、hooks、独立审查                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `工单/`                               | 原型改造工单与施工进度（`README.md`、`W1`–`W21`、`进度/`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+- `src/shared/`：正本类型 `records.ts`；核心↔界面协议 `protocol.ts` `protocol-learned.ts`；出处 `citation.ts`；学习页从正本算 `stream-page.ts`（核心与界面共用的纯函数）；讨论串分组与结束没有 `threads.ts`；组件 `screen.ts`；左栏 `sidebar.ts`；时间 `time.ts`；用量类型 `usage.ts`。
+- `src/core/main.ts` 读环境变量起服务；`src/core/app.ts` 组装：数据目录锁 → 派生索引 → 知识层 → Studium + Hub → 本地服务。
+- `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
+- `src/core/studium.ts`：各会话的系统提示与工具：主对话管讨论串的一套（开、发话、读、列、改名、结束 / 重开、改自己上一条、表情）、讨论串之间互读互发、`close_thread` / `endThread`、学习对话的 `tidy_message` 与页面工具、导入会话的判归与 mineru；删除讨论串、停止、改最后一句。
+- `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
+- `src/core/page/`：学习页：`store.ts` 组件的块与清单按指纹存；`screens.ts` 学习者在组件上的操作、组件报错、试跑、每轮附给学习对话的事；`stream-tools.ts` 页面工具（`read_page` `edit_page` `move_on_page` `remove_from_page` `bring_back` `put_component`）。文字里 `[[组件:名字]]` 嵌组件。
+- `src/core/sandbox.ts`：沙盒。学习对话 = 工作区（它自己的草稿）+ 只读区（每轮刷新，摆法见 `RO`：说明、本次对话、学过的记录、主对话、跨次记录、项目说明、资料目录；旧数据有才放谈方向）；导入会话 = 只读原件 + 可写正文、不联网；`denyRead` 挡存密钥的位置。
+- `src/core/cross-notes.ts`：跨次记录（试验中）：`note_down` 的核对，与给模型看的清单。
+- `src/core/learned.ts`：学过的记录与外部导入指针。`src/core/goal.ts`：旧谈方向留下的方向目标与原文（模型还读）。
+- `src/core/knowledge/`：`materials.ts` 资料存一处、每份带归属，读原文都经它；`search.ts` 全文检索；`chat-export.ts` 别处 AI 对话导出 → 逐条 md。
+- `src/core/uploads.ts`：上传与分流（按扩展名放、标待判，导入会话判归哪边，记 `upload_routed`；主对话的 `import_local` 也走这里）。`src/core/sources.ts`：原文与出处核对。
+- `src/core/usage.ts`：使用情况面板（四类 token 从正本现算）。`src/core/transcript.ts`：对话原文渲染（带行号）。`src/core/sidebar.ts`：左栏存放。
+- `src/core/index/`：派生索引（SQLite），删掉可从正本重建。`src/core/log/`：正本读写（一个写者、只追加、fsync）、数据目录锁与版本 `data-dir.ts`。
+- `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net`）、口令、HTTP 命令 + SSE 事件。
+- `src/ui/`：React + Vite + assistant-ui。学习页 `components/learn/stream-page.tsx`；右栏讨论串 `threads-panel.tsx`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
+- `scripts/`：检查、hooks、独立审查、备份、截图。`工单/`：工单与进度。`dist/`：构建产物，不进 git。
 
 ## 正本记录
 
-每个会话一个 `var/sessions/<会话 id>.jsonl`，一行一条，行号 = 文件行号 = 引用地址（`cited`、`cross_note` 的出处都靠它，这些文件只追加，不改写、不挪动）。类型见 `src/shared/records.ts`：
-`session_opened`（`page = 'stream'` = 竖流学习页；没有 = 更早的学习，只读）· `user_message`（`quotes` = 选中页面上几处再说的，带前后几个字）· `assistant_message` ·
-`model_raw`（适配层吐出的原始消息，含思考块）· `model_session`（续接凭据）· `model_used` · `context_opened`（当时实际给的系统提示词与工具）· `turn_failed`（服务交回的报错句记在 `notice`，不记成 `assistant_message`）·
-`program_fact` · `tool_call` · `sandbox_action`（沙盒里的读 / 写 / 跑命令）·
-`turn_context`（这一轮输入前附上的事，有才记：学习者停止了生成 / 删了讨论串、主对话新接上时的“现在几点 + 最近的消息”、学习对话攒着的组件操作；`forLine` 指那轮输入的行）·
-`project_title`（开头那行不改）· `task_opened` · 讨论串（`thread_closed` `thread_reopened` 结束与重开；`thread_closed.by` 有 `learner` = 学习者在讨论串栏点的；`thread_title` 自起标题）· `project_material`（项目资料）·
-`upload_routed`（上传的一份分到资料还是学过的、归谁，改判再记一条）· `material_owner`（资料改归属，W11）· `project_asked`（别的会话来问这个项目的主对话，记问答，不进它的上下文，W11 试验）· `project_instructions`（项目说明，每改一次一条，当前 = 最后一条）·
-学习页（`component_version` · `component_action`（学习者；`state` = 组件“现在的状态”，只留最后一次）· `component_error`；页面改动就是成功的页面工具 `tool_call`）·
-`context_used`（每轮跑完时主模型上下文多大、这一轮输出多少，所有会话，10-29 起；W14 起输入框下方显示最新一条，使用情况面板用它的 output）·
-W17（试验中）：`message_tidied`（学习对话对学习者一行话的整理，`line` 指那句，同一行以后写的为准；原话不动，渲染成 `整理（` 开头的一条）·
-W13（试验中）：`cross_note`（跨次记录的一条：学到哪 / 学习者说过的长期的话 / 撤回，记在写它的会话里，编号 = `会话 id:L行号`，改主意、撤回都是新记一条用 `replaces` 指旧的）·
-W12：`thread_message`（别的会话发来的话，带附上的学习者原话 `cited`，`reply` = 回话；W14 起 `attached` = 程序附给模型、不算对话原文的内容（开场的沙盒说明、项目说明、跨次记录、上次学习的整份原文），发给模型时排在学习者这次的话前面（按时间，#104 试验），`renderTranscript` 与给人、别的对话看的地方都不带）`thread_deleted`（学习者删了讨论串，记在主对话）`turn_stopped`（学习者点了停止）`message_edited`（学习者改最后一句 / 主对话改自己上一条）`message_reaction`（主对话回的表情）。
-加类型只能加，不改旧字段的意思。
+每个会话一个 `var/sessions/<会话 id>.jsonl`，一行一条；行号就是引用地址（`cited`、`cross_note` 的出处靠它），所以只追加、不改写、不挪动。类型以 `src/shared/records.ts` 为准，容易弄错的：
 
-旧数据：磁盘上还有早就不再产生的类型（`screen` `close_requested` `guard_verdict` `choice_card` …），程序不认，读到就跳过（不能抛异常），文件不动。程序还读的只有这几样：`loop_ended`（算已结束）、`subagent_result` 与 `user_message.replyTo`（旧学习的对话原文里有）、`project_goal`（方向目标，`src/core/goal.ts`）、没有 `attached` 的 `thread_message` 旧行（程序附的内容拼在 text 末尾，渲染时去掉）。
+- `thread_message.attached`：程序附给模型、不算对话原文的内容（开场的沙盒说明、项目说明、跨次记录、上次学习的整份原文），发给模型时排在学习者这次的话前面（试验中）；渲染原文、给别的对话看时都不带。没有 `attached` 的旧行，附的内容拼在 text 末尾，渲染时去掉。
+- `turn_context`：这一轮输入前附上的事，有才记（停止 / 删讨论串、主对话新接上时的“现在几点 + 最近的消息”、攒着的组件操作）；`forLine` 指那轮输入。
+- `turn_failed`：服务交回的报错记在 `notice`，不记成 `assistant_message`。
+- `context_opened` = 当时实际给的系统提示词与工具；`context_used` = 每轮跑完时上下文多大、输出多少；`model_raw` = 适配层的原始消息（含思考概要）；`model_session` = 续接凭据。
+- `message_tidied`（试验中）：学习对话对学习者一行话的整理，原话不动，同一行以后写的为准。`cross_note`（试验中）：编号 `会话 id:L行号`，改主意、撤回都新记一条，用 `replaces` 指旧的。
+- `session_opened.page = 'stream'` 是现行学习页；没有的是更早的学习，只读。
+- 程序还读的旧类型只有：`loop_ended`（算已结束）、`subagent_result` 与 `user_message.replyTo`（旧学习原文里有）、`project_goal`。
 
 ## 存放处
 
-| 路径（都在 `<数据>` = `STUDIUM_DATA`，默认 `原型/var/` 下）                                      | 内容                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions/<会话 id>.jsonl`                                                                       | 正本                                                                                                                                                                                                                               |
-| `资料/<资料 id>/`                                                                                | 资料与外部导入（W11，存一处）：`source.json`（种类 / 归属 / 学过的渠道 / 版本 / 日期 / 状态 / 处理过它的导入会话 / 待判 `classify`）· `原件/`（原样，不写）· `正文/`（工作层；仓库 = 固定提交的工作树）· `mineru/`（PDF 转换产物） |
-| `projects/<主对话 id>/上传/<上传 id>/`                                                           | 学习者上传的原样文件（文件夹保留相对路径）；分流后资料从这里建、学过的从这里拷                                                                                                                                                     |
-| `learned/imports.jsonl`                                                                          | 外部导入的指针（畅谈 = 会话行号，旧数据，W20 起不再写；笔记、对话记录 = `{ material }` 指向一份资料；删 = 追加一行）                                                                                                               |
-| `knowledge/` 下的 `state/` `pedagogy/` `output/` `objections/` `source-reports/` `source-notes/` | 旧数据：状态记录、教法记录、产出物、异议、资料报错、来源说明，留在磁盘、不再读                                                                                                                                                     |
-| `sandbox/<学习 id>/工作区` `sandbox/<学习 id>/只读`                                              | 学习对话的沙盒（工作区是它自己的草稿；只读区每轮重渲染，摆法见 `src/core/sandbox.ts` 的 `RO`）；旧数据：检索子代理的沙盒、区域图时代子代理的 `工作区/组件/`                                                                        |
-| `screens/<学习 id>/块/` `screens/<学习 id>/清单/`                                                | 学习页：组件的块（html）与组件清单按内容指纹存，第几版由正本说；旧数据：区域图时代的文字块、布局、屏幕清单；不进任何沙盒，第一版不回收                                                                                             |
-| `pages/<学习 id>/`                                                                               | 旧数据：10-26 的活页面，原样留着，不再写、不显示                                                                                                                                                                                   |
-| `ui/sidebar.jsonl`                                                                               | 左栏操作                                                                                                                                                                                                                           |
-| `teaching-tools/` `cache/pages/` `ui/learn-page.json`                                            | 旧数据：学习者自己的教学工具、原件页面渲染缓存等，留在磁盘、不再读                                                                                                                                                                 |
-| `token`                                                                                          | 核心口令（没给 `STUDIUM_TOKEN` 时第一次启动生成，之后重启不变；手机书签靠它）                                                                                                                                                      |
-| `index.sqlite`                                                                                   | 派生索引（删掉可从正本重建）                                                                                                                                                                                                       |
-| `data-version`                                                                                   | 数据目录版本，值是 `4`（3 → 4：资料与外部导入并到 `资料/`，W11）；旧版本启动时先备份再按迁移升级（见「正式使用与更新」）                                                                                                           |
+`<数据>` = `STUDIUM_DATA`，默认 `原型/var/`：
 
-## 命令
-
-| 命令                                                                  | 做什么                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm start`                                                           | 构建界面并启动核心；终端打印带口令的地址，浏览器打开它                                                                                                                                                               |
-| `npm run dev`                                                         | 只起核心（改代码自动重启）；界面另开 `npx vite`                                                                                                                                                                      |
-| `npm run check`                                                       | 类型 · lint · 格式，CI 跑同一条                                                                                                                                                                                      |
-| `npm run review [-- --dry-run]`                                       | 独立审查：全新上下文、换模型（默认 Sonnet）、只读，只报正确性与需求缺口                                                                                                                                              |
-| `npm run backup`                                                      | 把数据目录整份拷到 `<数据>-备份/<时间>/`（不拷派生索引与缓存）                                                                                                                                                       |
-| `npm run screenshot -- <地址> <图.png> [--dark] [--width=…] [--full]` | 给界面截一张图，产品负责人要 agent 看时才用；服务先在拷贝的数据上起好（拷时去掉 `.lock`）；本机 fontconfig 把中文无衬线配到等宽的 Maple Mono，截图里的字体不一定是产品负责人浏览器里的样子，字体以产品负责人那边为准 |
-
-环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex`，默认 `claude`；首次默认值，已有界面保存的内核选择优先）·
-`STUDIUM_CLAUDE_MODEL`（Claude 全局默认模型）· `STUDIUM_CODEX_MODEL`（Codex 全局默认模型；不填用账号返回的默认模型）·
-`STUDIUM_CODEX_BIN`（可选，Codex 可执行文件路径，默认 `codex`）·
-`STUDIUM_PROFILES`（按会话类覆盖模型 / 强度的 JSON，可用键 = 会话种类，如 `{"loop":{"effort":"max"}}`；
-默认见 `src/core/model/profiles.ts`）· `STUDIUM_DATA`（默认 `原型/var/`）· `STUDIUM_PORT`（默认 4317）· `STUDIUM_TOKEN` ·
-`MINERU_TOKEN`（加 PDF 资料时经 `../书库处理/` 的 MinerU 转换要用）。
-
-工具名和参数名只能用英文（中文会被接口拒绝）；给模型看的说明可以用中文。
+- `sessions/` 正本；`index.sqlite` 派生索引；`token` 核心口令（首次启动生成，之后不变，手机书签靠它）；`data-version` 数据版本（当前 `4`）。
+- `资料/<资料 id>/`：`source.json`（种类、归属、版本、日期、状态、待判）· `原件/`（原样，不写）· `正文/`（工作层）· `mineru/`（PDF 转换产物）。
+- `projects/<主对话 id>/上传/<上传 id>/`：上传的原样文件。`learned/imports.jsonl`：外部导入指针（删 = 追加一行）。
+- `sandbox/<学习 id>/工作区`、`只读`；`screens/<学习 id>/块/`、`清单/`（组件按指纹存，第几版由正本说）。
+- `ui/sidebar.jsonl`：左栏操作。
+- 旧数据，留在磁盘、不再读：`knowledge/` 下的 `state/` 等、`pages/`、`teaching-tools/`、`cache/pages/`、`ui/learn-page.json`。
 
 ## 真模型
 
-Codex / GPT 的配置、续接、执行环境与验证边界见 [`Codex接入.md`](Codex接入.md)；设置中选择内核，首次启动默认仍是下面的 Claude；对话输入区选择模型 / 强度并查看上下文。登录入口与配置优先级同见该文档。
+- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。
+- Codex / GPT：见 `Codex接入.md`。设置里选内核，首次默认 Claude。
 
-走产品负责人本机的 Claude 订阅：本机先用 `claude` 登录一次，再 `npm start`。Agent SDK 不读 CLAUDE.md 与设置
-（`settingSources: []`）、系统提示用我们自己的；思考概要（`display: 'summarized'`）存进 `model_raw`，导出上下文时看，学习页的过程记录也显示（11-06 试验，`src/ui/process-model.ts`）。学习对话开六个内置工具（通用读写、搜索、命令）并套沙盒，另放开 WebSearch / WebFetch（W12 §2；沙盒里的命令照旧不联网）；导入会话同样带沙盒（只读原件、可写正文、不联网）；主对话不读本机、不给内置工具（W12 §3.2）。会话之间发话走 `hub.message`：马上返回，对方这一轮跑完回的话送回发话方；不再用 SDK 中途插话，学习者生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥（`MINERU_TOKEN` 等）不进模型那边的环境。它自己的会话文件存在
-`~/.claude/projects/` 下以数据目录命名的文件夹里，只作续接用；我们的正本是 `var/sessions/*.jsonl`。
+## 命令与环境
 
-## 本机试用
+- `npm start` 构建界面并起核心 · `npm run dev` 只起核心（界面另开 `npx vite`）· `npm run check` · `npm run review [-- --dry-run]` 独立审查（全新上下文、默认 Sonnet、只读，只报正确性与需求缺口）· `npm run backup` 整份拷数据目录 · `npm run screenshot -- <地址> <图.png> [--dark] [--width=…] [--full]`（产品负责人要 agent 看时才用；服务在拷贝的数据上起，拷时去掉 `.lock`；本机中文字体配成等宽的 Maple Mono，与产品负责人的浏览器不同）。
+- 环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex`，界面保存的选择优先）· `STUDIUM_CLAUDE_MODEL` · `STUDIUM_CODEX_MODEL` · `STUDIUM_CODEX_BIN` · `STUDIUM_PROFILES`（按会话种类覆盖模型 / 强度的 JSON，如 `{"loop":{"effort":"max"}}`，默认见 `profiles.ts`）· `STUDIUM_DATA` · `STUDIUM_PORT`（默认 4317）· `STUDIUM_TOKEN` · `MINERU_TOKEN`。
+- 新装：`npm ci`；Linux 要装 `bubblewrap` `socat`（没装学习对话与导入会话一开就失败）；PDF 资料要 `MINERU_TOKEN` 与 `pdfinfo`。
 
-1. `cd 原型 && npm ci`；本机 `claude` 登录过一次；Linux 还要装 `bubblewrap` 与 `socat`（`sudo apt install bubblewrap socat`），没装时学习对话与导入会话一开就失败（沙盒起不来），macOS 不用装。
-2. `npm start`，打开终端打印的地址。
-3. 主对话里说想学什么 → 它开学习对话的讨论串（卡片在对话里；学这个能做什么、往哪走也在这里谈；学习对话先自己读以前的记录再开口；模型的工作区在 `var/sandbox/<学习 id>/工作区/`，是它自己的草稿）→ 学习对话觉得差不多了在话里说，学习者说可以或说不学了它才结束（也可在讨论串栏“⋯”里点结束）→ 主对话收到一声“结束了”；结束的学习再说话就重开。
-4. 资料把文件 / 文件夹拖进项目对话的输入框上传（10-29 起没有项目页，网页链接、代码仓库的手动加入口也没了）；PDF 要先配 `MINERU_TOKEN`，本机装 `pdfinfo`（poppler-utils）；学习者给本机路径时主对话用 `import_local` 让程序拷进来。
+## 正式使用中
 
-## 正式使用与更新（10-23 起）
+产品负责人在拿原型真学，数据不能删掉重来。
 
-产品负责人开始拿原型真学，数据不能再“删掉重来”。规矩如下，不加发版流程：
-
-| 规矩           | 做法                                                                                                                                                                                                                                                                 |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 数据不丢       | 改了记录形状（`src/shared/records.ts`、各存放处的行格式、目录结构）就把 `DATA_VERSION` 加一，并在 `src/core/log/data-dir.ts` 的 `MIGRATIONS` 写这一步迁移；启动时程序先整份备份到 `<数据>-备份/` 再升级。只加可选字段、读侧兼容旧行的，不算改形状                    |
-| 改了什么有处查 | 合进 `main` 的改动只要使用者能感觉到（新功能、行为变了、要重新登录 / 装东西、数据升级），在 `更新记录.md` 最上面加一行；纯重构、文档不记                                                                                                                             |
-| 更新怎么做     | 本机：`git pull` → `npm ci`（依赖变了才需要）→ `systemctl --user restart studium`；想保险先 `npm run backup`                                                                                                                                                         |
-| 核心怎么跑着   | 10-28 起由用户级 systemd 托管（`~/.config/systemd/user/studium.service`，跑 `npm start`，开机自起、崩了重启；额外环境变量放 `~/.config/studium.env`）；日志与带口令的地址看 `journalctl --user -u studium`；别再在终端另起 `npm start`（数据目录锁会挡住后起的那个） |
-| 手机上用       | 手机开 Tailscale，打开 `https://w23x.taild165aa.ts.net/?token=<var/token 里的口令>`（`tailscale serve` 把 443 转到本机 4317，设置重启后还在）；不上公网                                                                                                              |
+- 核心由用户级 systemd 跑（`~/.config/systemd/user/studium.service`，额外变量在 `~/.config/studium.env`）；日志与带口令的地址看 `journalctl --user -u studium`；不要另起 `npm start`（数据目录锁会挡住后起的那个）。
+- 更新：`git pull` → `npm ci`（依赖变了才要）→ `systemctl --user restart studium`；保险先 `npm run backup`。
+- 改了记录形状（`records.ts`、存放处的行格式、目录结构）：`DATA_VERSION` 加一，在 `src/core/log/data-dir.ts` 的 `MIGRATIONS` 写这一步迁移；启动时程序先整份备份到 `<数据>-备份/` 再升级。只加可选字段、读侧兼容旧行的不算。
+- 使用者能感觉到的改动（新功能、行为变了、要重新登录 / 装东西、数据升级）在 `更新记录.md` 最上面加一行；纯重构、文档不记。
+- 手机：开 Tailscale，打开 `https://w23x.taild165aa.ts.net/?token=<var/token 里的口令>`，不上公网。
