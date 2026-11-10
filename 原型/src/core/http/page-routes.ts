@@ -92,10 +92,11 @@ export async function pageFileRoute(
     'access-control-allow-origin': '*',
     'x-content-type-options': 'nosniff',
     'cache-control': at !== null ? 'max-age=31536000, immutable' : 'no-store',
+    // 每个页面文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
+    'content-security-policy': policy(req.headers.host ?? '', loopId, key),
   };
   if (path === PAGE_ENTRY) {
     body = Buffer.from(withRuntime(body.toString('utf8')), 'utf8');
-    headers['content-security-policy'] = policy(req.headers.host ?? '', loopId, key);
   }
   res.writeHead(200, headers);
   res.end(body);
@@ -124,7 +125,8 @@ function withRuntime(html: string): string {
 
 /**
  * 内容安全策略：小窗不同源，'self' 靠不住，按请求的 Host 写明本机地址（经 tailscale 来的是 https，本机是 http，两样都写）。
- * 只放这次学习的页面路径与 /page-lib/；不联网、不能调核心的接口。
+ * 只放这次学习的页面路径与 /page-lib/：取不到网上的资源、发不出网络请求、不能调核心的接口。
+ * 管不到的一处：小窗里的脚本或链接把小窗自己导航到外部地址（策略不管导航）；页面是我们自己的模型写的，提示词里写明不放外链。
  */
 function policy(host: string, loopId: string, key: string): string {
   const origins = host === '' ? [] : [`http://${host}`, `https://${host}`];

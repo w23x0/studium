@@ -75,7 +75,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     return ok([what, ...notes, browser].join('\n'));
   };
 
-  return [
+  const tools: ToolSpec[] = [
     {
       name: PAGE_TOOLS.read,
       description:
@@ -121,6 +121,9 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         if (from !== undefined) {
           const got = await readFrom(o, loopId, from);
           if (typeof got === 'string') return err(got);
+          if (!binary && !isText(got)) {
+            return err(`${from} 不是文字文件，不能拷成 ${path}；图片用图片的扩展名。`);
+          }
           bytes = got;
         } else {
           if (binary) return err(`${path} 是图片，只能用 from 从工作区拷来。`);
@@ -222,6 +225,17 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
       },
     },
   ];
+  // 同一次学习的页面工具一个一个跑：读现状 → 算新内容 → 记一行之间不能插进另一次改动，
+  // 否则并行的两次调用里后记的会整份盖掉先记的。
+  let queue: Promise<unknown> = Promise.resolve();
+  return tools.map((t) => ({
+    ...t,
+    run: (a) => {
+      const r = queue.then(() => t.run(a));
+      queue = r.catch(() => undefined);
+      return r;
+    },
+  }));
 }
 
 /** from：工作区里的相对路径或 只读/… 路径（也认绝对路径）；解开链接后要在能拷的范围里。 */
@@ -310,6 +324,18 @@ function listing(files: Files): string {
     x === PAGE_ENTRY ? -1 : y === PAGE_ENTRY ? 1 : x.localeCompare(y),
   );
   return `页面上的文件（入口 ${PAGE_ENTRY}）：\n${paths.map((p) => `- ${p}`).join('\n')}`;
+}
+
+/** 合法的 UTF-8 文字、没有 NUL：文字类的页面文件之后要按文字读、改。 */
+function isText(b: Buffer): boolean {
+  if (b.includes(0)) return false;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(b);
+    return true;
+  } catch {
+    // 解不出来就是不合法的 UTF-8，按“不是文字”回给模型
+    return false;
+  }
 }
 
 function size(n: number): string {

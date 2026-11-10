@@ -25,6 +25,7 @@ import type {
   UploadsResponse,
 } from '../../shared/protocol.ts';
 import type { MessageQuote } from '../../shared/records.ts';
+import { checkPagePath } from '../../shared/page-env.ts';
 import type { QuotaResponse, UsageResponse } from '../../shared/usage.ts';
 import { MAX_UPLOAD_BYTES } from '../uploads.ts';
 import { NotFoundError, type Hub } from '../hub.ts';
@@ -629,6 +630,7 @@ function parseQuote(raw: unknown): MessageQuote | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const q = raw as {
     line?: unknown;
+    file?: unknown;
     text?: unknown;
     component?: unknown;
     before?: unknown;
@@ -641,7 +643,9 @@ function parseQuote(raw: unknown): MessageQuote | undefined {
       ? q.component.slice(0, 100)
       : undefined;
   if (text === undefined && component === undefined) return undefined;
+  const file = typeof q.file === 'string' ? checkPagePath(q.file) : undefined;
   return {
+    ...(typeof file === 'string' ? { file } : {}),
     ...(typeof q.line === 'number' && Number.isInteger(q.line) ? { line: q.line } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(component !== undefined ? { component } : {}),
