@@ -32,7 +32,7 @@ function describeGoal(g: ProjectGoal): string {
 
 /** 给模型看的一段（主对话的 list_learned、学习对话只读区的 方向.md）：标明是旧记录、哪天谈定的。 */
 export function oldGoalBlock(g: ProjectGoal): string {
-  return `以前单开谈方向时定下的方向（旧记录，谈定于 ${localMinute(g.at)}；之后学习者的想法看跨次记录和对话原文）：\n${describeGoal(g)}`;
+  return `以前单开谈方向时定下的方向（旧记录，谈定于 ${localMinute(g.at)}；之后学习者的想法看学习者记忆和对话原文）：\n${describeGoal(g)}`;
 }
 
 /** 一次旧的谈方向对话。 */

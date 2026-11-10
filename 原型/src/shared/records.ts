@@ -16,8 +16,11 @@ export interface SessionOpened {
   parent?: string;
   /** 挂在父会话的哪一行下（讨论串 → 主对话里那条学习者消息）。 */
   anchorLine?: number;
-  /** 竖流学习页：页面从正本放一遍算出来（src/shared/stream-page.ts）；W12 起新开的都是。没有 = 更早的学习，只读。 */
-  page?: 'stream';
+  /**
+   * 学习页：`env` = 可编辑的标准学习环境（W23 起新开的都是；页面文件按 page_change 重放，src/shared/page-env.ts）；
+   * `stream` = W12–W22 的竖流（从正本放一遍算出来，src/shared/stream-page.ts），W23 起只读；没有 = 更早的学习，只读。
+   */
+  page?: 'stream' | 'env';
 }
 
 export interface UserMessage {
@@ -30,9 +33,13 @@ export interface UserMessage {
   quotes?: MessageQuote[];
 }
 
-/** 学习者选中的页面上的一处：某一行里的一段原文，或一个组件（组件名 = 主模型起的名字）。 */
+/**
+ * 学习者选中的页面上的一处：竖流页 = 某一行里的一段原文，或一个组件（组件名 = 主模型起的名字）；
+ * 标准学习环境（W23）= 某个页面文件里的一段（file = 页面文件路径；当时的样子按那句话的行号重放）。
+ */
 export interface MessageQuote {
   line?: number;
+  file?: string;
   text?: string;
   component?: string;
   /** 选中那段前后各几个字（11-05 起，#92）：同一行里同样的字出现几次时，靠它认是哪一处。 */
@@ -294,6 +301,7 @@ export type LogRecord =
   | ComponentVersion
   | ComponentAction
   | ComponentError
+  | PageChange
   | ContextUsed
   | MaterialOwnerChanged
   | ProjectAsked
@@ -320,7 +328,7 @@ export interface ThreadMessage {
   cited?: { session: string; line: number; at: string; text: string }[];
   reply?: true;
   /**
-   * 程序附给模型、不算对话原文的内容（W14 §1.2：开场的沙盒说明、项目说明、跨次记录、上次学习的原文）。
+   * 程序附给模型、不算对话原文的内容（W14 §1.2：开场的沙盒说明、现在；W22 起是记忆的总索引与最近的经历条目，之前是项目说明、跨次记录、上次学习的原文）。
    * 发给模型时接在 text 和 cited 后面；对话原文（renderTranscript）、给人和别的对话看的地方都不带，免得一层套一层。
    * 旧记录没有这一项，程序附的小段在 text 里，照旧。
    */
@@ -435,6 +443,20 @@ export interface ComponentError {
   component: string;
   version: number;
   message: string;
+}
+
+/**
+ * 标准学习环境的页面文件改了（W23）：一次工具调用（或开场的起始工程）一行。内容按指纹存在
+ * `<数据>/screens/<学习 id>/文件/`；hash 为 null = 删了这个文件。按行号放一遍就是那一刻的页面（src/shared/page-env.ts）。
+ */
+export interface PageChange {
+  type: 'page_change';
+  at: string;
+  /** start = 起始工程；model = 学习对话的页面工具。 */
+  by: 'start' | 'model';
+  files: { path: string; hash: string | null }[];
+  /** 学习对话要学习者看到前后对比（只对 .md 起作用：比这次回答开始前的样子）。 */
+  compare?: true;
 }
 
 /** 带行号的记录；行号从 1 开始，等于 JSONL 文件里的行。 */

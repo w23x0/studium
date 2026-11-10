@@ -1,8 +1,9 @@
-// 学习页（会话/学习对话.md §11）：一次学习只有一条上下文，学习者眼前是一份从上往下的页面（竖流，stream-page.tsx）。
-// 不是竖流开的旧学习也在竖流里只读显示：文字按时间排，组件显示最后一版（W19）。
+// 学习页（会话/学习对话.md §11）：一次学习只有一条上下文。W23 起新开的是标准学习环境（env-page.tsx：页面 + 对话栏）；
+// 旧版学习页开的（W12–W22 的竖流与更早的）只读，在 stream-page.tsx 里照旧竖流显示。
 import { useEffect, useState, type ReactNode } from 'react';
 import type { NumberedRecord } from '../../../shared/records.ts';
 import { api } from '../../api.ts';
+import { EnvPage } from './env-page.tsx';
 import { StreamPage } from './stream-page.tsx';
 
 export interface LearnPageProps {
@@ -28,7 +29,9 @@ export interface LearnStream {
 
 export function LearnPage(props: LearnPageProps) {
   const stream = useStream(props.sessionId, props.onError);
-  if (stream.records[0]?.record.type !== 'session_opened') return null;
+  const opened = stream.records[0]?.record;
+  if (opened?.type !== 'session_opened') return null;
+  if (opened.page === 'env') return <EnvPage {...props} stream={stream} />;
   return <StreamPage {...props} stream={stream} />;
 }
 

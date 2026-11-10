@@ -390,7 +390,13 @@ export function quotesPrefix(qs: readonly MessageQuote[]): string {
       q.before !== undefined || q.after !== undefined
         ? `（前面是“${q.before ?? ''}”，后面是“${q.after ?? ''}”）`
         : '';
-    return `${q.line !== undefined ? `第 ${String(q.line)} 行里的这段` : '这段'}：\n「${shown}」${where}`;
+    const at =
+      q.file !== undefined
+        ? `页面 ${q.file} 里的这段`
+        : q.line !== undefined
+          ? `第 ${String(q.line)} 行里的这段`
+          : '这段';
+    return `${at}：\n「${shown}」${where}`;
   };
   if (qs.length === 1 && qs[0] !== undefined) return `学习者选中了${one(qs[0])}\n\n`;
   return `学习者选中了 ${String(qs.length)} 处：\n${qs.map((q, i) => `${String(i + 1)}. ${one(q)}`).join('\n')}\n\n`;

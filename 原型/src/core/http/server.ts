@@ -32,6 +32,7 @@ import type { Sources } from '../sources.ts';
 import { BadRequestError, type Studium } from '../studium.ts';
 import { modelRoute } from './model-routes.ts';
 import type { ModelSettings } from '../model/settings.ts';
+import { pageBase, pageFileRoute } from './page-routes.ts';
 import { screenRoute } from './screen-routes.ts';
 import { sidebarRoute } from './sidebar-routes.ts';
 import type { SidebarStore } from '../sidebar.ts';
@@ -49,6 +50,8 @@ export interface ServerOptions {
   port: number;
   /** 构建好的界面目录；不给就只提供 API。 */
   uiDir?: string;
+  /** 标准学习环境的底座包（runtime.js）所在目录（W23）。 */
+  pageRuntimeDir?: string;
 }
 
 export interface RunningServer {
@@ -76,6 +79,8 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       send(res, 403, { error: 'Host 不是本机地址' });
       return;
     }
+    // 标准学习环境的页面文件（W23）：不要口令，要地址里的钥
+    if (await pageFileRoute(req, res, url.pathname, opts)) return;
     if (url.pathname.startsWith(`${PAGE_LIB}/`)) {
       await servePageLib(res, url.pathname.slice(PAGE_LIB.length + 1));
       return;
@@ -117,6 +122,18 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       return;
     if (await sidebarRoute(req, res, parts, method, { store: opts.sidebar, hub, studium })) return;
     if (await screenRoute(req, res, parts, method, studium)) return;
+    // 标准学习环境的页面地址前缀（W23）：界面拿去开小窗
+    if (
+      method === 'GET' &&
+      parts[1] === 'sessions' &&
+      parts[2] !== undefined &&
+      parts[3] === 'page' &&
+      parts.length === 4
+    ) {
+      await hub.opened(parts[2]);
+      send(res, 200, { base: pageBase(opts.token, parts[2]) });
+      return;
+    }
     if (method === 'GET' && (await readRoute(res, parts))) return;
     if (
       parts[1] === 'projects' &&
@@ -444,11 +461,29 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   }
 
   /**
-   * 组件里能用的本机库（KaTeX）：组件跑在不联网、来源不透明的小窗里，只能从这里取；
-   * 字体要跨来源，所以带 CORS 头。不要口令（同界面的静态文件）。
+   * 组件与页面里能用的本机库（KaTeX）与标准学习环境的底座（runtime.js，W23）：页面跑在不联网、来源不透明的小窗里，
+   * 只能从这里取；字体要跨来源，所以带 CORS 头。不要口令（同界面的静态文件）。
    */
   async function servePageLib(res: ServerResponse, rel: string): Promise<void> {
     const clean = normalize(rel).replace(/^(\.\.[/\\])+/, '');
+    if (clean === 'runtime.js') {
+      if (opts.pageRuntimeDir === undefined) {
+        send(res, 404, { error: '底座没构建；运行 npm start' });
+        return;
+      }
+      try {
+        const body = await readFile(join(opts.pageRuntimeDir, 'runtime.js'));
+        res.writeHead(200, {
+          'content-type': MIME['.js'],
+          'access-control-allow-origin': '*',
+          'cache-control': 'no-cache',
+        });
+        res.end(body);
+      } catch {
+        send(res, 404, { error: '底座没构建；运行 npm start' });
+      }
+      return;
+    }
     if (!clean.startsWith('katex/')) {
       send(res, 404, { error: '没有这个库' });
       return;

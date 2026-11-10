@@ -9,7 +9,6 @@ import { api } from './api.ts';
 import { Conversation } from './components/conversation.tsx';
 import { EvidencePanel } from './components/evidence/panel.tsx';
 import { LearnPage } from './components/learn/learn-page.tsx';
-import { PageTrials } from './components/learn/trials.tsx';
 import { NewProject } from './components/sidebar/new-project.tsx';
 import { Sidebar } from './components/sidebar/sidebar.tsx';
 import { ProjectsPage } from './components/sidebar/projects-page.tsx';
@@ -364,8 +363,6 @@ export function App() {
               )}
             </div>
           </ProjectContext.Provider>
-          {/* 学习对话交上的组件新一版先在这里看不见地试跑，报错交回给它 */}
-          <PageTrials />
         </PanelContext.Provider>
       </OpenSessionContext.Provider>
     </LayoutContext.Provider>

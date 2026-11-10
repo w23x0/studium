@@ -1,6 +1,8 @@
 // 对话原文 → 给模型读的带行号文本（00 原则 8）。行号 = 正本 JSONL 的行号，引用只写行号。
-// 只放对话本身（学习者、教学、程序推的事）与学习者在组件上的操作；沙盒动作、工具调用、原始消息不放。
-// 块编号、组件编号、版本号不进（会话/学习对话.md §11.2 主模型行）。
+// 只放对话本身（学习者、教学、程序推的事）、学习者在组件上的操作，以及标准学习环境里页面工具改了什么（W23：教学的内容
+// 多半写在页面上，原文要接住当时给过的内容）；沙盒动作、别的工具调用、原始消息不放。
+// 块编号、组件编号、版本号、内容指纹不进（会话/学习对话.md §11.1）。
+import { PAGE_TOOLS, pageExt } from '../shared/page-env.ts';
 import type { LogRecord, NumberedRecord } from '../shared/records.ts';
 import { quotesPrefix } from '../shared/stream-page.ts';
 import { localMinute } from '../shared/time.ts';
@@ -73,9 +75,51 @@ function speech(
       };
     case 'component_action':
       return { who: '学习者', text: `（在组件上）${r.text}` };
+    case 'tool_call': {
+      const text = r.isError ? undefined : pageEdit(r.name, r.args);
+      return text === undefined ? undefined : { who: `${self}·页面`, text };
+    }
     // 旧数据：区域图学习页的子代理交回的话
     case 'subagent_result':
       return { who: '子代理交回', text: r.text };
+    default:
+      return undefined;
+  }
+}
+
+/** 代码类文件在原文里最多放多少字（Markdown 全放：那就是给学习者读的话）。 */
+const CODE_CHARS = 1500;
+
+/** 页面工具成功的一次调用写成原文（W23）：写了什么、把哪段改成哪段、删了什么；不是页面工具返回 undefined。 */
+function pageEdit(name: string, raw: unknown): string | undefined {
+  const a = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const body = (path: string, t: string) =>
+    pageExt(path) === '.md' || t.length <= CODE_CHARS
+      ? t
+      : `${t.slice(0, CODE_CHARS)}\n……（共 ${String(t.length)} 字，后面略）`;
+  const cmp = a.compare === true ? '，给学习者看前后对比' : '';
+  switch (name) {
+    case PAGE_TOOLS.write: {
+      const path = str(a.path);
+      if (typeof a.from === 'string' && a.from.trim() !== '') {
+        return `（把 ${a.from.trim()} 拷到页面的 ${path}${cmp}）`;
+      }
+      return `（写了页面的 ${path}${cmp}）\n${body(path, str(a.content))}`;
+    }
+    case PAGE_TOOLS.edit: {
+      const edits = Array.isArray(a.edits) ? (a.edits as Record<string, unknown>[]) : [];
+      return edits
+        .map((e, i) => {
+          const path = str(e.path);
+          const head = `（改了页面的 ${path}${i === 0 ? cmp : ''}${e.replace_all === true ? '，所有出现处' : ''}）`;
+          const neu = str(e.new_string);
+          return `${head}把\n「${body(path, str(e.old_string))}」\n${neu === '' ? '删掉' : `改成\n「${body(path, neu)}」`}`;
+        })
+        .join('\n');
+    }
+    case PAGE_TOOLS.remove:
+      return `（删了页面的 ${str(a.path)}）`;
     default:
       return undefined;
   }

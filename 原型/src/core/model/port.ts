@@ -33,6 +33,10 @@ export interface SandboxSpec {
    * `name` 为空串 = 整个 `只读/`（学习对话把只读区按虚拟路径原样摆在一个目录里，W16）；别的条目按最长前缀优先。
    */
   readOnly: { name: string; path: string }[];
+  /**
+   * 工作区之外另给的可写目录（记忆整理的记忆草稿，W22）：模型看到的是 `<name>/…`（工作区里放同名链接指过去）。
+   */
+  writable?: { name: string; path: string }[];
   /** 默认 false：不给联网。 */
   network: boolean;
   /** 默认 true：给跑命令（Bash）。 */

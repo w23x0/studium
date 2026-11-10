@@ -1,48 +1,31 @@
-import { ConversationControls } from '../model/conversation-controls.tsx';
-// 竖流学习页（W12 起唯一的学习页）：学习对话一个人管页面。页面从正本放一遍算出来（shared/stream-page.ts），
-// 从上往下一列：学习对话每轮最后写的话、学习者的话、学习对话写的组件。组件可以嵌在文字中间（`[[组件:名字]]`，W12 §5.1）；
-// 改过的文字原地标出改了什么（11-04：删掉的划线、新加的接在后面并在左边标一道，`text-changes.ts`），换过版的组件一直标着“第 N 版”，都能点开看以前的样子（§4.7）。鼠标移到一块上左下角显示时间（§4.2）。
-// 学习者选中页面上的几段文字（或点组件上方的名字）再说话：每选一处，输入框的文字里多一个引用块（能删，只显示开头，11-06），
-// 光标回到输入框，发送时一起带上（改过的文字里大段删除先折起来）。生成中途能停，停下后能改刚发的
-// 那句（§4.4）；在做什么由程序从工具调用得出一行（§4.5），过程留在对话里、能点开（process-fold.tsx）。学习结束后照样能说话，说了就重开（§2）；结束照 Claude 讨论串，
-// 页面上没有收尾那一句、没有确认条（W19）。不是竖流开的旧学习只读：没有输入框，组件接在第一次交上那里。
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  HistoryIcon,
-  LoaderIcon,
-  PencilIcon,
-} from 'lucide-react';
+// 旧学习只读看（W23 起）：W12–W22 的竖流学习页与更早的学习都在这里显示，不能再说话（要接着学回项目另开）。
+// 页面从正本放一遍算出来（shared/stream-page.ts），从上往下一列：学习对话写的话、学习者的话、组件（可嵌在文字中间，
+// `[[组件:名字]]`）；改过的文字原地标出改了什么，换过版的组件标“第 N 版”，都能点开看以前的样子。W12 前的学习组件
+// 接在第一次交上那里、显示最后一版。
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ChevronDownIcon, ChevronRightIcon, HistoryIcon } from 'lucide-react';
 import { PlainMarkdown } from '@/components/assistant-ui/markdown-text';
-import { InputComposer, type ComposerHandle } from '@/components/input/composer';
-import { MathPreview } from '@/components/input/math-preview';
-import type { MessageQuote, NumberedRecord } from '../../../shared/records.ts';
 import type { OldComponentsResponse } from '../../../shared/screen.ts';
 import { inlineParts, replayStream, type StreamBlock } from '../../../shared/stream-page.ts';
-import { threadEnded } from '../../../shared/threads.ts';
 import { localMinute } from '../../../shared/time.ts';
-import { latestContext } from '../../../shared/usage.ts';
 import { api } from '../../api.ts';
 import { processGroups } from '../../process-model.ts';
-import { lastEditable } from '../../thread-model.ts';
 import { textChanges } from '../../text-changes.ts';
 import { W } from '../../wording.ts';
 import { WP } from '../../wording-page.ts';
 import { WT } from '../../wording-tools.ts';
 import { TopBar } from '../top-bar.tsx';
 import { ComponentFrame } from './component-frame.tsx';
+import { LearnerBubble } from './learner-bubble.tsx';
 import { ProcessFold } from './process-fold.tsx';
 import type { LearnPageProps, LearnStream } from './learn-page.tsx';
 
 export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
   const { sessionId, onError } = props;
-  const { records, draft, running, activity, thinking } = props.stream;
+  const { records } = props.stream;
   const opened = records[0]?.record;
-  // 不是竖流开的旧学习只读（W19 起和竖流一起显示）
+  // W12 前开的学习：组件不在竖流里，单取每个组件的最后一版
   const old = opened?.type !== 'session_opened' || opened.page !== 'stream';
-  const context = useMemo(() => latestContext(records), [records]);
-  const ended = useMemo(() => threadEnded(records), [records]);
   const oldComponents = useOldComponents(sessionId, old, onError);
   const page = useMemo(() => replayStream(records), [records]);
   const atOf = useMemo(() => new Map(records.map((r) => [r.line, r.record.at])), [records]);
@@ -55,68 +38,7 @@ export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
       ),
     [page],
   );
-  const failed = useMemo(() => failedSinceText(records), [records]);
-  const editable = useMemo(() => lastEditable(records, running), [records, running]);
-  // 正在选着的那段：选区没了、松开鼠标、发送时收进输入框，变成文字里的一个引用块（11-06）
-  const pendingRef = useRef<MessageQuote | undefined>(undefined);
-  const composer = useRef<ComposerHandle>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-
-  // 学习对话动了页面：滚到这次动过的那块（新内容可能在中间，也可能在最下面）
-  const lastTouched = page.on.reduce<StreamBlock | undefined>(
-    (m, b) => (m === undefined || b.touched.line > m.touched.line ? b : m),
-    undefined,
-  );
-  const touchKey =
-    lastTouched !== undefined ? `${lastTouched.id}@${String(lastTouched.touched.line)}` : '';
-  useEffect(() => {
-    if (touchKey === '') return;
-    const id = touchKey.slice(0, touchKey.lastIndexOf('@'));
-    scroller.current
-      ?.querySelector(`[data-block="${CSS.escape(id)}"]`)
-      ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  }, [touchKey]);
-
-  // 选中页面上一段文字：记成“第几行里的这段”加前后几个字（出自哪块由块上的 data-line 认）。选着的时候先挂着；
-  // 选区没了（点进输入框、点别处、开始选下一段）或电脑上松开鼠标，就收进输入框；松开鼠标时光标回到输入框。
-  // 手机上长按选字不出 mouseup，靠选区没了时收
-  const keepPending = () => {
-    const p = pendingRef.current;
-    if (p === undefined) return;
-    pendingRef.current = undefined;
-    composer.current?.addQuote(p);
-  };
-  const keepRef = useRef(keepPending);
-  keepRef.current = keepPending;
-  useEffect(() => {
-    const onSelect = () => {
-      const sel = window.getSelection();
-      const text = sel?.toString().trim() ?? '';
-      if (sel === null || text === '' || sel.rangeCount === 0) {
-        keepRef.current();
-        return;
-      }
-      const q = quoteOfSelection(sel, text, scroller.current);
-      if (q === undefined) return;
-      pendingRef.current = q;
-    };
-    const onUp = (e: MouseEvent) => {
-      if (pendingRef.current === undefined) return;
-      if (!(e.target instanceof Node) || !scroller.current?.contains(e.target)) return;
-      keepRef.current();
-    };
-    document.addEventListener('selectionchange', onSelect);
-    document.addEventListener('mouseup', onUp);
-    return () => {
-      document.removeEventListener('selectionchange', onSelect);
-      document.removeEventListener('mouseup', onUp);
-    };
-  }, []);
-  const pick = (name: string) => {
-    composer.current?.addQuote({ component: name });
-  };
   const groups = useMemo(() => (old ? [] : processGroups(records)), [old, records]);
-  const openGroup = running ? groups.find((g) => !g.done) : undefined;
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="learn-page" data-page="stream">
@@ -133,19 +55,14 @@ export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
           right={props.headerExtra}
         />
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div
           className="mx-auto flex w-full max-w-[52rem] flex-col gap-4 px-4 py-4"
           data-testid="learn-stream"
         >
-          {page.on.length === 0 && draft === '' && !running && (
-            <p className="text-muted-foreground">{WP.starting}</p>
-          )}
-          {old && (
-            <p className="text-muted-foreground text-sm" data-testid="old-loop-note">
-              {WP.oldLoop}
-            </p>
-          )}
+          <p className="text-muted-foreground text-sm" data-testid="old-loop-note">
+            {WP.oldLoop}
+          </p>
           {[
             ...page.on
               .filter((b) => b.inline !== true)
@@ -158,27 +75,16 @@ export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
                     at={atOf.get(b.line)}
                     components={components}
                     loopId={sessionId}
-                    live={!ended && !old}
-                    editable={!old && b.kind === 'learner' && editable === b.line}
-                    onPickComponent={pick}
-                    onEdit={(text) => api.editLast(sessionId, text)}
                     onError={onError}
                   />
                 ),
               })),
-            // 模型这一轮的过程记录：排在它开始的地方，留在对话里（11-06 试验）
             ...groups.map((g) => ({
               line: g.line,
               key: `process:${String(g.line)}`,
-              node: (
-                <ProcessFold
-                  group={g}
-                  live={running && !g.done}
-                  thinking={running && !g.done ? thinking : ''}
-                />
-              ),
+              node: <ProcessFold group={g} live={false} thinking="" />,
             })),
-            // 旧学习：组件放在第一次交上那里，显示最后一版
+            // W12 前的学习：组件放在第一次交上那里，显示最后一版
             ...oldComponents.map((c) => ({
               line: c.line,
               key: `old:${c.component}`,
@@ -199,79 +105,22 @@ export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
             .map((x) => (
               <Fragment key={x.key}>{x.node}</Fragment>
             ))}
-          {!running && failed !== undefined && (
-            <p className="text-destructive text-sm" data-testid="learn-failed">
-              {WP.failed(failed.notice)}
-            </p>
-          )}
-          {running && (
-            <div className="border-primary/30 border-s-2 ps-4" data-testid="learn-draft">
-              {draft !== '' ? (
-                <PlainMarkdown text={draft} streaming />
-              ) : (
-                <span
-                  className="text-muted-foreground flex items-center gap-2 text-sm"
-                  data-testid="learn-activity"
-                >
-                  <LoaderIcon className="size-4 animate-spin" />
-                  {activity ?? (thinking !== '' ? WT.thinking : WT.writing)}
-                </span>
-              )}
-              {openGroup === undefined && thinking !== '' && (
-                <p className="text-muted-foreground mt-2 text-xs leading-5 whitespace-pre-wrap italic">
-                  {thinking}
-                </p>
-              )}
-            </div>
-          )}
         </div>
-      </div>
-      <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col gap-2 px-4 pb-4">
-        {!old && (
-          <div data-testid="learn-composer" className="flex flex-col gap-1">
-            <InputComposer
-              modelControls={<ConversationControls key={sessionId} sessionId={sessionId} />}
-              handle={composer}
-              beforeSend={keepPending}
-              placeholder={
-                ended
-                  ? WP.reopenPlaceholder
-                  : running
-                    ? '可以接着说（这一轮说完再交给它）…'
-                    : '回复…（可先选中页面上的几段）'
-              }
-              running={running}
-              onStop={async () => {
-                await api.stop(sessionId);
-              }}
-              onSend={async (text, quotes) => {
-                await api.send(sessionId, text, quotes);
-                window.getSelection()?.removeAllRanges();
-              }}
-              {...(context !== undefined ? { contextTokens: context } : {})}
-            />
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
-/** 页面上的一块；data-line = 它出自正本哪一行（选中文字时认块用）。 */
+/** 页面上的一块（只读）。 */
 function StreamBlockView(props: {
   b: StreamBlock;
   at: string | undefined;
   components: Map<string, StreamBlock>;
   loopId: string;
-  live: boolean;
-  editable: boolean;
-  onPickComponent: (name: string) => void;
-  onEdit: (text: string) => Promise<unknown>;
   onError: (e: unknown) => void;
 }) {
   const { b } = props;
   const [old, setOld] = useState<number | undefined>(undefined);
-  const [editing, setEditing] = useState<string | undefined>(undefined);
   const history = b.history ?? [];
   const shown = old !== undefined ? (history[old] ?? b.text) : b.text;
   let body: ReactNode;
@@ -289,8 +138,6 @@ function StreamBlockView(props: {
               name={p.name}
               block={props.components.get(p.name)}
               loopId={props.loopId}
-              live={props.live}
-              onPick={props.onPickComponent}
               onError={props.onError}
             />
           ),
@@ -323,67 +170,16 @@ function StreamBlockView(props: {
       break;
     }
     case 'learner':
-      body =
-        editing !== undefined ? (
-          <div className="ms-auto flex w-full max-w-[85%] flex-col gap-1.5" data-testid="edit-last">
-            <textarea
-              value={editing}
-              rows={Math.min(8, Math.max(2, editing.split('\n').length))}
-              className="bg-card focus:border-foreground/30 w-full rounded-xl border px-3 py-2 outline-none"
-              onChange={(e) => setEditing(e.target.value)}
-            />
-            <div className="flex justify-end gap-2 text-xs">
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground"
-                onClick={() => setEditing(undefined)}
-              >
-                {WT.editCancel}
-              </button>
-              <button
-                type="button"
-                className="text-primary disabled:opacity-50"
-                disabled={editing.trim() === ''}
-                onClick={() => {
-                  props
-                    .onEdit(editing)
-                    .then(() => setEditing(undefined))
-                    .catch(props.onError);
-                }}
-              >
-                {WT.editSave}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="ms-auto flex max-w-[85%] flex-col items-end gap-1">
-            <div className="bg-muted flex flex-col gap-1 rounded-2xl px-4 py-2.5">
-              {b.op !== undefined && (
-                <span className="text-muted-foreground text-xs">{WP.onComponent(b.op)}</span>
-              )}
-              {(b.quotes ?? []).map((q, i) => (
-                <span key={i} className="text-muted-foreground border-s-2 ps-2 text-xs">
-                  {q.component !== undefined
-                    ? WP.componentName(q.component)
-                    : WP.quotedLine(short(q.text ?? ''))}
-                </span>
-              ))}
-              <MathPreview text={b.text} />
-            </div>
-            {b.tidied !== undefined && <Tidied text={b.tidied} />}
-            {props.editable && (
-              <button
-                type="button"
-                data-testid="edit-last-open"
-                className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
-                onClick={() => setEditing(b.text)}
-              >
-                <PencilIcon className="size-3" />
-                {WT.edit}
-              </button>
-            )}
-          </div>
-        );
+      body = (
+        <LearnerBubble
+          text={b.text}
+          {...(b.quotes !== undefined ? { quotes: b.quotes } : {})}
+          {...(b.op !== undefined ? { op: b.op } : {})}
+          {...(b.tidied !== undefined ? { tidied: b.tidied } : {})}
+          editable={false}
+          onError={props.onError}
+        />
+      );
       break;
     case 'component':
       body = (
@@ -391,19 +187,13 @@ function StreamBlockView(props: {
           name={b.name ?? ''}
           block={b}
           loopId={props.loopId}
-          live={props.live}
-          onPick={props.onPickComponent}
           onError={props.onError}
         />
       );
       break;
   }
   return (
-    <div
-      data-block={b.id}
-      data-line={b.kind === 'component' ? undefined : b.line}
-      className="group/block relative flex min-w-0 scroll-mt-4 flex-col gap-1"
-    >
+    <div data-block={b.id} className="group/block relative flex min-w-0 flex-col gap-1">
       {body}
       <div className="flex items-center gap-2 text-[0.7rem]">
         {props.at !== undefined && (
@@ -428,13 +218,11 @@ function StreamBlockView(props: {
   );
 }
 
-/** 组件（单独一块，或嵌在文字里）：上方名字（点一下 = 就这个组件说话）与“第 N 版”，能点开看旧版（W12 §4.7）。 */
+/** 组件（单独一块，或嵌在文字里）：上方名字与“第 N 版”，能点开看旧版（W12 §4.7）。 */
 function InlineComponent(props: {
   name: string;
   block: StreamBlock | undefined;
   loopId: string;
-  live: boolean;
-  onPick: (name: string) => void;
   onError: (e: unknown) => void;
 }) {
   const [old, setOld] = useState<number | undefined>(undefined);
@@ -448,15 +236,7 @@ function InlineComponent(props: {
   return (
     <div className="flex flex-col gap-1" data-testid="stream-component">
       <div className="flex items-center gap-2 text-xs">
-        <button
-          type="button"
-          title={WP.pickComponent}
-          disabled={!props.live}
-          className="text-muted-foreground hover:text-foreground disabled:hover:text-inherit"
-          onClick={() => props.onPick(props.name)}
-        >
-          {WP.componentName(props.name)}
-        </button>
+        <span className="text-muted-foreground">{WP.componentName(props.name)}</span>
         {history.length > 0 && (
           <Versions
             label={WP.versionMark(b.version ?? 1)}
@@ -471,7 +251,7 @@ function InlineComponent(props: {
         component={props.name}
         version={version}
         blocks={[{ id: 'b1', html }]}
-        live={props.live && old === undefined}
+        live={false}
         title={props.name}
         onError={props.onError}
       />
@@ -520,24 +300,6 @@ function Versions(props: {
   );
 }
 
-function short(text: string): string {
-  const t = text.replace(/\s+/g, ' ').trim();
-  return t.length > 60 ? `${t.slice(0, 40)}……${t.slice(-12)}` : t;
-}
-
-/** 学习对话最后一次写话之后没跑成的那一轮（界面上说一句，不进页面）。 */
-function failedSinceText(records: NumberedRecord[]): { notice?: string } | undefined {
-  let last = 0;
-  for (const { line, record: r } of records) {
-    if (r.type === 'assistant_message') last = line;
-  }
-  const f = records
-    .flatMap(({ line, record: r }) => (line > last && r.type === 'turn_failed' ? [r] : []))
-    .at(-1);
-  if (f === undefined) return undefined;
-  return f.notice !== undefined ? { notice: f.notice } : {};
-}
-
 /** 大段删除（字数或行数过这条线）先折起来（11-05 #92）：学习对话改大段文字时，划掉的旧文不占满一屏。 */
 const LONG_REMOVAL_CHARS = 200;
 const LONG_REMOVAL_LINES = 4;
@@ -573,61 +335,6 @@ function Removed(props: { text: string; children: ReactNode }) {
       {open && struck}
     </div>
   );
-}
-
-/** 学习者那句话下面：学习对话整理过的样子（W17），默认收着，点开看。 */
-function Tidied(props: { text: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="flex w-full flex-col items-end gap-1" data-testid="learner-tidied">
-      <button
-        type="button"
-        className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
-        onClick={() => setOpen((o) => !o)}
-      >
-        {open ? <ChevronDownIcon className="size-3" /> : <ChevronRightIcon className="size-3" />}
-        {open ? WP.tidiedHide : WP.tidiedShow}
-      </button>
-      {open && (
-        <div className="text-muted-foreground border-s-2 ps-3 text-sm">
-          <MathPreview text={props.text} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * 当前选区 → 选中的一处：出自哪块按选区开头所在块的 data-line 认（只认学习页里的块）；
- * 加上选区前后各十来个字，同一块里同样的字出现几次时靠它认是哪一处。
- */
-function quoteOfSelection(
-  sel: Selection,
-  text: string,
-  root: HTMLElement | null,
-): MessageQuote | undefined {
-  const range = sel.getRangeAt(0);
-  const start = range.startContainer;
-  const el = start instanceof Element ? start : start.parentElement;
-  const host = el?.closest<HTMLElement>('[data-line]');
-  if (host === null || host === undefined || root === null || !root.contains(host)) {
-    return undefined;
-  }
-  const q: MessageQuote = { line: Number(host.dataset.line), text: text.slice(0, 2000) };
-  // 前后几个字按 DOM 原文算（Range.toString 与 textContent 同一口径；公式渲染出来的字可能夹着源码，只作认位置的线索）
-  const head = document.createRange();
-  head.setStart(host, 0);
-  head.setEnd(range.startContainer, range.startOffset);
-  const all = host.textContent;
-  const from = head.toString().length;
-  const to = from + range.toString().length;
-  const before = all.slice(Math.max(0, from - 12), from).trim();
-  const after = all.slice(to, to + 12).trim();
-  return {
-    ...q,
-    ...(before !== '' ? { before } : {}),
-    ...(after !== '' ? { after } : {}),
-  };
 }
 
 /** 不是竖流开的旧学习的组件：每个一份最后一版；竖流的不去取。 */

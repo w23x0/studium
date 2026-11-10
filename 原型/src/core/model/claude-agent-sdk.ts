@@ -121,7 +121,7 @@ export function sdkOptionsFor(spec: ConversationSpec, o: ClaudeAgentSdkOptions):
     ...(cwd !== undefined ? { cwd } : {}),
     ...(sb !== undefined
       ? {
-          additionalDirectories: readOnlyDirs(sb),
+          additionalDirectories: [...readOnlyDirs(sb), ...(sb.writable ?? []).map((e) => e.path)],
           permissionMode: 'default' as const,
           canUseTool: sandboxPermission(sb, spec.webSearch === true),
           hooks: {
@@ -136,13 +136,14 @@ export function sdkOptionsFor(spec: ConversationSpec, o: ClaudeAgentSdkOptions):
             autoAllowBashIfSandboxed: true,
             allowUnsandboxedCommands: false,
             filesystem: {
-              allowWrite: [sb.workdir],
+              allowWrite: [sb.workdir, ...(sb.writable ?? []).map((e) => e.path)],
               denyWrite: sb.readOnly.map((e) => e.path),
               denyRead,
               // 只在挡掉的范围里重新放开的才写进来（allowRead 压过 denyRead：把家目录写进来会把挡掉的又放开）；
               // 不在挡掉范围里的本来就读得到
               allowRead: [
                 sb.workdir,
+                ...(sb.writable ?? []).map((e) => e.path),
                 ...sb.readOnly
                   .map((e) => e.path)
                   .filter((p) => denyRead.some((d) => within(resolve(p), d))),

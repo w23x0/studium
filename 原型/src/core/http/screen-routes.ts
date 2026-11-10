@@ -1,5 +1,5 @@
 // 学习页的接口（会话/学习对话.md §11）：/api/sessions/<学习 id>/screens/…
-// 旧学习只读看的组件、学习者在组件上的操作、组件运行时报错、试跑结果。类型在 src/shared/screen.ts。
+// 旧学习只读看的组件、学习者在页面 / 组件上的操作、运行时报错、试跑结果、页面改动应用了没有（W23）。类型在 src/shared/screen.ts。
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MineruTokenBody } from '../../shared/protocol.ts';
 import type { OldComponentsResponse } from '../../shared/screen.ts';
@@ -53,6 +53,19 @@ export async function screenRoute(
       int(body.version, 'version'),
       str(body.message, 'message'),
     );
+    send(res, 200, {});
+    return true;
+  }
+  if (n === 5 && c === 'applied') {
+    // 页面改动在浏览器里应用了没有（W23）：先说收到，应用完再交报错
+    const line = int(body.line, 'line');
+    if (body.received === true) studium.applies.received(id, line);
+    else {
+      const errors = Array.isArray(body.errors)
+        ? body.errors.filter((e): e is string => typeof e === 'string').map((e) => e.slice(0, 2000))
+        : [];
+      studium.applies.done(id, line, errors.slice(0, 20));
+    }
     send(res, 200, {});
     return true;
   }

@@ -112,9 +112,28 @@ function toolStep(name: string, args: unknown): string | undefined {
       return '改页面';
     case 'read_page':
       return '看页面';
+    // 标准学习环境（W23）
+    case 'page_read':
+      return str(a.path) !== '' ? `看页面：${str(a.path)}` : '看页面';
+    case 'page_write':
+      return `写页面：${str(a.path)}`;
+    case 'page_edit': {
+      const paths = Array.isArray(a.edits)
+        ? [
+            ...new Set(
+              (a.edits as Record<string, unknown>[]).map((e) => str(e.path)).filter(Boolean),
+            ),
+          ]
+        : [];
+      return `改页面：${paths.join('、')}`;
+    }
+    case 'page_delete':
+      return `删页面上的：${str(a.path)}`;
     case 'tidy_message':
       return '整理你说的话';
+    // note_down 是 W22 前的跨次记录，旧原文里有
     case 'note_down':
+    case 'note_memory':
       return `记一笔：${oneLine(str(a.text))}`;
     case 'message_coordinator':
       return '给主对话发话';

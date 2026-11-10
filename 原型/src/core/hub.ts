@@ -169,8 +169,8 @@ export class Hub {
       title: string;
       parent?: string;
       anchorLine?: number;
-      /** 学习页用竖流（10-29 #74 起；W12 起是唯一的学习页）。 */
-      page?: 'stream';
+      /** 学习页：env = 标准学习环境（W23 起新开的）；stream = W12–W22 的竖流（旧数据）。 */
+      page?: 'stream' | 'env';
     },
   ): Promise<SessionSummary> {
     const at = new Date();
@@ -206,7 +206,7 @@ export class Hub {
     return this.opts.dataDir.listSessionIds();
   }
 
-  /** 有某种记录的会话（跨次记录现算用，W13）；删掉的讨论串不算。 */
+  /** 有某种记录的会话（旧跨次记录现算用，W13 / W22）；删掉的讨论串不算。 */
   sessionsWith(type: LogRecord['type']): string[] {
     return this.opts.index.sessionsWith(type);
   }
@@ -883,7 +883,12 @@ export function activityText(
     case 'bring_back':
       return '正在改页面';
     case 'read_page':
+    case 'page_read':
       return '正在看页面';
+    case 'page_write':
+    case 'page_edit':
+    case 'page_delete':
+      return '正在改页面';
     case 'message_thread':
       return typeof input.thread === 'string'
         ? `正在把话转给${names.labelOf(input.thread)}`
@@ -903,9 +908,9 @@ export function activityText(
       return '正在读资料';
     case 'save_material':
       return '正在存资料';
-    case 'note_down':
+    case 'note_memory':
       return '正在记一笔';
-    case 'read_notes':
+    case 'read_memory':
       return '正在读记录';
     default:
       return '正在用工具';

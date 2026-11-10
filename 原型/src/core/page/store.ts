@@ -1,5 +1,5 @@
-// 按块按指纹的存放处（`docs/设计/实现选型.md`「屏幕存储」）：每块按内容指纹存一份（同样内容只存一份），
-// 清单也按指纹存。正本里只记第几版与清单指纹；这里只存内容，不记“第几”。
+// 按指纹的存放处（`docs/设计/实现选型.md`「呈现内容与版本存储」）：同样内容只存一份，正本里只记指纹，这里不记“第几版”。
+// 标准学习环境（W23）的页面文件存 `文件/`（按字节，文字图片都行）；W12–W22 竖流的组件存 `块/` 与 `清单/`（旧数据，只读）。
 // 存在 `<数据>/screens/<学习 id>/`，不在任何沙盒、监视或自动快照的范围里；第一版不回收。
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -13,7 +13,7 @@ export const MAX_BLOCK_BYTES = 256 * 1024;
 export class PageStore {
   constructor(private readonly root: string) {}
 
-  private dir(loopId: string, kind: '块' | '清单'): string {
+  private dir(loopId: string, kind: '块' | '清单' | '文件'): string {
     if (!isSessionId(loopId)) throw new Error(`不是会话编号：${loopId}`);
     return join(this.root, loopId, kind);
   }
@@ -27,6 +27,17 @@ export class PageStore {
 
   async block(loopId: string, hash: string): Promise<string> {
     return readFile(join(this.dir(loopId, '块'), `${checkHash(hash)}.html`), 'utf8');
+  }
+
+  /** 存一个页面文件的内容（W23），返回字节指纹。 */
+  async putFile(loopId: string, bytes: Buffer): Promise<string> {
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await writeOnce(join(this.dir(loopId, '文件'), hash), bytes);
+    return hash;
+  }
+
+  async file(loopId: string, hash: string): Promise<Buffer> {
+    return readFile(join(this.dir(loopId, '文件'), checkHash(hash)));
   }
 
   async putManifest(loopId: string, m: object): Promise<string> {
@@ -53,7 +64,7 @@ function checkHash(hash: string): string {
 }
 
 /** 按指纹存的文件内容永远不变：已有就不写；没有就先写临时文件再改名（不留半个文件）。 */
-async function writeOnce(path: string, text: string): Promise<void> {
+async function writeOnce(path: string, text: string | Buffer): Promise<void> {
   try {
     await readFile(path);
     return;
@@ -62,6 +73,6 @@ async function writeOnce(path: string, text: string): Promise<void> {
   }
   await mkdir(join(path, '..'), { recursive: true });
   const tmp = `${path}.${String(process.pid)}.tmp`;
-  await writeFile(tmp, text, 'utf8');
+  await writeFile(tmp, text);
   await rename(tmp, path);
 }

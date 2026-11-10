@@ -25,7 +25,7 @@ import {
   type NumberedRecord,
   type SessionOpened,
 } from '../shared/records.ts';
-import { CrossNotes } from './cross-notes.ts';
+import { projectIn, renderOldNotes } from './cross-notes.ts';
 import { currentGoal, oldGoalBlock, oldTalks } from './goal.ts';
 import { Learned } from './learned.ts';
 import { NotFoundError, type Hub, type KindConfig } from './hub.ts';
@@ -34,17 +34,23 @@ import type { Sources } from './sources.ts';
 import { canDescend, canRead } from './model/sandbox-paths.ts';
 import type { SandboxSpec, ToolResult, ToolSpec } from './model/port.ts';
 import { describeSandbox, Sandboxes } from './sandbox.ts';
+import { MemoryStore, STATUSES, memoryPathProblem, withHead, type Head } from './memory/store.ts';
+import { Tidier } from './memory/tidy.ts';
+import { PageApplies } from './page/applies.ts';
+import { envTools } from './page/env-tools.ts';
 import { Screens } from './page/screens.ts';
+import { STARTER_FILES } from './page/starter.ts';
 import { PageStore } from './page/store.ts';
 import { streamTools } from './page/stream-tools.ts';
+import { pageFiles } from '../shared/page-env.ts';
 import { renderTranscript } from './transcript.ts';
 import { Uploads } from './uploads.ts';
 import { localMinute } from '../shared/time.ts';
 
 export class BadRequestError extends Error {}
 
-/** 不是竖流开的旧学习（W12 前）：只读，要接着学另开一次。 */
-const OLD_LOOP = '这次学习是旧版开的，只能看；要接着学，请回项目另开一次。';
+/** 不是标准学习环境开的旧学习（W23 前的竖流与更早的）：只读，要接着学另开一次。 */
+const OLD_LOOP = '这次学习是旧版学习页开的，只能看；要接着学，请回项目另开一次。';
 /** 项目说明上限（字；参照 Claude，`docs/设计/记录/项目说明.md`）。 */
 export const INSTRUCTIONS_LIMIT = 16000;
 /** 导入会话多久没交回算超时（W11 §4；实现细节，先定 60 分钟：几百页的 PDF 交 MinerU 要几分钟到十几分钟）。 */
@@ -58,8 +64,13 @@ export interface StudiumOptions {
   dataDir: string;
   /** 原文与出处（资料检索）。 */
   sources: Sources;
-  /** 学习对话提示词里“页面”那一段（loop-stream.md），接进 loop.md 的 {{页面}}。 */
-  loopPage: string;
+  /**
+   * 学习对话提示词里“页面”那一段，接进 loop.md 的 {{页面}}：env = 标准学习环境（loop-env.md，W23 起新开的）；
+   * stream = W12–W22 的竖流（loop-stream.md；那些学习已只读，只剩记忆整理那一支要同一份提示词）。
+   */
+  loopPages: { env: string; stream: string };
+  /** 记忆整理交给分出那一支的话（memory.md，W22）。 */
+  memoryPrompt: string;
 }
 
 export class Studium {
@@ -72,8 +83,11 @@ export class Studium {
   /** 学过的记录（按层读每次学习）与外部导入存放处。 */
   readonly learned: Learned;
 
-  /** 跨次记录（W13，试验中）：各对话当场记下的学到哪、学习者说过的长期的话。 */
-  readonly notes: CrossNotes;
+  /** 学习者记忆（W22，试验中）：按人存，认识 + 总索引 + 经历条目，改动只追加历史。 */
+  readonly memory: MemoryStore;
+
+  /** 对话结束整理（W22）：学习对话收起后在后台排队整理。 */
+  readonly tidier: Tidier;
 
   /** 学习对话与导入会话的沙盒（只读的资料与记录、可写的工作区）。 */
   private readonly sandboxes: Sandboxes;
@@ -81,11 +95,14 @@ export class Studium {
   /** 上传与分流（工单 W9）。 */
   private readonly uploads: Uploads;
 
-  /** 学习页：学习者在组件上的操作、组件试跑、旧学习的组件（会话/学习对话.md §11）。 */
+  /** 学习页：学习者在页面 / 组件上的操作、报错、旧学习的组件（会话/学习对话.md §11）。 */
   readonly screens: Screens;
 
-  /** 组件的块（按指纹存）。 */
-  private readonly screenStore: PageStore;
+  /** 页面文件与旧组件的块（按指纹存）。 */
+  readonly screenStore: PageStore;
+
+  /** 页面改动在学习者浏览器里应用了没有（W23）：页面工具等它交回加载报错。 */
+  readonly applies = new PageApplies();
 
   constructor(private readonly o: StudiumOptions) {
     this.learned = new Learned({
@@ -95,11 +112,7 @@ export class Studium {
       newId: (prefix) => this.newId(prefix),
       iso: () => this.iso(),
     });
-    this.notes = new CrossNotes({
-      hub: () => this.hub,
-      learned: this.learned,
-      iso: () => this.iso(),
-    });
+    this.memory = new MemoryStore(join(o.dataDir, 'memory'), (loopId) => this.describeLoop(loopId));
     this.sandboxes = new Sandboxes({
       hub: () => this.hub,
       learned: this.learned,
@@ -116,13 +129,26 @@ export class Studium {
         const goal = main === undefined ? undefined : currentGoal(await this.hub.records(main));
         return goal === undefined ? '' : oldGoalBlock(goal);
       },
-      notesOf: async (id) => {
+      oldNotesOf: async (id) => {
         const main = await this.projectOf(id);
-        return main === undefined ? '' : this.notes.render(main, id);
+        return main === undefined ? '' : renderOldNotes(this.hub, main);
       },
+      memoryDir: this.memory.current,
+      refreshMemoryIndex: () => this.memory.refreshIndex(),
       components: (loopId) => this.latestComponents(loopId),
+      pageFiles: (loopId) => this.latestPageFiles(loopId),
       projectOf: (id) => this.projectOf(id),
       deleted: (id) => this.hub.isDeleted(id),
+    });
+    this.tidier = new Tidier({
+      hub: () => this.hub,
+      store: this.memory,
+      prompt: o.memoryPrompt,
+      systemPrompt: (loopId) => this.loopSystemPrompt(loopId),
+      tools: (loopId) => Promise.resolve(this.kind('loop').tools(loopId)),
+      sandbox: (loopId) => this.sandboxes.forLoop(loopId),
+      isLearnerLine: (session, line) => this.isLearnerLine(session, line),
+      newId: (prefix) => this.newId(prefix),
     });
     // 组件按块按指纹存在 `<数据>/screens/`
     const screenStore = new PageStore(join(o.dataDir, 'screens'));
@@ -228,8 +254,7 @@ export class Studium {
     ...(kind === 'loop' ? { webSearch: true } : {}),
     ...(kind === 'loop'
       ? {
-          systemPromptFor: () =>
-            Promise.resolve(this.o.prompts.loop.replace('{{页面}}', this.o.loopPage.trim())),
+          systemPromptFor: (sessionId: string) => this.loopSystemPrompt(sessionId),
           sandbox: (sessionId: string) => this.sandboxes.forLoop(sessionId),
           beforeTurn: (sessionId: string) => this.sandboxes.refreshLoop(sessionId),
           // 上一轮之后攒着的（学习者在组件上的操作、组件报错），按时间接在这一轮前面
@@ -248,17 +273,16 @@ export class Studium {
             this.importLocalTool(sessionId),
             this.setOwnerTool(sessionId),
             await this.askProjectTool(sessionId),
-            this.noteTool(sessionId, 'main'),
-            this.readNotesTool(sessionId),
+            this.readMemoryTool(),
           ];
         case 'loop':
-          // 学习对话在沙盒里跑（只读资料与记录、可写工作区），自己读（W12 §2），开场只定从哪接（#104 试验）；
-          // 跨次记录在沙盒里当只读文件读（W13）
+          // 学习对话在沙盒里跑（只读资料与记录、可写工作区），自己读（W12 §2）；记忆在 只读/记忆/，
+          // 中途记一笔用 note_memory（W22）
           return [
-            ...this.loopTools(sessionId),
+            ...(await this.loopTools(sessionId)),
             ...this.threadTools(sessionId),
             await this.askProjectTool(sessionId),
-            this.noteTool(sessionId, 'loop'),
+            this.noteMemoryTool(sessionId),
           ];
         case 'import':
           return this.importTools(sessionId);
@@ -912,15 +936,9 @@ export class Studium {
     return this.instructions(mainId);
   }
 
-  /**
-   * 学习对话开场附的上一次（W14 §1.1）：本项目、不含本次、没删的学习里最后活动最新的那次，状态不限；整份原文，
-   * 与只读区 学过的记录/<项目>/<id>-<标题>.md 下半截同一份（W16）。一次都没有就不附。
-   */
-  private async lastLearning(
-    mainId: string,
-    self: string,
-  ): Promise<{ block: string; at: string } | undefined> {
-    const last = this.hub
+  /** 本项目最近一次学习（不含本次、没删的）的最后活动时间；开场写“距上次学习多久”用。 */
+  private lastLearningAt(mainId: string, self: string): string | undefined {
+    return this.hub
       .listSessions()
       .filter(
         (s) =>
@@ -929,16 +947,113 @@ export class Studium {
           s.sessionId !== self &&
           !this.hub.isDeleted(s.sessionId),
       )
-      .map((s) => ({ s, at: s.lastAt ?? s.openedAt }))
-      .sort((a, b) => b.at.localeCompare(a.at))[0]?.s;
-    if (last === undefined) return undefined;
-    const text = await this.sandboxes.transcriptText(last.sessionId);
-    const file = await this.sandboxes.learningFile(last.sessionId);
-    const at = last.lastAt ?? last.openedAt;
+      .map((s) => s.lastAt ?? s.openedAt)
+      .sort((a, b) => b.localeCompare(a))[0];
+  }
+
+  /**
+   * 学习对话开场附的记忆（W22；会话/学习对话.md §2）：总索引 + 最近的经历条目（最近三条，本项目最近一条不在其中就补上）。
+   * 相关的认识由模型自己展开读，程序不替它挑。
+   */
+  private memoryOpening(mainId: string): string {
+    const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
+    const recent = this.memory.recentEpisodes();
+    const pick = recent.slice(0, 3);
+    const own = recent.find((e) => projectIn(sessions, e.loopId) === mainId);
+    if (own !== undefined && !pick.includes(own)) pick.push(own);
+    return [
+      '# 学习者记忆',
+      '',
+      '程序附的：记忆的总索引和最近的经历条目，都是以前的对话结束后整理的。相关的认识在 只读/记忆/认识/ 自己展开读；要核对按依据读原文。',
+      '',
+      this.memory.indexText(),
+      '',
+      '## 最近的经历条目',
+      '',
+      ...(pick.length > 0
+        ? pick.map((e) => {
+            const d = this.describeLoop(e.loopId);
+            return `### ${e.path}（${d !== undefined ? `项目「${d.project}」，对话「${d.title}」，` : ''}最后活动 ${localMinute(e.lastAt)}）\n\n${e.text.trim()}`;
+          })
+        : ['（还没有）']),
+    ].join('\n');
+  }
+
+  /** 经历条目在索引里那一行要的：项目名、对话标题、最后活动；删掉的、不在了的给 undefined。 */
+  private describeLoop(
+    loopId: string,
+  ): { project: string; title: string; lastAt: string } | undefined {
+    if (this.hubRef === undefined || this.hub.isDeleted(loopId)) return undefined;
+    const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
+    const s = sessions.get(loopId);
+    if (s === undefined) return undefined;
+    const p = projectIn(sessions, loopId);
     return {
-      at,
-      block: `# 本项目最近一次学习的整份原文：${last.sessionId}「${last.title}」（最后活动 ${localMinute(at)}；${file !== undefined ? `和只读区 ${file} 下半截同一份，` : ''}引用写 ${last.sessionId}:L行号）\n\n${text !== '' ? text : '（这次还没有对话）'}`,
+      project: p === undefined ? '（不属于项目）' : (sessions.get(p)?.title ?? p),
+      title: s.title,
+      lastAt: s.lastAt ?? s.openedAt,
     };
+  }
+
+  /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：按这次学习用的学习页接“页面”那一段。 */
+  private async loopSystemPrompt(loopId: string): Promise<string> {
+    const page = (await this.hub.opened(loopId)).page === 'env' ? 'env' : 'stream';
+    return this.o.prompts.loop.replace('{{页面}}', this.o.loopPages[page].trim());
+  }
+
+  /**
+   * 那一行是不是学习者的（记忆里依据标“学习者说的做的”时程序核对，读写权限.md「红线」）：他的话、他改过的话、
+   * 他在组件上的操作、别的对话照抄附上的他的原话。
+   */
+  private async isLearnerLine(session: string, line: number): Promise<boolean> {
+    const recs = await this.hub.records(session).catch((e: unknown) => {
+      if (e instanceof NotFoundError) return [];
+      throw e;
+    });
+    const r = recs.find((x) => x.line === line)?.record;
+    if (r === undefined) return false;
+    return (
+      r.type === 'user_message' ||
+      r.type === 'component_action' ||
+      (r.type === 'message_edited' && r.by === 'learner') ||
+      (r.type === 'thread_message' && (r.cited?.length ?? 0) > 0)
+    );
+  }
+
+  /**
+   * 启动时（W22）：打开记忆；把结束之后还没整理过、也没试过的学习对话排进整理（含重启打断的、施工前就已结束的）。
+   */
+  async start(): Promise<void> {
+    await this.memory.init();
+    for (const s of this.hub.listSessions()) {
+      if (s.kind !== 'loop' || this.hub.isDeleted(s.sessionId)) continue;
+      if (!tidyable((await this.hub.opened(s.sessionId)).page)) continue;
+      const recs = await this.hub.records(s.sessionId);
+      if (!threadEnded(recs)) continue;
+      const closedAt = recs
+        .map((r) => r.record)
+        .filter((r) => r.type === 'thread_closed')
+        .at(-1)?.at;
+      if (closedAt === undefined) continue;
+      const tidied = this.memory.lastTidy(s.sessionId)?.at;
+      const failed = this.memory.lastFailure(s.sessionId);
+      if (
+        (tidied !== undefined && tidied > closedAt) ||
+        (failed !== undefined && failed > closedAt)
+      ) {
+        continue;
+      }
+      this.tidier.enqueue(s.sessionId);
+    }
+  }
+
+  /** 关服务：先停掉正在跑的整理（没写进去的不算，下次启动重排）；记忆等别的会话都停下后再关（closeMemory）。 */
+  async stopTidying(): Promise<void> {
+    await this.tidier.stop();
+  }
+
+  async closeMemory(): Promise<void> {
+    await this.memory.close();
   }
 
   /** 开场给的“现在”（#104 试验）：排在以前的记录后面、学习者这次的话前面。 */
@@ -947,7 +1062,7 @@ export class Studium {
       lastAt !== undefined
         ? `，距他上次学习（${localMinute(lastAt)}）隔了 ${gap(Date.now() - Date.parse(lastAt))}`
         : '';
-    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他的页面是空的：以前对话里的话、图和组件都不在他眼前。他这次的话在下面。`;
+    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他眼前是起始工程的空页面：以前对话里的页面内容都不在他眼前。他这次的话在下面。`;
   }
 
   /**
@@ -1016,12 +1131,12 @@ export class Studium {
    */
   async learnerSays(sessionId: string, text: string, quotes?: MessageQuote[]): Promise<void> {
     const opened = await this.hub.opened(sessionId);
-    if (opened.kind === 'loop' && opened.page !== 'stream') throw new BadRequestError(OLD_LOOP);
+    if (opened.kind === 'loop' && opened.page !== 'env') throw new BadRequestError(OLD_LOOP);
     if (opened.kind !== 'main' && opened.kind !== 'loop') {
       throw new BadRequestError('这段对话只能看，不能再说话。');
     }
     const meta = {
-      ...(quotes !== undefined && quotes.length > 0 && opened.page === 'stream' ? { quotes } : {}),
+      ...(quotes !== undefined && quotes.length > 0 && opened.page === 'env' ? { quotes } : {}),
     };
     // 结束的讨论串只是收起来：学习者再说话就重开（照 Claude 项目的讨论串；W12 §2 学习对话也一样）
     if (opened.kind !== 'main') await this.reopenIfEnded(opened, 'learner', '学习者又说话了');
@@ -1257,8 +1372,9 @@ export class Studium {
             title,
             parent: mainId,
             anchorLine: cited.at(-1)?.line ?? 0,
-            page: 'stream',
+            page: 'env',
           });
+          await this.writeStarter(s.sessionId);
           await this.hub.record(mainId, {
             type: 'task_opened',
             at: this.iso(),
@@ -1267,17 +1383,13 @@ export class Studium {
             title,
             anchorLine: cited.at(-1)?.line ?? 0,
           });
-          // 程序附上它自己一开始就该知道的：只读区有什么、跨次记录（W13）、本项目最近一次学习的整份原文（W14 §1）；
-          // 都放 attached，不进这次的对话原文（W14 §1.2）
-          const last = await this.lastLearning(mainId, s.sessionId);
+          // 程序附上它自己一开始就该知道的：只读区有什么、记忆的总索引与最近的经历条目（W22，取代跨次记录与
+          // 上次整份原文）、现在；都放 attached，不进这次的对话原文（W14 §1.2）
           const attached = [
             describeSandbox(await this.sandboxes.forLoop(s.sessionId)),
-            await this.notes.render(mainId, s.sessionId),
-            last?.block ?? '',
-            this.openingNow(last?.at),
-          ]
-            .filter((x) => x !== '')
-            .join('\n\n');
+            this.memoryOpening(mainId),
+            this.openingNow(this.lastLearningAt(mainId, s.sessionId)),
+          ].join('\n\n');
           await this.hub.message(s.sessionId, {
             from: mainId,
             text: (a.instructions as string).trim(),
@@ -1588,7 +1700,7 @@ export class Studium {
     if (opened?.parent !== mainId || opened.kind !== 'loop' || this.hub.isDeleted(id)) {
       return `本项目里没有这个讨论串：${id}`;
     }
-    if (live && opened.page !== 'stream') return OLD_LOOP;
+    if (live && opened.page !== 'env') return OLD_LOOP;
     return opened;
   }
 
@@ -1636,6 +1748,8 @@ export class Studium {
   ): Promise<ToolResult> {
     if (threadEnded(await this.hub.records(t.sessionId))) return err('它已经结束了。');
     await this.hub.record(t.sessionId, { type: 'thread_closed', at: this.iso(), by, reason });
+    // 结束后在后台整理记忆（W22；会话/记忆整理.md §1），不挡学习者；旧版开的学习不整理
+    if (tidyable(t.page)) this.tidier.enqueue(t.sessionId);
     if (by !== 'main') {
       this.background('讨论串结束后告诉主对话', () => this.tellMainEnded(t, by));
     }
@@ -1665,10 +1779,13 @@ export class Studium {
   // ───────────── 学习对话 ─────────────
 
   /**
-   * 学习对话的工具（W12 §2）：改自己的标题 + 竖流学习页的页面工具；结束用讨论串工具里的 close_thread（W19）；资料、
+   * 学习对话的工具（W12 §2）：整理学习者的话、改自己的标题 + 页面工具；结束用讨论串工具里的 close_thread（W19）；资料、
    * 学过的记录、方向、项目说明都在沙盒里当只读文件读；中途要先学别的，用 message_coordinator 请主对话另开。
+   * 页面工具按这次学习用的学习页给：标准学习环境（W23）给 page_*；W12–W22 的竖流学习已只读，照旧给竖流那套
+   * （只剩记忆整理那一支要同一份工具名单，一调就拒）。
    */
-  private loopTools(loopId: string): ToolSpec[] {
+  private async loopTools(loopId: string): Promise<ToolSpec[]> {
+    const env = (await this.hub.opened(loopId)).page === 'env';
     return [
       {
         name: 'tidy_message',
@@ -1691,73 +1808,159 @@ export class Studium {
         },
       },
       this.threadTitleTool(loopId),
-      ...streamTools(
-        {
-          hub: () => this.hub,
-          screens: this.screens,
-          store: this.screenStore,
-          iso: () => this.iso(),
-          assertOpen: (id) => this.assertActiveLoop(id),
-          readableLoop: (id) =>
-            !this.hub.isDeleted(id) &&
-            this.hub.listSessions().some((x) => x.sessionId === id && x.kind === 'loop'),
-          componentsOf: (id) => this.latestComponents(id),
-        },
-        loopId,
-      ),
+      ...(env
+        ? envTools(
+            {
+              hub: () => this.hub,
+              store: this.screenStore,
+              applies: this.applies,
+              iso: () => this.iso(),
+              assertOpen: (id) => this.assertActiveLoop(id),
+              workdir: (id) => this.sandboxes.workdir(id),
+              fromRoots: async (id) => [
+                this.sandboxes.root(id),
+                this.memory.current,
+                ...(await Promise.all(
+                  (await this.scopeOf(id)).map((b) => this.o.materials.bodyDir(b)),
+                )),
+              ],
+            },
+            loopId,
+          )
+        : streamTools(
+            {
+              hub: () => this.hub,
+              screens: this.screens,
+              store: this.screenStore,
+              iso: () => this.iso(),
+              assertOpen: (id) => this.assertActiveLoop(id),
+              readableLoop: (id) =>
+                !this.hub.isDeleted(id) &&
+                this.hub.listSessions().some((x) => x.sessionId === id && x.kind === 'loop'),
+              componentsOf: (id) => this.latestComponents(id),
+            },
+            loopId,
+          )),
     ];
   }
 
-  // ───────────── 跨次记录（W13，#83，试验中） ─────────────
+  /** 新开的学习写进起始工程（W23）：第一条 page_change，by = start。 */
+  private async writeStarter(loopId: string): Promise<void> {
+    const files: { path: string; hash: string }[] = [];
+    for (const f of STARTER_FILES) {
+      files.push({
+        path: f.path,
+        hash: await this.screenStore.putFile(loopId, Buffer.from(f.text, 'utf8')),
+      });
+    }
+    await this.hub.record(loopId, { type: 'page_change', at: this.iso(), by: 'start', files });
+  }
 
-  /** 记一条跨次记录：主对话、学习对话都有；学到哪只有学习对话能记（`cross-notes.ts` 核对）。 */
-  private noteTool(sessionId: string, kind: 'main' | 'loop'): ToolSpec {
+  /** 一次学习的页面文件最后一版（W23；以后学习对话的只读区里放一份）。存放处缺了的跳过。 */
+  private async latestPageFiles(loopId: string): Promise<{ path: string; bytes: Buffer }[]> {
+    const out: { path: string; bytes: Buffer }[] = [];
+    for (const [path, f] of pageFiles(await this.hub.records(loopId))) {
+      try {
+        out.push({ path, bytes: await this.screenStore.file(loopId, f.hash) });
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'ENOENT') throw e;
+      }
+    }
+    return out;
+  }
+
+  // ───────────── 学习者记忆（W22，试验中） ─────────────
+
+  /** 学习对话中途记一笔（会话/记忆整理.md §2）：往一项认识追加一段，程序当场作为一批写进去。 */
+  private noteMemoryTool(loopId: string): ToolSpec {
     return {
-      name: 'note_down',
-      description: `记一条跨次记录（以后的对话开场都看得到）。kind：${
-        kind === 'loop'
-          ? 'progress = 学到哪（这次从哪出发、学了什么、停在哪，学习者说下次再说的）；'
-          : ''
-      }learner = 学习者说过的长期的话（想拿它做什么、要学到什么程度、怎么讲他听得懂、他的条件、对你的抱怨和要求；quote 照抄他原话里的一段，text 只写当时在说什么，不写你打算怎么做）；withdraw = 学习者说某条不对或要忘掉（replaces 指那条，text 写他怎么说的）。只记事实，不记你对学习者的判断。lines = 这件事在本对话里的行号。学习者改了主意：新记一条，replaces 指旧的。`,
+      name: 'note_memory',
+      description:
+        '对话中途往学习者记忆里记一笔等不到结束的：学习者明说的长期要求（“以后先给例子再讲”）、之后肯定要用的事实（他的设备、条件）。往 认识/<名字>.md 末尾追加一段（没有就新建，新建要给 says、scope、status），带学习者说这件事的行号；程序当场写进去，所有项目以后都读得到。已有条目只追加、不改它的开头和正文。对他的理解不在这里记：对话结束后会接着这份上下文整理。',
       input: {
-        kind: z.enum(['progress', 'learner', 'withdraw']),
-        text: z.string().describe('一句话（200 字以内）'),
-        quote: z.string().optional().describe('kind = learner 时必填：学习者原话里的一段，照抄'),
-        lines: z.array(z.number().int()).min(1).describe('出处：本对话里的行号'),
-        scope: z
-          .enum(['project', 'learner'])
-          .optional()
-          .describe('learner = 学习者明说以后都这样、学什么都适用；不填就是本项目'),
-        replaces: z
+        name: z
           .string()
-          .optional()
-          .describe('被替换或撤回的那条的编号（跨次记录里那条末尾的编号）'),
+          .describe('认识的名字：只读/记忆/认识/ 下的文件名（不带 .md），用以后会被问到的说法'),
+        text: z.string().describe('要记的事'),
+        lines: z
+          .array(z.number().int())
+          .min(1)
+          .describe(
+            '本对话里学习者说这件事的那几行的行号（他的话、他改过的话、发话带过来的他的原话）',
+          ),
+        says: z.string().optional().describe('新建时必填：一句话说这项是什么（进总索引）'),
+        scope: z.string().optional().describe('新建时必填：在什么内容、什么条件下成立'),
+        status: z.enum(STATUSES).optional().describe('新建时必填：现在算哪种'),
       },
       run: async (a) => {
-        const r = await this.notes.write(sessionId, {
-          kind: a.kind as 'progress' | 'learner' | 'withdraw',
-          text: a.text as string,
-          lines: a.lines as number[],
-          ...(typeof a.quote === 'string' ? { quote: a.quote } : {}),
-          ...(a.scope === 'project' || a.scope === 'learner' ? { scope: a.scope } : {}),
-          ...(typeof a.replaces === 'string' ? { replaces: a.replaces } : {}),
-        });
-        return typeof r === 'string' ? err(r) : ok(`已记：${r.id}`);
+        const name = (a.name as string)
+          .trim()
+          .replace(/^(只读\/)?(记忆\/)?认识\//, '')
+          .replace(/\.md$/, '');
+        const path = `认识/${name}.md`;
+        const bad = memoryPathProblem(path);
+        if (bad !== undefined) return err(bad);
+        const text = (a.text as string).trim();
+        if (text === '') return err('text 不能是空的');
+        const recs = await this.hub.records(loopId);
+        const lines = [...new Set(a.lines as number[])];
+        for (const l of lines) {
+          if (!(await this.isLearnerLine(loopId, l))) {
+            return err(
+              `第 ${String(l)} 行不是学习者的话（本对话里他说的、他改过的、发话带过来的他的原话才算）`,
+            );
+          }
+        }
+        const says = (a.says as string | undefined)?.trim() || undefined;
+        const scope = (a.scope as string | undefined)?.trim() || undefined;
+        const status = a.status as Head['status'] | undefined;
+        const section = [
+          `## ${localMinute(this.iso())} 对话中记（${loopId}）`,
+          '',
+          text,
+          '',
+          '依据：',
+          ...lines.map((l) => {
+            const at = recs.find((r) => r.line === l)?.record.at;
+            return `- 学习者说的做的｜${loopId}:L${String(l)}｜${at !== undefined ? localMinute(at) : ''}｜对话中当场记`;
+          }),
+          '',
+        ].join('\n');
+        // 只追加：读到写之间被整理改过就重读再追加，不盖掉别处的改动
+        for (let i = 0; i < 3; i++) {
+          const current = this.memory.text(path);
+          const base = this.memory.version(path);
+          let next: string;
+          if (current === undefined) {
+            if (says === undefined || scope === undefined || status === undefined) {
+              return err(`还没有 ${path}：新建要给 says、scope、status`);
+            }
+            next = `${withHead('', { says, scope, status })}\n${section}`;
+          } else {
+            next = `${current.replace(/\n*$/, '\n')}\n${section}`;
+          }
+          const { conflicts } = await this.memory.commit({ kind: 'note', session: loopId }, [
+            { path, text: next, base },
+          ]);
+          if (conflicts.length === 0) {
+            return ok(
+              `已记进 只读/记忆/${path}${current !== undefined && (says ?? scope ?? status) !== undefined ? '（已有条目只追加，says、scope、status 没改；要改等结束整理）' : ''}。`,
+            );
+          }
+        }
+        return err('记忆这一项正在被整理反复改动，稍后再记');
       },
     };
   }
 
-  /** 读本项目的跨次记录（主对话；学习对话在沙盒里读 只读/跨次记录.md）。 */
-  private readNotesTool(sessionId: string): ToolSpec {
+  /** 主对话读学习者记忆的总索引（读写权限表：主对话只读索引）。 */
+  private readMemoryTool(): ToolSpec {
     return {
-      name: 'read_notes',
-      description: '读本项目的跨次记录：各次学习学到哪、学习者说过的长期的话，每条带编号与出处。',
+      name: 'read_memory',
+      description:
+        '读学习者记忆的总索引（按人存，各项目共用）：每项认识一行（说的是、范围、现在算哪种），每次学习对话一条经历（项目、标题、时间）。学习者问进度、问学过什么时先读。认识是可修正的起点，不是结论。',
       input: {},
-      run: async () => {
-        const mainId = await this.projectOf(sessionId);
-        if (mainId === undefined) return err('找不到这个对话所属的项目');
-        return ok(await this.notes.render(mainId, sessionId));
-      },
+      run: () => ok(this.memory.indexText()),
     };
   }
 
@@ -1774,7 +1977,7 @@ export class Studium {
 
   // ───────────── 共用 ─────────────
 
-  /** 这次学习还开着、且是竖流学习页开的（页面工具、组件操作要它）。 */
+  /** 这次学习还开着、且是标准学习环境开的（页面工具、页面上的操作要它）。 */
   private async assertActiveLoop(loopId: string): Promise<void> {
     const opened = await this.hub.opened(loopId);
     if (opened.kind !== 'loop') throw new BadRequestError('这段对话不是一次学习任务。');
@@ -1782,8 +1985,8 @@ export class Studium {
     if (threadEnded(await this.hub.records(loopId))) {
       throw new BadRequestError('这部分已经结束了。');
     }
-    // 不是竖流开的旧学习（开场时提示词与工具已定死）只看，不再跑
-    if (opened.page !== 'stream') throw new BadRequestError(OLD_LOOP);
+    // 旧版学习页开的（开场时提示词与工具已定死）只看，不再跑
+    if (opened.page !== 'env') throw new BadRequestError(OLD_LOOP);
   }
 
   /** 资料范围的说明，接在工具结果后面。 */
@@ -1929,4 +2132,9 @@ function gap(ms: number): string {
   if (m < 60) return `${String(m)} 分钟`;
   const h = Math.round(ms / 3_600_000);
   return h < 48 ? `${String(h)} 小时` : `${String(Math.round(h / 24))} 天`;
+}
+
+/** 结束后整理记忆的学习（W22）：竖流与标准学习环境开的；更早的不整理。 */
+function tidyable(page: SessionOpened['page']): boolean {
+  return page === 'stream' || page === 'env';
 }

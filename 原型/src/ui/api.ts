@@ -28,7 +28,6 @@ import type {
   ComponentActionRequest,
   ComponentErrorRequest,
   OldComponentsResponse,
-  PageTrialResult,
 } from '../shared/screen.ts';
 
 function token(): string {
@@ -129,8 +128,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  screenTrial: (loopId: string, trialId: string, body: PageTrialResult | { received: true }) =>
-    call<object>(`/sessions/${loopId}/screens/trial/${trialId}`, {
+  // ── 标准学习环境（W23） ──
+  /** 页面小窗的地址前缀（带钥），后接 now/ 或 at-行号/ 再接路径。 */
+  pageBase: (loopId: string) => call<{ base: string }>(`/sessions/${loopId}/page`),
+  /** 页面改动在这个浏览器里应用了没有：先说收到，应用完交报错（页面工具写进结果）。 */
+  pageApplied: (loopId: string, body: { line: number; received?: true; errors?: string[] }) =>
+    call<object>(`/sessions/${loopId}/screens/applied`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

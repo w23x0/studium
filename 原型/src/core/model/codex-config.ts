@@ -62,6 +62,7 @@ export function codexArgs(
     for (const p of sb.denyRead ?? []) filesystem[resolve(p)] = 'deny';
     filesystem[resolve(loginHome)] = 'deny';
     filesystem[resolve(sb.workdir)] = 'write';
+    for (const e of sb.writable ?? []) filesystem[resolve(e.path)] = 'write';
   }
   const config = {
     ...(api !== undefined

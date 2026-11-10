@@ -134,7 +134,7 @@ export class DerivedIndex {
     return row?.at ?? undefined;
   }
 
-  /** 有某种记录的会话（跨次记录现算时只读这些会话的正本，W13）；学习者删掉的不算。 */
+  /** 有某种记录的会话（旧跨次记录现算时只读这些会话的正本，W13 / W22）；学习者删掉的不算。 */
   sessionsWith(type: LogRecord['type']): string[] {
     const rows = this.db
       .prepare(

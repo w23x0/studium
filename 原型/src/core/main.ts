@@ -21,6 +21,8 @@ function savedToken(dataRoot: string): string {
 }
 
 const uiDir = join(root, 'dist/ui');
+// 标准学习环境的底座（W23，vite.runtime.config.ts 打的包）
+const pageRuntimeDir = join(root, 'dist/page-runtime');
 const dataRoot = resolve(process.env.STUDIUM_DATA ?? join(root, 'var'));
 const token = process.env.STUDIUM_TOKEN ?? savedToken(dataRoot);
 const app = await createApp({
@@ -29,6 +31,7 @@ const app = await createApp({
   token,
   port: Number(process.env.STUDIUM_PORT ?? 4317),
   ...(existsSync(uiDir) ? { uiDir } : {}),
+  pageRuntimeDir,
 });
 console.log(`Studium 核心已启动（数据：${app.dataDir.root}）`);
 console.log(`在浏览器打开：${app.server.url}/?token=${token}`);

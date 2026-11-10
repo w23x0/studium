@@ -1,6 +1,6 @@
-// 学习页（`docs/设计/会话/学习对话.md` §11；W12 起竖流是唯一的学习页）：页面从正本算（src/shared/stream-page.ts），
-// 这里只管学习者在组件上的操作（攒着 / 等回应立刻推）、组件运行时报错、组件在浏览器里试跑、每轮附给主模型的事，
-// 以及不是竖流开的旧学习只读看时要的组件（每个组件最后一版）。
+// 学习页（`docs/设计/会话/学习对话.md` §11）：标准学习环境（W23）的页面从正本重放（src/shared/page-env.ts），竖流旧学习的
+// 页面从正本算（src/shared/stream-page.ts）。这里只管学习者在页面 / 组件上的操作（攒着 / 等回应立刻推）、运行时报错、
+// 竖流组件在浏览器里试跑（只剩旧工具名单里用）、每轮附给主模型的事，以及更早的旧学习只读看时要的组件（每个组件最后一版）。
 import type {
   ComponentManifest,
   OldComponentsResponse,
@@ -100,14 +100,8 @@ export class Screens {
   ): Promise<void> {
     await this.o.assertOpen(loopId);
     const state = req.state === true;
-    const records = await this.hub.records(loopId);
-    if (
-      !records.some(
-        (r) => r.record.type === 'component_version' && r.record.component === req.component,
-      )
-    ) {
-      throw this.o.badRequest(`没有这个组件：${req.component}`);
-    }
+    // 标准学习环境（W23）：发话的是页面上的哪段代码由它自己写明（studium.send 的 from），不另核对
+    if (req.component.length > 60) throw this.o.badRequest('component 太长');
     const buf = this.buffers.get(loopId);
     if (buf !== undefined) clearTimeout(buf.timer);
     const items = [...(buf?.items ?? []), { component: req.component, text: req.text, state }];
@@ -148,7 +142,7 @@ export class Screens {
       // 等回应的操作当场交给学习对话：身份是学习者，和说的话一样；在跑就排到这一轮之后
       await this.hub.send(
         loopId,
-        { role: 'learner', text: `（在组件「${g.component}」上）${text}` },
+        { role: 'learner', text: `${onWhat(g.component)}${text}` },
         { recorded: line },
       );
     }
@@ -223,17 +217,22 @@ export class Screens {
         const head = `[第 ${String(line)} 行 · ${localMinute(r.at)}]`;
         if (r.type === 'component_action' && r.state === true) {
           return lastState.get(r.component) === line
-            ? [`${head} （组件「${r.component}」现在的状态）${r.text}`]
+            ? [`${head} （「${r.component}」现在的状态）${r.text}`]
             : [];
         }
         if (r.type === 'component_error') {
-          return [`${head} 组件「${r.component}」在学习者那边报错：${r.message}`];
+          return [`${head} 页面「${r.component}」在学习者那边运行时报错：${r.message}`];
         }
         if (r.type === 'component_action' && !r.awaited) {
-          return [`${head} （在组件「${r.component}」上）${r.text}`];
+          return [`${head} ${onWhat(r.component)}${r.text}`];
         }
         return [];
       })
       .join('\n');
   }
+}
+
+/** 学习者在页面上做的操作写给模型时的开头：标准学习环境默认写“页面”，组件写明名字。 */
+function onWhat(component: string): string {
+  return component === '页面' ? '（在页面上）' : `（在「${component}」上）`;
 }

@@ -46,6 +46,11 @@ function inWorkdir(sb: SandboxSpec, abs: string): boolean {
   return within(work, abs) && !within(join(work, READ_ONLY), abs);
 }
 
+/** 在另给的可写目录之内（W22 记忆草稿；按解开链接后的真实路径）。 */
+function inWritable(sb: SandboxSpec, abs: string): boolean {
+  return (sb.writable ?? []).some((e) => within(real(e.path), abs));
+}
+
 function toPosix(p: string): string {
   return p.split('\\').join('/');
 }
@@ -76,6 +81,10 @@ export function resolveSandboxPath(sb: SandboxSpec, p: string): string {
 /** 绝对路径 → 虚拟路径（在工作区或某个只读区里）；都不是就原样返回绝对路径。 */
 export function virtualPath(sb: SandboxSpec, abs: string): string {
   const p = resolve(abs);
+  for (const e of sb.writable ?? []) {
+    if (within(e.path, p))
+      return [e.name, toPosix(relative(e.path, p))].filter((x) => x !== '').join('/');
+  }
   if (within(sb.workdir, p)) {
     const rel = toPosix(relative(sb.workdir, p));
     return rel === '' ? '.' : rel;
@@ -92,9 +101,10 @@ export function virtualPath(sb: SandboxSpec, abs: string): string {
   return [READ_ONLY, best.name, best.rel].filter((s) => s !== '').join('/');
 }
 
-/** 能不能写：只在工作区之内（按解开链接后的真实路径）。 */
+/** 能不能写：只在工作区与另给的可写目录之内（按解开链接后的真实路径）。 */
 export function canWrite(sb: SandboxSpec, abs: string): boolean {
-  return inWorkdir(sb, real(abs));
+  const p = real(abs);
+  return inWorkdir(sb, p) || inWritable(sb, p);
 }
 
 /**
@@ -103,14 +113,14 @@ export function canWrite(sb: SandboxSpec, abs: string): boolean {
  */
 export function canDescend(sb: SandboxSpec, abs: string): boolean {
   const p = real(abs);
-  if (inWorkdir(sb, p)) return true;
+  if (inWorkdir(sb, p) || inWritable(sb, p)) return true;
   return canRead(sb, abs) && !(sb.denyRead ?? []).some((d) => within(p, real(d)));
 }
 
 /** 能不能读：工作区之内，或某个只读目录 / 那个只读文件之内、又不在挡掉的位置（W11 §5）。 */
 export function canRead(sb: SandboxSpec, abs: string): boolean {
   const p = real(abs);
-  if (inWorkdir(sb, p)) return true;
+  if (inWorkdir(sb, p) || inWritable(sb, p)) return true;
   // 挡掉的位置在这个只读条目里面（如家目录下的 ~/.ssh、数据目录）才挡；只读条目本身在挡掉的位置里面
   // （学习对话的资料正文在数据目录里）照旧能读
   const deny = (sb.denyRead ?? []).map(real);

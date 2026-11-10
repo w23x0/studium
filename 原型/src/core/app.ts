@@ -22,6 +22,8 @@ export interface AppOptions {
   token: string;
   port: number;
   uiDir?: string;
+  /** 标准学习环境的底座包所在目录（W23）。 */
+  pageRuntimeDir?: string;
 }
 
 export interface App {
@@ -66,8 +68,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
   const sources = new Sources(materials);
   const studium = new Studium({
     prompts: await loadPrompts(),
-    // 学习对话提示词里“页面”那一段（W12 起竖流是唯一的学习页）
-    loopPage: await readFile(join(here, 'prompts/loop-stream.md'), 'utf8'),
+    // 学习对话提示词里“页面”那一段：W23 起新开的是标准学习环境；竖流的旧学习只剩记忆整理那一支用
+    loopPages: {
+      env: await readFile(join(here, 'prompts/loop-env.md'), 'utf8'),
+      stream: await readFile(join(here, 'prompts/loop-stream.md'), 'utf8'),
+    },
+    // 记忆整理交给分出那一支的话（W22）
+    memoryPrompt: await readFile(join(here, 'prompts/memory.md'), 'utf8'),
     materials,
     sources,
     dataDir: dataDir.root,
@@ -77,6 +84,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   if (model instanceof ModelSettings)
     model.onChange = () => hub.broadcast({ type: 'model_settings', sessionId: '' });
   studium.attach(hub);
+  // 学习者记忆（W22）：打开、把没整理过的已结束学习对话排进整理
+  await studium.start();
   // 第一次打开不自动建“项目 1”：没有项目时界面显示全部项目页的空状态，新建时先问想学什么（界面说明 §3）
   const server = await startServer({
     hub,
@@ -87,6 +96,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     token: opts.token,
     port: opts.port,
     ...(opts.uiDir !== undefined ? { uiDir: opts.uiDir } : {}),
+    ...(opts.pageRuntimeDir !== undefined ? { pageRuntimeDir: opts.pageRuntimeDir } : {}),
   });
   return {
     server,
@@ -95,9 +105,12 @@ export async function createApp(opts: AppOptions): Promise<App> {
     dataDir,
     close: async () => {
       await server.close();
+      // 记忆整理可能要跑几分钟：停掉，没写进去的那批不算，下次启动重排（W22）
+      await studium.stopTidying();
       // 后台的事（讨论串结束后告诉主对话、导入会话）跑完再关，免得写到一半
       await studium.settled();
       await hub.close();
+      await studium.closeMemory();
       if (model instanceof ModelSettings) await model.close();
       index.close();
       await dataDir.release();
