@@ -1035,6 +1035,8 @@ export class Studium {
         .filter((r) => r.type === 'thread_closed')
         .at(-1)?.at;
       if (closedAt === undefined) continue;
+      // 记忆启用之前就结束的旧学习不自动补整理：质量不一，免得一上来就写进记忆（11-10）
+      if (closedAt < this.memory.since) continue;
       const tidied = this.memory.lastTidy(s.sessionId)?.at;
       const failed = this.memory.lastFailure(s.sessionId);
       if (

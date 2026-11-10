@@ -74,6 +74,8 @@ export class MemoryStore {
   private readonly failed = new Map<string, string>();
   private handle: FileHandle | undefined;
   private lines = 0;
+  /** 记忆从什么时候开始用（首次启动时写下）：这之前结束的学习对话不自动补整理。 */
+  since = '';
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -94,6 +96,17 @@ export class MemoryStore {
   /** 读正本、重建当前内容；打开追加写。 */
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+    const sincePath = join(this.dir, 'since');
+    this.since = (
+      await readFile(sincePath, 'utf8').catch((e: unknown) => {
+        if ((e as { code?: string }).code === 'ENOENT') return '';
+        throw e;
+      })
+    ).trim();
+    if (this.since === '') {
+      this.since = new Date().toISOString();
+      await writeFile(sincePath, `${this.since}\n`, 'utf8');
+    }
     const path = join(this.dir, 'log.jsonl');
     const text = await readFile(path, 'utf8').catch((e: unknown) => {
       if ((e as { code?: string }).code === 'ENOENT') return '';
