@@ -1,4 +1,4 @@
-// 与核心通话：口令从地址栏 ?token= 取一次，存进 localStorage（每台设备带一次口令，关页面也不丢）。
+// 与核心通话：登录页或旧的 ?token= 链接提供口令，浏览器记住后自动登录。
 import type {
   ListProjectsResponse,
   ListSessionsResponse,
@@ -49,14 +49,45 @@ function token(): string {
   }
 }
 
-const TOKEN = token();
+let TOKEN = token();
+export const ACCESS_DENIED = 'studium-access-denied';
+
+export function hasAccessToken(): boolean {
+  return TOKEN !== '';
+}
+
+/** 单独验证口令，不读取项目，也不发模型消息。 */
+export async function checkAccessToken(value = TOKEN, signal?: AbortSignal): Promise<boolean> {
+  const res = await fetch('/api/auth', {
+    headers: { authorization: `Bearer ${value}` },
+    signal: signal ?? AbortSignal.timeout(10_000),
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new Error('暂时无法登录，请稍后重试。');
+  return true;
+}
+
+export function saveAccessToken(value: string): void {
+  TOKEN = value;
+  try {
+    localStorage.setItem('studium-token', value);
+  } catch {
+    // 浏览器不允许存储时仍可凭内存中的口令使用当前页面。
+  }
+}
+
+function requireLogin(res: Response, usedToken: string): void {
+  if (res.status === 401 && usedToken === TOKEN) window.dispatchEvent(new Event(ACCESS_DENIED));
+}
 
 /** 带口令调一个接口（练习等分出去的接口文件也用它）。 */
 export async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const usedToken = TOKEN;
   const res = await fetch(`/api${path}`, {
     ...init,
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${usedToken}`, 'content-type': 'application/json' },
   });
+  requireLogin(res, usedToken);
   const body = (await res.json()) as T & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `请求失败：${String(res.status)}`);
   return body;
@@ -183,11 +214,13 @@ export const api = {
     const form = new FormData();
     for (const f of files) form.append('files', f.file, f.file.name);
     form.append('paths', JSON.stringify(files.map((f) => f.path)));
+    const usedToken = TOKEN;
     const res = await fetch(`/api/projects/${projectId}/uploads`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${TOKEN}` },
+      headers: { authorization: `Bearer ${usedToken}` },
       body: form,
     });
+    requireLogin(res, usedToken);
     const body = (await res.json()) as UploadsResponse & { error?: string };
     if (!res.ok) throw new Error(body.error ?? `上传失败：${String(res.status)}`);
     return body;

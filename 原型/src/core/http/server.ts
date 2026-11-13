@@ -99,11 +99,16 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       return;
     }
     if (!authorized(req, url, opts.token)) {
-      send(res, 401, { error: '口令不对；从核心启动时打印的地址打开页面' });
+      send(res, 401, { error: '口令不对，请重新登录' });
       return;
     }
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
     const method = req.method ?? 'GET';
+
+    if (method === 'GET' && url.pathname === '/api/auth') {
+      send(res, 200, { authenticated: true });
+      return;
+    }
 
     if (method === 'GET' && parts[1] === 'events' && parts.length === 2) {
       openSse(res);
@@ -579,8 +584,10 @@ function hostAllowed(
 function authorized(req: IncomingMessage, url: URL, token: string): boolean {
   const header = req.headers.authorization;
   const given = header?.startsWith('Bearer ') ? header.slice(7) : url.searchParams.get('token');
-  if (given === null || given.length !== token.length) return false;
-  return timingSafeEqual(Buffer.from(given), Buffer.from(token));
+  if (given === null) return false;
+  const supplied = Buffer.from(given);
+  const expected = Buffer.from(token);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
