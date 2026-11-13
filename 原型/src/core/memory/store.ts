@@ -18,11 +18,13 @@ export interface MemoryChange {
   base: number | null;
 }
 
-/** 谁写的这一批：整理（分出的那一支）或学习对话中途记。 */
+/** 谁写的这一批：整理、学习对话中途记，或根据原始依据作维护修正。 */
 export interface MemoryAuthor {
-  kind: 'tidy' | 'note';
-  /** 整理接着的 / 中途记的那个学习对话。 */
+  kind: 'tidy' | 'note' | 'repair';
+  /** 整理接着的 / 中途记的学习对话；维护修正则是负责修改的开发会话。 */
   session: string;
+  /** 维护修正的来由；不当作学习者的新观察。 */
+  reason?: string;
   /** 整理 id（`整理/<id>.jsonl` 是那一支的原始消息）。 */
   run?: string;
   adapter?: string;
@@ -177,6 +179,14 @@ export class MemoryStore {
     return this.tidied.get(loopId);
   }
 
+  /** 记忆覆盖的是原对话哪一段；对话最后活动时间不能代替这个边界。 */
+  describeCoverage(loopId: string): string {
+    const tidy = this.lastTidy(loopId);
+    return tidy === undefined
+      ? '尚无成功整理记录'
+      : `已整理到 L${String(tidy.upTo)}（整理完成于 ${localMinute(tidy.at)}）`;
+  }
+
   lastFailure(loopId: string): string | undefined {
     return this.failed.get(loopId);
   }
@@ -239,14 +249,14 @@ export class MemoryStore {
   /** 总索引（程序生成）：认识每项一行，已被取代的排后；经历每条一行，新的在前。 */
   indexText(): string {
     const facts: { path: string; head: Head | undefined; at: string }[] = [];
-    const episodes: { path: string; at: string; d: ReturnType<Describe> }[] = [];
+    const episodes: { path: string; loopId: string; at: string; d: ReturnType<Describe> }[] = [];
     for (const [p, f] of this.files) {
       if (p.startsWith('认识/')) {
         const h = parseHead(f.text);
         facts.push({ path: p, head: typeof h === 'string' ? undefined : h, at: f.at });
       } else if (p.startsWith('经历/')) {
         const id = p.slice('经历/'.length).replace(/\.md$/, '');
-        episodes.push({ path: p, at: f.at, d: this.describe(id) });
+        episodes.push({ path: p, loopId: id, at: f.at, d: this.describe(id) });
       }
     }
     facts.sort(
@@ -270,13 +280,13 @@ export class MemoryStore {
           )
         : ['（还没有）']),
       '',
-      `## 经历（${String(episodes.length)} 条，新的在前；每行：文件｜项目｜对话标题｜对话最后活动）`,
+      `## 经历（${String(episodes.length)} 条，新的在前；每行：文件｜项目｜对话标题｜对话最后活动｜记忆覆盖）`,
       '',
       ...(episodes.length > 0
         ? episodes.map((x) =>
             x.d === undefined
-              ? `- ${x.path}｜（对话已删）｜｜写于 ${localMinute(x.at)}`
-              : `- ${x.path}｜${x.d.project}｜${x.d.title}｜${localMinute(x.d.lastAt)}`,
+              ? `- ${x.path}｜（对话已删）｜｜写于 ${localMinute(x.at)}｜${this.describeCoverage(x.loopId)}`
+              : `- ${x.path}｜${x.d.project}｜${x.d.title}｜${localMinute(x.d.lastAt)}｜${this.describeCoverage(x.loopId)}`,
           )
         : ['（还没有）']),
     ];

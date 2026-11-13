@@ -34,7 +34,7 @@
 - `src/core/http/page-routes.ts`：页面文件送给浏览器（`/page/<学习 id>/<钥>/<now | at-行号>/<路径>`，钥由口令算；`index.html` 插底座、带内容安全策略）。
 - `src/page-runtime/`：标准学习环境的底座（`<studium-md>` `<studium-include>`、页面上的表 `<studium-flow from>`（他的话、它直接写的话、放进表的内容文件按表的先后画，`from` 按项的名字分段）、`window.studium`、报错、选中引用、按改动局部刷新、改动标记与对比）；`vite.runtime.config.ts` 打成 `dist/page-runtime/runtime.js`，核心经 `/page-lib/runtime.js` 送。
 - `src/core/sandbox.ts`：沙盒。学习对话 = 工作区（它自己的草稿）+ 只读区（每轮刷新，摆法见 `RO`：说明、本次对话、学过的记录、主对话、记忆（链接到 `<数据>/memory/当前/`）、项目说明、资料目录；旧数据有才放谈方向、方向、旧跨次记录）；导入会话 = 只读原件 + 可写正文、不联网；`denyRead` 挡存密钥的位置。
-- `src/core/memory/`：学习者记忆（W22，试验中）。`store.ts` 存放：正本 `log.jsonl` 一行一批改动，当前内容是派生层，索引按认识开头三行生成；`tidy.ts` 对话结束整理（全局一次一个、草稿比对与核对、被别处改过请它重写、失败记一行不写半批）。学习对话中途记用 `note_memory`，主对话读索引用 `read_memory`（`studium.ts`）。
+- `src/core/memory/`：学习者记忆（W22，试验中）。开场和索引会注明整理覆盖行号，未覆盖的近期学习者输入附短原话或原文位置（11-13 试验，不等待整理）。`store.ts` 存放：正本 `log.jsonl` 一行一批改动，当前内容是派生层，索引按认识开头三行生成；`tidy.ts` 对话结束整理（全局一次一个、草稿比对与核对、被别处改过请它重写、失败记一行不写半批）。学习对话中途记用 `note_memory`，主对话读索引用 `read_memory`（`studium.ts`）。
 - `src/core/cross-notes.ts`：旧数据：W22 前的跨次记录，只读出来渲染 `只读/旧跨次记录.md`。
 - `src/core/learned.ts`：学过的记录与外部导入指针。`src/core/goal.ts`：旧谈方向留下的方向目标与原文（模型还读）。
 - `src/core/knowledge/`：`materials.ts` 资料存一处、每份带归属，读原文都经它；`search.ts` 全文检索；`chat-export.ts` 别处 AI 对话导出 → 逐条 md。
@@ -66,7 +66,7 @@
 - `projects/<主对话 id>/上传/<上传 id>/`：上传的原样文件。`learned/imports.jsonl`：外部导入指针（删 = 追加一行）。
 - `sandbox/<学习 id>/工作区`、`只读`；`screens/<学习 id>/文件/`（标准学习环境的页面文件，按字节指纹存，哪个版本由正本的 `page_change` 说）、`块/`、`清单/`（旧竖流的组件）。
 - `ui/sidebar.jsonl`：左栏操作。
-- `memory/`（W22）：`log.jsonl` 记忆的正本（只追加）；`当前/` 从它重建的认识、经历、索引（删了启动时重建）；`整理/<整理 id>.jsonl` 每次整理那一支的原始消息；`草稿/` 整理进行中的草稿（跑完删）。不分项目。
+- `memory/`（W22）：`log.jsonl` 记忆的正本（只追加；维护修正记 `by.kind: repair` 与理由，不推进整理行号）；`当前/` 从它重建的认识、经历、索引（删了启动时重建）；`整理/<整理 id>.jsonl` 每次整理那一支的原始消息；`草稿/` 整理进行中的草稿（跑完删）。不分项目。
 - 旧数据，留在磁盘、不再读：`knowledge/` 下的 `state/` 等、`pages/`、`teaching-tools/`、`cache/pages/`、`ui/learn-page.json`。
 
 ## 真模型

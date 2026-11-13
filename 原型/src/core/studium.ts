@@ -953,29 +953,90 @@ export class Studium {
 
   /**
    * 学习对话开场附的记忆（W22；会话/学习对话.md §2）：总索引 + 最近的经历条目（最近三条，本项目最近一条不在其中就补上）。
-   * 相关的认识由模型自己展开读，程序不替它挑。
+   * 相关的认识由模型自己展开读，程序不替它挑。整理不挡开场，但明确覆盖边界；
+   * 所选经历及本项目最近一次学习有未整理的学习者输入时，给原文指针，少量短输入直接附原话。
    */
-  private memoryOpening(mainId: string): string {
+  private async memoryOpening(mainId: string, self: string): Promise<string> {
     const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
     const recent = this.memory.recentEpisodes();
     const pick = recent.slice(0, 3);
     const own = recent.find((e) => projectIn(sessions, e.loopId) === mainId);
     if (own !== undefined && !pick.includes(own)) pick.push(own);
+    const latest = [...sessions.values()]
+      .filter(
+        (s) =>
+          s.kind === 'loop' &&
+          s.sessionId !== self &&
+          !this.hub.isDeleted(s.sessionId) &&
+          projectIn(sessions, s.sessionId) === mainId,
+      )
+      .sort((a, b) => (b.lastAt ?? b.openedAt).localeCompare(a.lastAt ?? a.openedAt))[0];
+    const ids = new Set(pick.map((e) => e.loopId));
+    if (latest !== undefined) ids.add(latest.sessionId);
+    // 在任何 await 之前一起取正文、覆盖边界与索引；后台整理此后完成也不把旧正文标成新覆盖。
+    const index = this.memory.indexText();
+    const entries = [...ids].map((loopId) => ({
+      loopId,
+      episode: pick.find((e) => e.loopId === loopId),
+      description: this.describeLoop(loopId),
+      upTo: this.memory.lastTidy(loopId)?.upTo ?? 0,
+      coverage: this.memory.describeCoverage(loopId),
+    }));
+    const episodes = await Promise.all(
+      entries.map(async ({ loopId, episode, description, upTo, coverage }) => {
+        const records = await this.hub.records(loopId);
+        const pending = records.filter(
+          ({ line, record: r }) =>
+            line > upTo &&
+            (r.type === 'user_message' ||
+              r.type === 'component_action' ||
+              (r.type === 'message_edited' && r.by === 'learner') ||
+              (r.type === 'thread_message' &&
+                !this.hub.isDeleted(r.from) &&
+                (r.cited?.length ?? 0) > 0)),
+        );
+        const out = [
+          `### ${episode?.path ?? loopId}${description !== undefined ? `（项目「${description.project}」，对话「${description.title}」，最后活动 ${localMinute(description.lastAt)}）` : ''}`,
+          '',
+          `记忆覆盖：${coverage}。`,
+          '',
+          episode?.text.trim() ?? '（这次学习还没有经历条目。）',
+        ];
+        const first = pending[0];
+        const last = pending.at(-1);
+        if (first !== undefined && last !== undefined) {
+          out.push(
+            '',
+            `**已完成的整理尚未覆盖的学习者输入**：${String(pending.length)} 条，${loopId}:L${String(first.line)}–L${String(last.line)}。这段输入可能补充或纠正上面的记忆；不要把对话最后活动时间当作记忆已经整理到那里。`,
+            `原文在 只读/学过的记录/ 下文件名以 ${loopId}- 开头的 .md 中；可从 只读/学过的记录/索引.md 定位。`,
+          );
+          // 只附少量完整的学习者输入；长输入不截断，免得把后半句的条件或纠正丢掉。
+          if (pending.length <= 3) {
+            // 转交消息只附程序照抄的学习者原话，主对话的交代不是学习者输入。
+            const learnerOnly = pending.map((r) =>
+              r.record.type === 'thread_message' ? { ...r, record: { ...r.record, text: '' } } : r,
+            );
+            const text = renderTranscript(learnerOnly, (id) => this.hub.labelOf(id));
+            if (text.length <= 1600)
+              out.push('', '以下是这些输入的原文（不是新的记忆结论）：', text);
+            else out.push('输入较长，未自动附上；需要接续时先按上面的位置读原文。');
+          } else {
+            out.push('输入较多，未自动附上；需要接续时先按上面的位置读原文。');
+          }
+        }
+        return out.join('\n');
+      }),
+    );
     return [
       '# 学习者记忆',
       '',
-      '程序附的：记忆的总索引和最近的经历条目，都是以前的对话结束后整理的。相关的认识在 只读/记忆/认识/ 自己展开读；要核对按依据读原文。',
+      '程序附的：记忆的总索引和最近的经历条目，带各自已整理到的原文行号。后台整理可能尚未覆盖最新输入；下方另列未覆盖的学习者输入，不等整理完成。相关的认识在 只读/记忆/认识/ 自己展开读；要核对按依据读原文。',
       '',
-      this.memory.indexText(),
+      index,
       '',
       '## 最近的经历条目',
       '',
-      ...(pick.length > 0
-        ? pick.map((e) => {
-            const d = this.describeLoop(e.loopId);
-            return `### ${e.path}（${d !== undefined ? `项目「${d.project}」，对话「${d.title}」，` : ''}最后活动 ${localMinute(e.lastAt)}）\n\n${e.text.trim()}`;
-          })
-        : ['（还没有）']),
+      ...(episodes.length > 0 ? episodes : ['（还没有）']),
     ].join('\n');
   }
 
@@ -1358,7 +1419,7 @@ export class Studium {
       {
         name: 'start_thread',
         description:
-          '开一个讨论串（学习对话），把一件事交给它：讲解、练习、读资料一起学，也聊学这个能做什么、往哪走；能联网查。instructions 是给它的交代：只写它需要、自己读不到的项目背景；学习者的话有两种读法时写一句你的理解；不替它定学什么、不加学习者没要求的要求。学习者的原话用 learner_lines 指行号，程序照抄附上。',
+          '开一个讨论串（学习对话），把一件事交给它：讲解、练习、读资料一起学，也聊学这个能做什么、往哪走；能联网查。instructions 是给它的交代：只写它需要、自己读不到的项目背景；学习者的话有两种读法时写一句你的理解；不替它定学什么、不加学习者没要求的要求。学习者的原话用 learner_lines 指行号，程序照抄附上。“开始”“继续”这类话不要只引最后一句；把这次要开始的事，以及仍有效的范围、顺序、深度或方法要求对应的学习者原话一起指上。',
         input: {
           title: z.string().describe('几个字，动词开头，学习者在列表里凭它找回来'),
           instructions: z.string(),
@@ -1391,7 +1452,7 @@ export class Studium {
           // 上次整份原文）、现在；都放 attached，不进这次的对话原文（W14 §1.2）
           const attached = [
             describeSandbox(await this.sandboxes.forLoop(s.sessionId)),
-            this.memoryOpening(mainId),
+            await this.memoryOpening(mainId, s.sessionId),
             this.openingNow(this.lastLearningAt(mainId, s.sessionId)),
           ].join('\n\n');
           await this.hub.message(s.sessionId, {
@@ -1880,12 +1941,14 @@ export class Studium {
     return {
       name: 'note_memory',
       description:
-        '对话中途往学习者记忆里记一笔等不到结束的：学习者明说的长期要求（“以后先给例子再讲”）、之后肯定要用的事实（他的设备、条件）。往 认识/<名字>.md 末尾追加一段（没有就新建，新建要给 says、scope、status），带学习者说这件事的行号；程序当场写进去，所有项目以后都读得到。已有条目只追加、不改它的开头和正文。对他的理解不在这里记：对话结束后会接着这份上下文整理。',
+        '对话中途往学习者记忆里记一笔等不到结束的：学习者明说的长期要求、之后肯定要用的事实（他的设备、条件）。保留他说法的对象、适用范围与条件，不把一处的要求扩大到别的内容。模型制定的安排、对资料的判断、对学习者的理解，不当成学习者明说的要求写在这里，结束后另按来源整理。往 认识/<名字>.md 末尾追加一段（没有就新建，新建要给 says、scope、status），带学习者说这件事的行号；程序只核对行号是不是学习者输入，不核实你的转述意思。程序当场写进去，所有项目以后都读得到。已有条目只追加、不改它的开头和正文。',
       input: {
         name: z
           .string()
           .describe('认识的名字：只读/记忆/认识/ 下的文件名（不带 .md），用以后会被问到的说法'),
-        text: z.string().describe('要记的事'),
+        text: z
+          .string()
+          .describe('学习者明说的事，保留对象与条件；不混入模型自己的安排、理解或推断'),
         lines: z
           .array(z.number().int())
           .min(1)
