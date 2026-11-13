@@ -33,6 +33,7 @@ const SECRET_DOTS = [
   '.config/studium.env',
   '.config/gh',
   '.codex',
+  '.pi',
   '.gemini',
 ];
 

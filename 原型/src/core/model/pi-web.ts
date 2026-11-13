@@ -1,6 +1,7 @@
 // pi 内核的联网：pi 不带联网搜索，接本机配好的 MCP 服务（STUDIUM_PI_MCP 指向的配置文件），
 // 格式同 Claude / oh-my-pi 的 mcpServers，每个服务可多一项 tools 只开其中几个工具。
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   getDefaultEnvironment,
@@ -20,20 +21,42 @@ const serverSchema = z.object({
 const fileSchema = z.object({ mcpServers: z.record(z.string(), serverSchema) });
 type Server = z.infer<typeof serverSchema>;
 
+export type PiWebTool = ToolDefinition & { mcp: { server: string; tool: string } };
+
+/** 各服务独立命名；字符与长度兼容模型 API，清洗或截短后仍能分清原名。 */
+function toolName(server: string, tool: string): string {
+  const part = (s: string) => s.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 18);
+  const hash = createHash('sha256')
+    .update(JSON.stringify([server, tool]))
+    .digest('hex')
+    .slice(0, 16);
+  return `mcp_${part(server)}_${part(tool)}_${hash}`;
+}
+
 /** 进程级共用：每个服务一个子进程，第一次要用时起，断了下次再起。 */
 export class PiWebTools {
-  private readonly servers: Record<string, Server>;
+  private servers: Record<string, Server> | undefined;
   private readonly clients = new Map<string, Promise<Client>>();
 
-  constructor(file: string | undefined) {
-    this.servers =
-      file === undefined
-        ? {}
-        : fileSchema.parse(JSON.parse(readFileSync(file, 'utf8')) as unknown).mcpServers;
-  }
+  constructor(private readonly file: string | undefined) {}
 
-  get configured(): boolean {
-    return Object.keys(this.servers).length > 0;
+  /** 仅 pi 实际需要联网时读配置；坏的 pi 配置不能挡住 Claude / Codex 启动。 */
+  private configuration(): Record<string, Server> {
+    if (this.servers !== undefined) return this.servers;
+    try {
+      this.servers =
+        this.file === undefined
+          ? {}
+          : fileSchema.parse(JSON.parse(readFileSync(this.file, 'utf8')) as unknown).mcpServers;
+    } catch (error) {
+      throw new Error(
+        'pi 联网配置无法读取，请检查 STUDIUM_PI_MCP 的路径、JSON 和 mcpServers 格式',
+        {
+          cause: error,
+        },
+      );
+    }
+    return this.servers;
   }
 
   private client(name: string, server: Server): Promise<Client> {
@@ -61,12 +84,23 @@ export class PiWebTools {
   }
 
   /** 各服务的工具；起不来的服务跳过并记日志，不挡这一轮。 */
-  async tools(): Promise<ToolDefinition[]> {
-    const out: ToolDefinition[] = [];
-    for (const [name, server] of Object.entries(this.servers)) {
-      let listed: Awaited<ReturnType<Client['listTools']>>['tools'];
+  async tools(): Promise<PiWebTool[]> {
+    const out: PiWebTool[] = [];
+    for (const [name, server] of Object.entries(this.configuration())) {
+      const listed: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
       try {
-        listed = (await (await this.client(name, server)).listTools()).tools;
+        const client = await this.client(name, server);
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const page = await client.listTools(cursor === undefined ? {} : { cursor });
+          listed.push(...page.tools);
+          cursor = page.nextCursor;
+          if (cursor !== undefined) {
+            if (seen.has(cursor)) throw new Error('工具列表的分页游标重复');
+            seen.add(cursor);
+          }
+        } while (cursor !== undefined);
       } catch (error) {
         console.error(`联网 MCP 服务 ${name} 起不来：`, asError(error).message);
         continue;
@@ -74,8 +108,9 @@ export class PiWebTools {
       for (const tool of listed) {
         if (server.tools !== undefined && !server.tools.includes(tool.name)) continue;
         out.push({
-          name: tool.name,
-          label: tool.title ?? tool.name,
+          name: toolName(name, tool.name),
+          mcp: { server: name, tool: tool.name },
+          label: `${name} / ${tool.title ?? tool.name}`,
           description: tool.description ?? tool.name,
           parameters: {
             ...tool.inputSchema,

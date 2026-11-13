@@ -237,7 +237,30 @@ for (const { line, r } of records) {
       event(r.at, line, `学习者删了「${r.title}」（${r.session}；下一条输入前面接一句）`);
       break;
     case 'model_raw': {
-      const p = r.payload ?? {};
+      let p = r.payload ?? {};
+      if (r.adapter === 'pi') {
+        if (p.type === 'pi_context') {
+          block(
+            'system',
+            'pi 实际系统提示与工具',
+            r.at,
+            line,
+            body(p.systemPrompt, '系统提示词') + body(JSON.stringify(p.tools, null, 2), '工具'),
+          );
+          break;
+        }
+        if (p.type === 'message_end') p = p.message ?? {};
+        else {
+          block(
+            'result',
+            `pi 事件：${p.type ?? '未知'}`,
+            r.at,
+            line,
+            body(JSON.stringify(p, null, 2), '原始事件'),
+          );
+          break;
+        }
+      }
       if (r.adapter === 'codex-app-server') {
         // Codex 交回的是 app-server 事件，不是完整底层 API 请求。保留原通知，已完成的 item 展示一次。
         if (p.method === 'item/started') break;
@@ -278,11 +301,19 @@ for (const { line, r } of records) {
               ? `<div class="think">${body(b.thinking, '思考')}</div>`
               : '<div class="think muted">（思考：接口没返回内容，只有签名）</div>';
           if (b.type === 'text') return body(b.text, '话');
-          if (b.type === 'tool_use')
-            return `<div class="tool">调工具 <code>${esc(b.name)}</code>${body(JSON.stringify(b.input, null, 2), '参数')}</div>`;
+          if (b.type === 'tool_use' || b.type === 'toolCall')
+            return `<div class="tool">调工具 <code>${esc(b.name)}</code>${body(JSON.stringify(b.input ?? b.arguments, null, 2), '参数')}</div>`;
           return pre(JSON.stringify(b, null, 2));
         });
         block('model', `模型（${p.model ?? ''}）`, r.at, line, parts.join(''));
+      } else if (p.role === 'toolResult') {
+        block(
+          'result',
+          `工具返回：${p.toolName ?? ''}${p.isError ? '（出错）' : ''}`,
+          r.at,
+          line,
+          body(content.map((b) => b.text ?? JSON.stringify(b)).join('\n'), '返回内容'),
+        );
       } else if (p.role === 'user') {
         const parts = content.map((b) => {
           if (b.type === 'tool_result') {

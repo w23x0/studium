@@ -74,7 +74,11 @@ export function processSummary(g: ProcessGroup): { thoughts: number; steps: numb
 /** 模型原始消息里要显示的：思考概要；联网（它们不走沙盒动作，只在这里看得到）。 */
 function rawItems(payload: unknown): ProcessItem[] {
   if (typeof payload !== 'object' || payload === null) return [];
-  const p = payload as { role?: unknown; content?: unknown };
+  // pi 把完整消息包在 message_end.message；流式思考结束后仍须从正本保留到过程记录。
+  const event = payload as { type?: unknown; message?: unknown };
+  const message = event.type === 'message_end' ? event.message : payload;
+  if (typeof message !== 'object' || message === null) return [];
+  const p = message as { role?: unknown; content?: unknown };
   if (p.role !== 'assistant' || !Array.isArray(p.content)) return [];
   const out: ProcessItem[] = [];
   for (const block of p.content as Record<string, unknown>[]) {

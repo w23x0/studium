@@ -1,6 +1,6 @@
 // pi 内核（@earendil-works/pi-coding-agent 的开发包）：接 DeepSeek、GPT 等 Claude / Codex 之外的模型。
 // 不套沙盒：通用工具直接在工作区里跑（只读/ 是工作区里的链接）；Claude 与 ChatGPT 订阅不经这里。
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   createAgentSession,
@@ -44,7 +44,7 @@ import {
 import type { Profiles } from './profiles.ts';
 import { asError, EventQueue } from './codex-rpc.ts';
 import { sandboxActionOf } from './claude-agent-sdk.ts';
-import type { PiWebTools } from './pi-web.ts';
+import type { PiWebTool, PiWebTools } from './pi-web.ts';
 
 /** 订阅只能用在官方客户端：Claude 走 Agent SDK、ChatGPT 走 Codex，不在 pi 里出现。 */
 const BLOCKED_PROVIDERS = new Set(['anthropic', 'openai-codex']);
@@ -212,6 +212,7 @@ class PiConversation implements ModelConversation {
   private reported: string | undefined;
   private current: Turn | undefined;
   private closed = false;
+  private readonly webTools = new Map<string, PiWebTool['mcp']>();
 
   constructor(
     private readonly spec: ConversationSpec,
@@ -244,13 +245,14 @@ class PiConversation implements ModelConversation {
     this.model = model;
     const effort =
       this.spec.effort === 'default' ? undefined : (this.spec.effort ?? profile?.effort);
-    const thinking = THINKING.find((t) => t === effort);
+    // pi SDK 默认 medium；显式给出，免得“默认”在续接时恢复成上次手选的强度。
+    const thinking = effort === undefined ? 'medium' : THINKING.find((t) => t === effort);
     if (effort !== undefined && thinking === undefined)
       throw new Error(`pi 不认这个思考强度：${effort}（可用：${THINKING.join(' / ')}）`);
 
-    const home = join(this.options.cwd, 'pi');
-    const sessionDir = join(home, 'sessions');
-    const empty = join(home, 'empty');
+    const piDir = join(this.options.cwd, 'pi');
+    const sessionDir = join(piDir, 'sessions');
+    const empty = join(piDir, 'empty');
     mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
     mkdirSync(empty, { recursive: true, mode: 0o700 });
     const sb = this.spec.sandbox;
@@ -266,14 +268,16 @@ class PiConversation implements ModelConversation {
       const saved = z
         .object({ version: z.literal(1), file: z.string() })
         .parse(JSON.parse(this.token));
-      if (this.spec.fork !== true) manager = SessionManager.open(saved.file, sessionDir, cwd);
-      else if (this.spec.ephemeral === true)
-        manager = SessionManager.inMemory(
-          cwd,
-          undefined,
-          parseSessionEntries(readFileSync(saved.file, 'utf8')),
-        );
-      else manager = SessionManager.forkFrom(saved.file, cwd, sessionDir);
+      // pi 的 open 会把不存在或空的文件当新会话；这里必须先确认历史还在，不能假装续接成功。
+      if (!existsSync(saved.file))
+        throw new Error('pi 历史文件已丢失，无法续接；请恢复该会话文件后重试');
+      const entries = parseSessionEntries(readFileSync(saved.file, 'utf8'));
+      if (entries[0]?.type !== 'session' || !entries.some((e) => e.type === 'message'))
+        throw new Error('pi 历史文件为空或不完整，无法续接；请恢复该会话文件后重试');
+      if (this.spec.ephemeral === true) manager = SessionManager.inMemory(cwd, undefined, entries);
+      else if (this.spec.fork === true)
+        manager = SessionManager.forkFrom(saved.file, cwd, sessionDir);
+      else manager = SessionManager.open(saved.file, sessionDir, cwd);
     }
 
     const tools: ToolDefinition[] = this.spec.tools.map(ourTool);
@@ -299,9 +303,33 @@ class PiConversation implements ModelConversation {
           ),
         );
     }
-    if (this.spec.webSearch === true) tools.push(...(await this.options.web.tools()));
+    if (this.spec.webSearch === true) {
+      for (const tool of await this.options.web.tools()) {
+        this.webTools.set(tool.name, tool.mcp);
+        tools.push(tool);
+      }
+    }
+    const names = new Set<string>();
+    for (const tool of tools) {
+      if (names.has(tool.name)) throw new Error(`pi 工具重名：${tool.name}`);
+      names.add(tool.name);
+    }
 
-    const systemPrompt = this.spec.systemPrompt;
+    const systemPrompt = [
+      this.spec.systemPrompt,
+      ...(sb !== undefined
+        ? [
+            '当前使用 pi 内核，没有文件或网络沙盒。上文“只读区”“命令不联网”是任务约定，程序不强制隔离；通用工具实际能访问工作区之外的路径，命令环境去掉常见密钥变量也不等于磁盘凭据不可读。仍须遵守给定的读写与联网范围，密钥和登录配置不作为学习资料。',
+          ]
+        : []),
+      ...(this.spec.webSearch === true
+        ? [
+            this.webTools.size > 0
+              ? '联网搜索与网页抓取通过当前工具表中的 MCP 工具进行。'
+              : '当前没有加载可用的联网 MCP 工具，无法通过它们搜索或抓取网页；需要外部核实时说明这个缺口。',
+          ]
+        : []),
+    ].join('\n\n');
     const resourceLoader: ResourceLoader = {
       getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
       getSkills: () => ({ skills: [], diagnostics: [] }),
@@ -317,7 +345,7 @@ class PiConversation implements ModelConversation {
     };
     const { session } = await createAgentSession({
       cwd,
-      agentDir: home,
+      agentDir: piDir,
       modelRuntime: rt,
       model,
       ...(thinking !== undefined ? { thinkingLevel: thinking } : {}),
@@ -326,6 +354,15 @@ class PiConversation implements ModelConversation {
       customTools: tools,
       sessionManager: manager,
       settingsManager: SettingsManager.inMemory({}),
+    });
+    const activeTools = new Set(session.getActiveToolNames());
+    this.current?.queue.push({
+      kind: 'raw',
+      payload: {
+        type: 'pi_context',
+        systemPrompt: session.systemPrompt,
+        tools: session.getAllTools().filter((tool) => activeTools.has(tool.name)),
+      },
     });
     session.subscribe((ev) => {
       this.event(ev);
@@ -403,22 +440,34 @@ class PiConversation implements ModelConversation {
     }
     if (ev.type === 'tool_execution_start') {
       turn.args.set(ev.toolCallId, ev.args);
-      const use = asClaude(ev.toolName, ev.args);
+      const remote = this.webTools.get(ev.toolName);
+      const name =
+        remote?.tool === 'web_search' || remote?.tool === 'fetch_page' ? remote.tool : ev.toolName;
+      const use = asClaude(name, ev.args);
       turn.queue.push({ kind: 'activity', tool: use.name, input: use.input });
       return;
     }
     if (ev.type === 'tool_execution_end') {
+      const args = turn.args.get(ev.toolCallId);
+      turn.args.delete(ev.toolCallId);
+      const remote = this.webTools.get(ev.toolName);
+      if (remote !== undefined) {
+        turn.queue.push({
+          kind: 'sandbox_action',
+          action: {
+            op: 'search',
+            summary: `联网工具：${remote.server} / ${remote.tool}`,
+            ok: !ev.isError,
+          },
+        });
+        return;
+      }
       const sb = this.spec.sandbox;
       if (sb === undefined) return;
-      const action = sandboxActionOf(sb, asClaude(ev.toolName, turn.args.get(ev.toolCallId)), {
+      const action = sandboxActionOf(sb, asClaude(ev.toolName, args), {
         is_error: ev.isError,
       });
       if (action !== undefined) turn.queue.push({ kind: 'sandbox_action', action });
-      else if (ev.toolName === 'web_search' || ev.toolName === 'fetch_page')
-        turn.queue.push({
-          kind: 'sandbox_action',
-          action: { op: 'search', summary: '联网搜索 / 读网页', ok: !ev.isError },
-        });
       return;
     }
     if (
@@ -443,7 +492,8 @@ class PiConversation implements ModelConversation {
       });
     }
     const file = this.session?.sessionFile;
-    if (file !== undefined && this.spec.ephemeral !== true) {
+    // 首轮在输入落盘前失败时，不登记一个尚不存在的历史文件。
+    if (file !== undefined && this.spec.ephemeral !== true && existsSync(file)) {
       const token = JSON.stringify({ version: 1, file });
       if (token !== this.token) {
         this.token = token;
