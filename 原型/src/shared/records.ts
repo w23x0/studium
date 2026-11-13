@@ -457,6 +457,13 @@ export interface PageChange {
   files: { path: string; hash: string | null }[];
   /** 学习对话要学习者看到前后对比（只对 .md 起作用：比这次回答开始前的样子）。 */
   compare?: true;
+  /**
+   * 统一学习环境（W25，试验中）：这些文件从这一行起接在对话流里（排在这一行的位置；以前接过的挪到这里）。
+   * 对话流怎么算见 src/shared/page-env.ts 的 pageFlow。只挪位置、不改内容时 files 是空的。
+   */
+  place?: string[];
+  /** 这些文件不再接在对话流里（文件还在，可由别的文件引用）。 */
+  unplace?: string[];
 }
 
 /** 带行号的记录；行号从 1 开始，等于 JSONL 文件里的行。 */

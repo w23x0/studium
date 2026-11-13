@@ -6,9 +6,12 @@
 // · 报错递给界面；学习者选中的文字递给界面（收进输入框）；颜色跟界面的浅色 / 深色，换了不重载
 // · 按改动局部刷新（界面递来 apply）：.md 只重画用到它的地方、样式表换掉、include 与图片只换那一处；入口、脚本、数据整页重载
 // · 改动标记（界面递来 marks）：改到的地方加边框和小标；.md 要对比时删掉的划线、新加的标出（比这次回答开始前的样子）
+// · 对话流 <studium-flow>（统一学习环境，W25 试验中）：学习者眼前只有这一页，他说的话、学习对话直接写的话、接进来的内容
+//   文件按先后画在这里（界面递来 flow；正在写的那段递来 draft）；from / to 只画行号在范围里的；页面上没有不写 to 的那一段
+//   时在 <main> 末尾补一段，新的话总有地方接。他刚说话时把那句滚到顶上，回答在下面接着长，不追着滚。
 // 不采集滚动、停留、展开折叠这类机械动作（§11.4）。
 import renderMathInElement from 'katex/contrib/auto-render';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import Markdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -19,8 +22,10 @@ import { parseCitations } from '../shared/citation.ts';
 import {
   PAGE_COLORS,
   PAGE_ENTRY,
+  flowShape,
   pageExt,
   pageFrameIn,
+  type PageFlowItem,
   type PageFrameOut,
   type PageMark,
 } from '../shared/page-env.ts';
@@ -167,6 +172,28 @@ setTheme(params.get('theme') === 'dark');
 
 const BASE_CSS = `
 studium-md, studium-include { display: block; }
+studium-flow { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+studium-flow > * { min-width: 0; }
+.studium-said { align-self: flex-end; max-width: 88%; display: flex; flex-direction: column; align-items: flex-end; gap: 0.3rem; scroll-margin-top: 0.75rem; }
+.studium-said-box { background: color-mix(in srgb, var(--studium-fg) 7%, transparent); border-radius: 1rem; padding: 0.55rem 1rem; overflow-wrap: anywhere; }
+.studium-said-text { white-space: pre-wrap; }
+.studium-said-meta { display: block; color: var(--studium-muted); font-size: 0.78rem; }
+.studium-said-quote { border-inline-start: 2px solid var(--studium-border); padding-inline-start: 0.5em; margin-bottom: 0.2rem; }
+.studium-said-tool { color: var(--studium-muted); font: inherit; font-size: 0.78rem; background: none; border: 0; padding: 0; cursor: pointer; }
+.studium-said-tool:hover { color: var(--studium-fg); }
+.studium-said-tool[disabled] { opacity: 0.5; cursor: default; }
+.studium-said-tidied { align-self: stretch; color: var(--studium-muted); font-size: 0.9rem; border-inline-start: 2px solid var(--studium-border); padding-inline-start: 0.75em; white-space: pre-wrap; }
+.studium-said-edit { display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; width: min(36rem, 100%); align-self: flex-end; }
+.studium-said-edit textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: transparent; border: 1px solid var(--studium-border); border-radius: 0.75rem; padding: 0.5rem 0.75rem; }
+.studium-said-edit div { display: flex; gap: 0.75rem; }
+.studium-draft-wait { color: var(--studium-muted); letter-spacing: 0.2em; animation: studium-pulse 1.2s ease-in-out infinite; }
+@keyframes studium-pulse { 50% { opacity: 0.3; } }
+.studium-flow-tail { flex: none; }
+.studium-jump {
+  position: fixed; inset-inline-end: 1rem; bottom: 1rem; z-index: 10; cursor: pointer;
+  font: 600 12px/2 system-ui, sans-serif; padding: 0 12px; border: 0; border-radius: 999px;
+  background: var(--studium-accent); color: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+}
 .studium-changed { outline: 2px solid var(--studium-accent); outline-offset: 6px; border-radius: 3px; scroll-margin: 3rem; }
 studium-md.studium-changed, studium-include.studium-changed, div.studium-changed, section.studium-changed, p.studium-changed { position: relative; }
 .studium-changed[data-studium-mark]::before {
@@ -406,6 +433,358 @@ class StudiumInclude extends HTMLElement {
 customElements.define('studium-md', StudiumMd);
 customElements.define('studium-include', StudiumInclude);
 
+// ───────────── 对话流 <studium-flow> ─────────────
+
+let flowItems: PageFlowItem[] = [];
+/** 学习者能改的那句在哪一行（停下后的最后一句）。 */
+let flowEditable: number | undefined;
+/** 界面递来过对话流没有（没递来之前不画，也不补那一段）。 */
+let flowGot = false;
+let draft = { text: '', running: false };
+const flows = new Set<StudiumFlow>();
+/** 每一项元素上挂的 React 根、上次画的内容（一样就不重画）。 */
+const flowRoots = new WeakMap<Element, Root>();
+const flowDrawn = new WeakMap<Element, string>();
+
+class StudiumFlow extends HTMLElement {
+  static get observedAttributes(): string[] {
+    return ['from', 'to'];
+  }
+
+  connectedCallback(): void {
+    flows.add(this);
+    if (flowGot) renderFlows();
+  }
+
+  disconnectedCallback(): void {
+    flows.delete(this);
+  }
+
+  attributeChangedCallback(): void {
+    if (this.isConnected && flowGot) renderFlows();
+  }
+
+  private bound(name: string, missing: number): number {
+    const raw = this.getAttribute(name);
+    const n = raw === null || raw.trim() === '' ? NaN : Number(raw);
+    return Number.isFinite(n) ? n : missing;
+  }
+
+  /** 画行号在 [from, to] 里的；没写就是不限。 */
+  get from(): number {
+    return this.bound('from', -Infinity);
+  }
+
+  get to(): number {
+    return this.bound('to', Infinity);
+  }
+}
+
+customElements.define('studium-flow', StudiumFlow);
+
+/** 新的话接在哪一段：页面上最后一段不写 to 的。 */
+function openFlow(): StudiumFlow | undefined {
+  const all = [...document.querySelectorAll('studium-flow:not([to])')];
+  const last = all.at(-1);
+  return last instanceof StudiumFlow ? last : undefined;
+}
+
+/** 页面上没有不写 to 的那一段（旧页面没写 <studium-flow>，或都写了 to）：在 <main> 末尾补一段，从最后一个 to 之后接着排。 */
+function ensureOpenFlow(): void {
+  if (openFlow() !== undefined) return;
+  let after = -Infinity;
+  for (const f of flows) if (f.isConnected && Number.isFinite(f.to)) after = Math.max(after, f.to);
+  const el = document.createElement('studium-flow');
+  el.dataset.studium = 'flow';
+  if (Number.isFinite(after)) el.setAttribute('from', String(after + 1));
+  (document.querySelector('main') ?? document.body).append(el);
+}
+
+const draftEl = document.createElement('div');
+draftEl.className = 'studium-draft';
+draftEl.dataset.flowKey = '~draft';
+const tailEl = document.createElement('div');
+tailEl.className = 'studium-flow-tail';
+tailEl.dataset.flowKey = '~tail';
+tailEl.setAttribute('aria-hidden', 'true');
+
+function flowNodeKey(it: PageFlowItem): string {
+  return it.kind === 'say' ? `${it.key}:${it.file ? 'file' : 'text'}` : it.key;
+}
+
+function makeFlowNode(it: PageFlowItem): HTMLElement {
+  let el: HTMLElement;
+  if (it.kind === 'learner') {
+    el = document.createElement('div');
+    el.className = 'studium-said';
+  } else if (it.kind === 'say' && !it.file) {
+    el = document.createElement('div');
+    el.className = 'studium-say';
+    el.dataset.studiumSrc = it.path;
+  } else {
+    const shape = it.kind === 'say' ? 'md' : flowShape(it.path);
+    el = document.createElement(
+      shape === 'include' ? 'studium-include' : shape === 'img' ? 'img' : 'studium-md',
+    );
+    el.setAttribute('src', encodePath(it.path));
+    if (shape === 'img') el.setAttribute('alt', '');
+    if (it.kind === 'say') el.classList.add('studium-say');
+  }
+  el.dataset.flowKey = flowNodeKey(it);
+  return el;
+}
+
+function drawFlowNode(el: HTMLElement, it: PageFlowItem): void {
+  if (it.kind === 'file' || (it.kind === 'say' && it.file)) return;
+  const editable = it.kind === 'learner' && flowEditable === it.line && it.op === undefined;
+  const sig = it.kind === 'learner' ? JSON.stringify([it, editable]) : it.text;
+  if (flowDrawn.get(el) === sig) return;
+  flowDrawn.set(el, sig);
+  let root = flowRoots.get(el);
+  if (root === undefined) {
+    root = createRoot(el);
+    flowRoots.set(el, root);
+  }
+  root.render(
+    it.kind === 'learner' ? <Said item={it} editable={editable} /> : <Md text={it.text} />,
+  );
+}
+
+function dropFlowNode(el: Element): void {
+  flowRoots.get(el)?.unmount();
+  flowRoots.delete(el);
+  el.remove();
+}
+
+/** 把一段对话流画成 want 这几项（末尾那段再接正在写的话和垫底的空白）：已有的不动、不重画，只插新的、挪动过的、去掉没了的。 */
+function syncFlow(flow: StudiumFlow, want: PageFlowItem[], tail: boolean): void {
+  const keep = new Map<string, PageFlowItem>();
+  for (const it of want) keep.set(flowNodeKey(it), it);
+  const have = new Map<string, HTMLElement>();
+  for (const child of [...flow.children]) {
+    if (!(child instanceof HTMLElement)) continue;
+    const key = child.dataset.flowKey;
+    if (key === undefined) continue;
+    if (child === draftEl || child === tailEl) {
+      if (!tail) child.remove();
+    } else if (!keep.has(key)) dropFlowNode(child);
+    else have.set(key, child);
+  }
+  const nodes: HTMLElement[] = [];
+  for (const [key, it] of keep) {
+    const el = have.get(key) ?? makeFlowNode(it);
+    drawFlowNode(el, it);
+    nodes.push(el);
+  }
+  if (tail) {
+    if (draft.running) nodes.push(draftEl);
+    else draftEl.remove();
+    nodes.push(tailEl);
+  }
+  const managed = (el: Element | null): Element | null => {
+    let cur = el;
+    while (cur !== null && (!(cur instanceof HTMLElement) || cur.dataset.flowKey === undefined)) {
+      cur = cur.nextElementSibling;
+    }
+    return cur;
+  };
+  let ref = managed(flow.firstElementChild);
+  for (const n of nodes) {
+    if (n === ref) ref = managed(ref.nextElementSibling);
+    else flow.insertBefore(n, ref);
+  }
+}
+
+let seenSaid: Set<string> | undefined;
+let renderingFlows = false;
+
+function renderFlows(): void {
+  // 补那一段时它一接上页面又会叫到这里：外面这次接着画就行
+  if (!flowGot || document.readyState === 'loading' || renderingFlows) return;
+  renderingFlows = true;
+  try {
+    ensureOpenFlow();
+  } finally {
+    renderingFlows = false;
+  }
+  const tailHost = openFlow();
+  for (const f of flows) {
+    if (!f.isConnected) continue;
+    const want = flowItems.filter((it) => it.line >= f.from && it.line <= f.to);
+    syncFlow(f, want, f === tailHost);
+  }
+  renderDraft();
+  fitTail();
+  // 他刚说的那句：滚到顶上，回答在下面接着长（不追着滚）。第一次画（打开页面）不算刚说的
+  const said = flowItems.flatMap((it) => (it.kind === 'learner' ? [it.key] : []));
+  if (seenSaid === undefined) {
+    seenSaid = new Set(said);
+    settleScroll();
+  } else {
+    const fresh = said.filter((k) => !seenSaid?.has(k)).at(-1);
+    for (const k of said) seenSaid.add(k);
+    if (fresh !== undefined) {
+      userMoved = false;
+      lastSaid()?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }
+  updateJump();
+}
+
+function renderDraft(): void {
+  if (!draftEl.isConnected) return;
+  let root = flowRoots.get(draftEl);
+  if (root === undefined) {
+    root = createRoot(draftEl);
+    flowRoots.set(draftEl, root);
+  }
+  root.render(
+    draft.text.trim() !== '' ? (
+      <Md text={draft.text} />
+    ) : (
+      <span className="studium-draft-wait">···</span>
+    ),
+  );
+}
+
+let draftQueued = false;
+function setDraft(text: string, running: boolean): void {
+  const was = draft.running;
+  draft = { text, running };
+  if (was !== running) {
+    renderFlows();
+    return;
+  }
+  if (draftQueued) return;
+  draftQueued = true;
+  requestAnimationFrame(() => {
+    draftQueued = false;
+    renderDraft();
+  });
+}
+
+function lastSaid(): Element | undefined {
+  return [...document.querySelectorAll('studium-flow > .studium-said')].at(-1);
+}
+
+/**
+ * 垫底的空白：让他最后说的那句能滚到屏幕顶上（回答还短时页面不够长）。回答长出来，空白就缩回去。
+ * 只按元素位置算，不看整页高度（内容不满一屏时整页高度就是屏幕高度，算不准）。
+ */
+function fitTail(): void {
+  if (!tailEl.isConnected) return;
+  const said = lastSaid();
+  const cur = tailEl.offsetHeight;
+  let need = 0;
+  if (said !== undefined) {
+    const tail = tailEl.getBoundingClientRect();
+    const after = Math.max(0, document.body.getBoundingClientRect().bottom - tail.bottom);
+    const used = tail.top - said.getBoundingClientRect().top;
+    need = Math.max(0, Math.floor(window.innerHeight - 16 - used - after));
+  }
+  if (Math.abs(need - cur) > 1) tailEl.style.height = `${String(need)}px`;
+}
+
+/** 打开页面时滚到哪：整页重载的回原处；别的滚到他最后说的那句。内容是陆续加载的，隔一会儿再对几次，他自己动过就不再管。 */
+let pendingScroll: { y: number } | 'last' | undefined = 'last';
+let userMoved = false;
+for (const ev of ['wheel', 'touchmove', 'keydown', 'mousedown']) {
+  window.addEventListener(
+    ev,
+    () => {
+      userMoved = true;
+    },
+    { passive: true, capture: true },
+  );
+}
+
+function settleScroll(): void {
+  const target = pendingScroll;
+  pendingScroll = undefined;
+  if (target === undefined) return;
+  const go = () => {
+    if (userMoved) return;
+    fitTail();
+    if (target === 'last') lastSaid()?.scrollIntoView({ block: 'start' });
+    else window.scrollTo(0, target.y);
+  };
+  go();
+  for (const ms of [300, 1000, 2500]) setTimeout(go, ms);
+}
+
+/** 学习者的一句话（原话照样显示，不按 Markdown 画；公式照常渲染）。 */
+function Said(props: { item: Extract<PageFlowItem, { kind: 'learner' }>; editable: boolean }) {
+  const { item, editable } = props;
+  const [editing, setEditing] = useState<string | undefined>(undefined);
+  const [tidied, setTidied] = useState(false);
+  if (editing !== undefined) {
+    return (
+      <div className="studium-said-edit">
+        <textarea
+          value={editing}
+          rows={Math.min(8, Math.max(2, editing.split('\n').length))}
+          onChange={(e) => setEditing(e.target.value)}
+        />
+        <div>
+          <button type="button" className="studium-said-tool" onClick={() => setEditing(undefined)}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="studium-said-tool"
+            disabled={editing.trim() === ''}
+            onClick={() => {
+              post({ kind: 'edit-last', text: editing });
+              setEditing(undefined);
+            }}
+          >
+            改好了，重新回答
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="studium-said-box">
+        {item.op !== undefined && <span className="studium-said-meta">在「{item.op}」上</span>}
+        {(item.quotes ?? []).map((q, i) => (
+          <span key={i} className="studium-said-meta studium-said-quote">
+            {q}
+          </span>
+        ))}
+        <MathText key={item.text} className="studium-said-text" text={item.text} />
+      </div>
+      {item.tidied !== undefined && (
+        <button type="button" className="studium-said-tool" onClick={() => setTidied((o) => !o)}>
+          {tidied ? '收起整理后的' : '看整理后的'}
+        </button>
+      )}
+      {item.tidied !== undefined && tidied && (
+        <MathText key={item.tidied} className="studium-said-tidied" text={item.tidied} />
+      )}
+      {editable && (
+        <button type="button" className="studium-said-tool" onClick={() => setEditing(item.text)}>
+          改这句
+        </button>
+      )}
+    </>
+  );
+}
+
+/** 一段原样的文字，里面的公式渲染出来（文字变了整个换掉重画：KaTeX 改过的节点不交回给 React 对）。 */
+function MathText(props: { text: string; className: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (box.current !== null) window.studium.math(box.current);
+  }, []);
+  return (
+    <div ref={box} className={props.className}>
+      {props.text}
+    </div>
+  );
+}
+
 // ───────────── 用到某个文件的地方 ─────────────
 
 /** 页面上用到这个文件的元素（studium-md / include、样式表、图片、脚本、小窗……）。 */
@@ -522,9 +901,64 @@ async function setMarks(marks: PageMark[]): Promise<void> {
   }
   for (const el of comparing) if (!stillComparing.has(el)) el.setBefore(undefined);
   comparing = [...stillComparing];
+  updateJump();
+}
+
+/** 标出来的改动不在屏幕里时，角上给一个跳过去的入口（改动必须找得到，§11.3）；都在屏幕里、或没有改动时不出现。 */
+let jumpEl: HTMLButtonElement | undefined;
+
+function offscreen(el: Element): boolean {
+  const r = el.getBoundingClientRect();
+  return r.bottom < 0 || r.top > window.innerHeight;
+}
+
+function updateJump(): void {
+  const out = marked.filter((el) => el.isConnected && offscreen(el));
+  if (out.length === 0) {
+    jumpEl?.remove();
+    return;
+  }
+  if (jumpEl === undefined) {
+    jumpEl = document.createElement('button');
+    jumpEl.type = 'button';
+    jumpEl.className = 'studium-jump';
+    jumpEl.dataset.studium = 'jump';
+    jumpEl.addEventListener('click', () => {
+      const next = marked.find((el) => el.isConnected && offscreen(el));
+      if (next === undefined) return;
+      next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      flash(next);
+    });
+  }
+  const above = out.some((el) => el.getBoundingClientRect().bottom < 0);
+  jumpEl.textContent = `${above ? '↑' : '↓'} 前面改了 ${String(out.length)} 处`;
+  if (!jumpEl.isConnected) document.body.append(jumpEl);
+}
+
+let jumpQueued = false;
+window.addEventListener(
+  'scroll',
+  () => {
+    if (jumpQueued) return;
+    jumpQueued = true;
+    requestAnimationFrame(() => {
+      jumpQueued = false;
+      updateJump();
+    });
+  },
+  { passive: true },
+);
+
+/** 在他最后一句话之后、接在对话流里的：就是这次回答本身，位置已经说明是新的，不标。 */
+function inCurrentReply(el: Element): boolean {
+  if (el.closest('studium-flow') === null) return false;
+  const said = lastSaid();
+  if (said === undefined) return true;
+  return (said.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
 function mark(el: Element, label: string): void {
+  if (el instanceof StudiumFlow || inCurrentReply(el)) return;
   el.classList.add('studium-changed');
   el.setAttribute('data-studium-mark', label);
   marked.push(el);
@@ -637,11 +1071,37 @@ window.addEventListener('message', (e) => {
     case 'live':
       live = m.live;
       break;
+    case 'flow': {
+      // 正在写的那段刚记成一项：先收掉正在写的那份，免得同一段话闪出两份
+      const had = new Set(flowItems.map((it) => it.key));
+      if (m.items.some((it) => it.kind === 'say' && !had.has(it.key))) {
+        draft = { ...draft, text: '' };
+      }
+      flowItems = m.items;
+      flowEditable = m.editable;
+      flowGot = true;
+      renderFlows();
+      break;
+    }
+    case 'draft':
+      setDraft(m.text, m.running);
+      break;
   }
 });
 
 document.addEventListener('DOMContentLoaded', () => {
   injectBaseCss();
+  // 内容陆续加载、回答陆续长出来：垫底的空白跟着重算
+  let fitQueued = false;
+  new ResizeObserver(() => {
+    if (fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => {
+      fitQueued = false;
+      fitTail();
+    });
+  }).observe(document.body);
+  window.addEventListener('resize', fitTail);
   post({ kind: 'ready' });
   // 整页重载是某次改动引起的：滚回原处，等一会儿收齐报错再交回
   if (window.name.startsWith(RELOAD_KEY)) {
@@ -652,7 +1112,8 @@ document.addEventListener('DOMContentLoaded', () => {
       reportError(`重载前记下的位置读不出来：${e instanceof Error ? e.message : String(e)}`);
     }
     window.name = '';
-    if (typeof saved.y === 'number') window.scrollTo(0, saved.y);
+    // 对话流要等界面递来才画出来，那时再滚回原处（settleScroll）
+    if (typeof saved.y === 'number') pendingScroll = { y: saved.y };
     if (typeof saved.line === 'number') {
       const line = saved.line;
       const errors: string[] = [];

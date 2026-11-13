@@ -48,16 +48,7 @@ export const WP = {
   reopenPlaceholder: '这次学习结束了；再说话就接着学…',
   /** 旧版学习页开的学习只读（W23 起：竖流与更早的都是）。 */
   oldLoop: '这次学习是旧版学习页开的，只能看。要接着学，回项目里说一声，另开一次。',
-  // ── 标准学习环境（W23）──
-  /** 页面上方那条：学习者上次说话之后改过的地方，点一下滚过去。 */
-  changedHead: '刚改了：',
-  changedNew: '新',
-  changedGone: '删了',
-  changedCompare: '有对比',
+  // ── 标准学习环境（W23；W25 起对话也在页面里）──
   /** 页面地址还没拿到。 */
   pageLoading: '页面加载中…',
-  /** 窄屏对话栏收着时那一行。 */
-  laneShowAll: (n: number) => `展开对话（${String(n)} 条）`,
-  laneCollapse: '收起对话',
-  laneEmpty: '对话会接在这里。',
 } as const;

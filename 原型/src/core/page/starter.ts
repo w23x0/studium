@@ -1,5 +1,5 @@
-// 标准学习环境的起始工程（W23，`docs/设计/会话/学习对话.md` §11.2）：新开学习时程序写进第一条 page_change，之后学习对话
-// 和改自己写的文件一样能改。这里改了只影响以后新开的学习（旧的按正本里的指纹重放）；提示词 prompts/loop-env.md 照这份写。
+// 标准学习环境的起始工程（W23，`docs/设计/会话/学习对话.md` §11.2；W25 起入口里是一条对话流 <studium-flow>，试验中）：
+// 新开学习时程序写进第一条 page_change，之后学习对话和改自己写的文件一样能改。这里改了只影响以后新开的学习（旧的按正本里的指纹重放）；提示词 prompts/loop-env.md 照这份写。
 // 底座（/page-lib/runtime.js）不在这里：它由核心送 index.html 时插在最前面，学习对话改不了。
 
 const INDEX = `<!doctype html>
@@ -11,13 +11,13 @@ const INDEX = `<!doctype html>
 </head>
 <body>
   <!--
-    学习者眼前的页面从这里长出来。默认一列、从上往下读；内容按 <main> 里的顺序排。
-    · 文字和公式：写在 内容/xxx.md，这里放 <studium-md src="内容/xxx.md"></studium-md>
-    · 一段 HTML 或一张 SVG：写成文件，这里放 <studium-include src="内容/xxx.html"></studium-include>
-    · 也可以直接在这里写 HTML、<img src="内容/图.svg">、<script type="module" src="内容/xxx.js">
-    · 要换组织方式（分栏、并排、折叠、标签页……）就改这里和 style.css
+    学习者眼前只有这一页，从上往下读。
+    · <studium-flow> 是对话流：他的话、直接写给他的话（对话/行号.md）、新建的内容文件，按先后接在里面，不用在这里逐个写。
+    · 要一直看着的东西，直接写在这里、放在对话流外面（上方，或改成并排的一栏）。
+    · 收起一段过去的对话：把流拆成几段，给 from / to 行号，中间那段包进 details；最后留一段不写 to 的，新的话接在那里。
   -->
   <main class="page">
+    <studium-flow></studium-flow>
   </main>
 </body>
 </html>
@@ -36,11 +36,14 @@ body {
 .page {
   max-width: 46rem;
   margin: 0 auto;
-  padding: 1.25rem 1rem 4rem;
+  padding: 1.25rem 1rem 2rem;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
 }
+/* 对话流里一项接一项的间距 */
+studium-flow { gap: 1.25rem; }
+details > summary { cursor: pointer; color: var(--studium-muted); }
 h1, h2, h3 { line-height: 1.35; margin: 1.2em 0 0.5em; }
 h1 { font-size: 1.5rem; }
 h2 { font-size: 1.25rem; }

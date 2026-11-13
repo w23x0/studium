@@ -40,7 +40,7 @@ export async function loadPrompts(): Promise<Record<ConversationKind, string>> {
   const entries = await Promise.all(
     CONVERSATION_KINDS.map(async (k) => {
       const text = await readFile(join(here, `prompts/${k}.md`), 'utf8');
-      return [k, text.replaceAll('{{项目}}', project)] as const;
+      return [k, text.replaceAll('{{项目}}', () => project)] as const;
     }),
   );
   return Object.fromEntries(entries) as Record<ConversationKind, string>;

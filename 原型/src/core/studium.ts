@@ -998,7 +998,9 @@ export class Studium {
   /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：按这次学习用的学习页接“页面”那一段。 */
   private async loopSystemPrompt(loopId: string): Promise<string> {
     const page = (await this.hub.opened(loopId)).page === 'env' ? 'env' : 'stream';
-    return this.o.prompts.loop.replace('{{页面}}', this.o.loopPages[page].trim());
+    // 用函数给替换内容：直接给字符串时，里面的 $`、$' 、$& 会被当成替换指令（提示词里的公式示例正好有），整段提示词会被重复插进去
+    const text = this.o.loopPages[page].trim();
+    return this.o.prompts.loop.replace('{{页面}}', () => text);
   }
 
   /**
@@ -1064,7 +1066,7 @@ export class Studium {
       lastAt !== undefined
         ? `，距他上次学习（${localMinute(lastAt)}）隔了 ${gap(Date.now() - Date.parse(lastAt))}`
         : '';
-    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他眼前是起始工程的空页面：以前对话里的页面内容都不在他眼前。他这次的话在下面。`;
+    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他的页面上现在只有他这次的话：以前对话里的页面内容都不在他眼前。他这次的话在下面。`;
   }
 
   /**
