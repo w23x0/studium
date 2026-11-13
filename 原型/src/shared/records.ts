@@ -496,6 +496,8 @@ export interface CrossNote {
   scope: 'project' | 'learner';
   /** 被替换 / 撤回的那条（`会话 id:L行号`）。 */
   replaces?: string;
+  /** 维护修正的来源；不冒充原对话模型写入，也不是学习者的新发言。 */
+  repair?: { session: string; reason: string };
 }
 
 // ───────────── W17：整理学习者的话（#91，试验中） ─────────────

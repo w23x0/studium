@@ -73,15 +73,19 @@ interface OldItems {
   notes: boolean;
 }
 
-/** 开场里的沙盒说明（同 只读/说明.md）：只读区每一项是什么、对话原文的格式。forLoop 先刷新过只读区，按实际摆法写。 */
+/** 开场只给目录入口；完整格式与旧数据说明留在 只读/说明.md，按需读。 */
 export function describeSandbox(sb: SandboxSpec): string {
   const root = sb.readOnly.find((e) => e.name === '')?.path ?? '只读';
   const materials = sb.readOnly.filter((e) => e.name.startsWith(`${RO.materials}/`)).length;
-  return guideText(root, materials, {
-    talks: existsSync(join(root, RO.talks)),
-    goal: existsSync(join(root, RO.goal)),
-    notes: existsSync(join(root, RO.oldNotes)),
-  });
+  const old = [RO.talks, RO.goal, RO.oldNotes].filter((p) => existsSync(join(root, p)));
+  return [
+    '当前目录是可写工作区；只读/ 每轮刷新，完整目录与原文格式见 只读/说明.md。',
+    '- 只读/本次对话.md、主对话.md：原文，保留行号。',
+    '- 只读/学过的记录/索引.md：全部项目的学习原文与页面；外部导入.md：别处的学习痕迹。',
+    '- 只读/记忆/：全局索引、认识/、经历/；只读/项目说明.md：本项目长期要求。',
+    `- 只读/资料/目录.md：本项目可读资料 ${String(materials)} 份。`,
+    ...(old.length > 0 ? [`- 本项目另有旧记录：${old.join('、')}。来源与当前适用性需核对。`] : []),
+  ].join('\n');
 }
 
 function guideText(root: string, materials: number, old: OldItems): string {
@@ -92,14 +96,12 @@ function guideText(root: string, materials: number, old: OldItems): string {
     `- 只读/${RO.learned}/ —— 以往的学习，按项目分目录，一次学习一个文件 <学习 id>-<标题>.md：头上是项目、状态、开始与最后活动时间，下面是整份对话原文；那次用过的组件最新一版在同目录的 <学习 id>-组件/（原文里写作 [[组件:名字]]），页面最后一版在 <学习 id>-页面/。索引.md 按项目列全部（本项目在最后），带最后活动时间、距今多久。外部导入.md 与 外部导入/ 是学习者在别处学过的（笔记、和别的 AI 的对话），未验证`,
     `- 只读/${RO.main} —— 本项目主对话的原文`,
     ...(old.talks
-      ? [
-          `- 只读/${RO.talks}/ —— 旧记录：以前单开的谈方向对话原文，一次一个文件（学习者想拿这个做什么、要学到什么程度）`,
-        ]
+      ? [`- 只读/${RO.talks}/ —— 旧谈方向对话及程序复盘，一次一个文件；学习者原话与模型判断分别看`]
       : []),
     `- 只读/${RO.memory}/ —— 学习者记忆（按人存，各项目共用，随时是最新的）：索引.md 是总索引（第一条消息里附过），认识/ 每项认识一个文件，经历/ 每次对话一条经历条目。对话中途要记学习者明说的长期要求，用 note_memory`,
     ...(old.notes
       ? [
-          `- 只读/${RO.oldNotes} —— 旧记录：记忆接上之前各对话记下的学到哪、学习者说过的长期的话（之后不再增加）`,
+          `- 只读/${RO.oldNotes} —— 记忆接上前的模型记录，可能含转述和推断，需按出处核对（只追加维护修正）`,
         ]
       : []),
     `- 只读/${RO.instructions} —— 学习者写给这个项目的长期要求；与当场说的冲突时以当场说的为准`,
@@ -505,10 +507,10 @@ export class Sandboxes {
     if (project === undefined) return [];
     return (await oldTalks(this.o.hub(), project)).map((s) => {
       const title = safeName(s.title);
-      const text = this.render(s.records, '谈方向');
+      const text = this.render(s.records, s.purpose);
       return {
         name: `${title !== '' ? `${s.sessionId}-${title}` : s.sessionId}.md`,
-        text: `# 谈方向 ${s.sessionId}「${s.title}」\n\n- 开始 ${localMinute(s.openedAt)}；最后活动 ${localMinute(s.lastAt)}\n\n## 对话原文（引用写 ${s.sessionId}:L行号）\n\n${text !== '' ? text : '（还没有对话）'}\n`,
+        text: `# ${s.purpose} ${s.sessionId}「${s.title}」\n\n- 开始 ${localMinute(s.openedAt)}；最后活动 ${localMinute(s.lastAt)}${s.purpose === '历史阶段复盘' ? '\n- 由旧程序发起，内含当时的模型判断；不等于与学习者谈定的方向。' : ''}\n\n## 对话原文（引用写 ${s.sessionId}:L行号）\n\n${text !== '' ? text : '（还没有对话）'}\n`,
       };
     });
   }

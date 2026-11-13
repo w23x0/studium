@@ -11,11 +11,13 @@ export function currentGoal(records: NumberedRecord[]): ProjectGoal | undefined 
 }
 
 /**
- * 给模型看的旧方向目标：第一行 `方向目标：<text>`（临时版行尾加“（临时）”），有 abilities 时接名称、
- * 每块能力 / 理由 / 确认理由、顺序参考。
+ * 给模型看的旧方向目标；总句完全等于能力逐项拼接时只列一次，各项理由与顺序保留。
  */
 function describeGoal(g: ProjectGoal): string {
-  const lines = [`方向目标：${g.text}${g.provisional === true ? '（临时）' : ''}`];
+  const repeated = g.abilities?.map((a) => a.ability).join('；') === g.text;
+  const lines = [
+    `方向目标${g.provisional === true ? '（临时）' : ''}：${repeated ? '见下面各项' : g.text}`,
+  ];
   if (g.abilities !== undefined) {
     if (g.title !== undefined) lines.push(`名称：${g.title}`);
     for (const a of g.abilities) {
@@ -39,6 +41,7 @@ export function oldGoalBlock(g: ProjectGoal): string {
 export interface OldTalk {
   sessionId: string;
   title: string;
+  purpose: '旧方向讨论' | '历史阶段复盘';
   openedAt: string;
   lastAt: string;
   records: NumberedRecord[];
@@ -56,6 +59,7 @@ export async function oldTalks(hub: Hub, project: string): Promise<OldTalk[]> {
     out.push({
       sessionId: id,
       title: titled?.type === 'thread_title' ? titled.title : first.title,
+      purpose: 'review' in first ? '历史阶段复盘' : '旧方向讨论',
       openedAt: first.at,
       lastAt: records.at(-1)?.record.at ?? first.at,
       records,

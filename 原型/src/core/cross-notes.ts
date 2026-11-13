@@ -43,20 +43,22 @@ export async function renderOldNotes(hub: Hub, project: string): Promise<string>
     const who = s === undefined ? n.session : `${CONVERSATION_KIND_LABELS[s.kind]}「${s.title}」`;
     const where = n.project !== project ? '，在别的项目里' : '';
     const quote = n.note.quote !== undefined ? `“${n.note.quote}”——` : '';
-    return `- ${localMinute(n.note.at)} ${quote}${n.note.text}（${who}记${where}；出处 ${n.session}:${n.note.lines.map((l) => `L${String(l)}`).join('、')}）`;
+    const author =
+      n.note.repair === undefined ? `${who}记${where}` : `维护修正：${n.note.repair.reason}`;
+    return `- ${localMinute(n.note.at)} ${quote}${n.note.text}（${author}；出处 ${n.session}:${n.note.lines.map((l) => `L${String(l)}`).join('、')}）`;
   };
   const progress = notes.filter((x) => x.note.kind === 'progress');
   const words = notes.filter((x) => x.note.kind === 'learner');
   return [
     '# 旧跨次记录',
     '',
-    '学习者记忆接上之前（W22 前）各对话当场记下的事实和学习者原话，之后不再增加。是当时的事实，不是对学习者的判断；要细节按出处读原文。',
+    '记忆接上前由模型记下的进展与要求，可能含转述、推断或不准确的出处；不能整条当作学习者原话。按出处核对对象、条件和来源，当前适用性看后续对话。只追加维护修正，不再用于日常记忆。',
     '',
     '## 学到哪（旧的在前）',
     '',
     ...(progress.length > 0 ? progress.map(line) : ['（没有）']),
     '',
-    '## 学习者说过的长期的话',
+    '## 旧记录里的要求与反馈',
     '',
     ...(words.length > 0 ? words.map(line) : ['（没有）']),
   ].join('\n');

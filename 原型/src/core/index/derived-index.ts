@@ -74,7 +74,8 @@ export class DerivedIndex {
         this.db
           .prepare('UPDATE sessions SET mark = ?, last_at = ? WHERE session_id = ?')
           .run(mark, record.at, sessionId);
-      } else {
+      } else if (!(record.type === 'cross_note' && record.repair !== undefined)) {
+        // 维护旧记录不算学习活动，不把数天前的学习误标成刚发生。
         this.touch(sessionId, record.at);
       }
     }

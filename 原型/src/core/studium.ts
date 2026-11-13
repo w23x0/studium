@@ -42,7 +42,7 @@ import { Screens } from './page/screens.ts';
 import { STARTER_FILES } from './page/starter.ts';
 import { PageStore } from './page/store.ts';
 import { streamTools } from './page/stream-tools.ts';
-import { pageFiles } from '../shared/page-env.ts';
+import { PAGE_TYPES, pageExt, pageFiles, sayText } from '../shared/page-env.ts';
 import { renderTranscript } from './transcript.ts';
 import { Uploads } from './uploads.ts';
 import { localMinute } from '../shared/time.ts';
@@ -952,16 +952,21 @@ export class Studium {
   }
 
   /**
-   * 学习对话开场附的记忆（W22；会话/学习对话.md §2）：总索引 + 最近的经历条目（最近三条，本项目最近一条不在其中就补上）。
+   * 学习对话开场附的记忆：全局总索引 + 本项目最近三条经历；其他项目经历按索引取，不改变读取范围。
    * 相关的认识由模型自己展开读，程序不替它挑。整理不挡开场，但明确覆盖边界；
    * 所选经历及本项目最近一次学习有未整理的学习者输入时，给原文指针，少量短输入直接附原话。
    */
   private async memoryOpening(mainId: string, self: string): Promise<string> {
     const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
-    const recent = this.memory.recentEpisodes();
-    const pick = recent.slice(0, 3);
-    const own = recent.find((e) => projectIn(sessions, e.loopId) === mainId);
-    if (own !== undefined && !pick.includes(own)) pick.push(own);
+    const pick = this.memory
+      .recentEpisodes()
+      .filter(
+        (e) =>
+          e.loopId !== self &&
+          !this.hub.isDeleted(e.loopId) &&
+          projectIn(sessions, e.loopId) === mainId,
+      )
+      .slice(0, 3);
     const latest = [...sessions.values()]
       .filter(
         (s) =>
@@ -1030,11 +1035,11 @@ export class Studium {
     return [
       '# 学习者记忆',
       '',
-      '程序附的：记忆的总索引和最近的经历条目，带各自已整理到的原文行号。后台整理可能尚未覆盖最新输入；下方另列未覆盖的学习者输入，不等整理完成。相关的认识在 只读/记忆/认识/ 自己展开读；要核对按依据读原文。',
+      '全局索引与本项目最近经历；覆盖之外的新输入另列。相关认识、其他项目经历在 只读/记忆/ 按索引展开，核对时读依据原文。',
       '',
       index,
       '',
-      '## 最近的经历条目',
+      '## 本项目最近的经历',
       '',
       ...(episodes.length > 0 ? episodes : ['（还没有）']),
     ].join('\n');
@@ -1355,7 +1360,7 @@ export class Studium {
             ...(goal !== undefined ? [oldGoalBlock(goal), ''] : []),
             ...(talks.length > 0
               ? [
-                  `以前单开的谈方向对话（旧记录，原文用 read_thread 读）：\n${talks.map((t) => `- ${t.sessionId}「${t.title}」`).join('\n')}`,
+                  `以前的方向讨论与阶段复盘（原文用 read_thread 读）：\n${talks.map((t) => `- ${t.sessionId}「${t.title}」· ${t.purpose}`).join('\n')}`,
                   '',
                 ]
               : []),
@@ -1378,36 +1383,35 @@ export class Studium {
     const records = await this.hub.records(mainId);
     return [
       `现在：${localMinute(this.iso())}`,
-      '── 前面说过的（这次是新接上的对话，从记录补上最近的；讨论串清单用 list_threads 读）──',
-      this.recentMessages(records, inputLine, 30, 300) || '（还没有）',
+      `── 前面说过的（新接上下文，补最近完整消息；更早原文用 read_thread，thread = ${mainId}，可指定行号；讨论串清单用 list_threads）──`,
+      this.recentMessages(records, inputLine, 30, 6000) || '（还没有）',
     ].join('\n');
   }
 
-  /** 主对话里 inputLine 之前的学习者 / 主对话 / 程序 / 讨论串发来的话，取最后 n 条。 */
+  /** 新接主对话时补最近消息，按整条取舍，不截掉句尾的条件或纠正；更早原文可用 read_thread 读。 */
   private recentMessages(
     records: NumberedRecord[],
     inputLine: number,
     n: number,
-    cut: number,
+    maxChars: number,
   ): string {
     const messages: string[] = [];
-    for (const { line, record } of records) {
+    let chars = 0;
+    for (const { line, record } of records.toReversed()) {
       if (line >= inputLine) continue;
-      const who =
-        record.type === 'user_message'
-          ? '学习者'
-          : record.type === 'assistant_message'
-            ? '主对话'
-            : record.type === 'program_fact'
-              ? '程序'
-              : record.type === 'thread_message' && !this.hub.isDeleted(record.from)
-                ? `${this.hub.labelOf(record.from)}发来`
-                : undefined;
-      if (who === undefined || !('text' in record)) continue;
-      const text = record.text.length > cut ? `${record.text.slice(0, cut)}…` : record.text;
-      messages.push(`L${String(line)} ${who}：${text}`);
+      const keep =
+        record.type === 'user_message' ||
+        record.type === 'assistant_message' ||
+        record.type === 'program_fact' ||
+        record.type === 'message_edited' ||
+        (record.type === 'thread_message' && !this.hub.isDeleted(record.from));
+      if (!keep) continue;
+      const text = renderTranscript([{ line, record }], (id) => this.hub.labelOf(id), '主对话');
+      if (messages.length > 0 && (messages.length >= n || chars + text.length > maxChars)) break;
+      messages.push(text);
+      chars += text.length;
     }
-    return messages.slice(-n).join('\n');
+    return messages.reverse().join('\n');
   }
 
   /**
@@ -1680,21 +1684,35 @@ export class Studium {
     return {
       name: 'read_thread',
       description:
-        '读本项目某个讨论串的原文（学习者与那边的话、别的对话发去的话，带行号与时间），不是摘要；会话 id 用 list_threads 查。',
+        '读本项目主对话或讨论串的记录，带行号与时间，含页面编辑、改话和操作；长代码注明省略。要完整页面文件（含 HTML 或拷入内容），给 page_path。讨论串 id 用 list_threads 查。',
       input: {
         thread: z.string(),
         from_line: z.number().int().optional(),
         to_line: z.number().int().optional(),
+        page_path: z
+          .string()
+          .optional()
+          .describe('读页面文件全文，如 内容/讲解.html；给此项时不读对话记录'),
+        page_at_line: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe('读到这条记录为止的页面版本；默认最新，仅与 page_path 一起用'),
       },
       run: async (a) => {
         const mainId = await this.projectOf(selfId);
         if (mainId === undefined) return err('找不到这个对话所属的项目');
         const id = (a.thread as string).trim();
         // 旧的谈方向（索引不收）也读得到原文；模型从 list_learned 知道 id
-        if (!(await oldTalks(this.hub, mainId)).some((t) => t.sessionId === id)) {
+        if (id !== mainId && !(await oldTalks(this.hub, mainId)).some((t) => t.sessionId === id)) {
           const t = await this.threadOf(mainId, id);
           if (typeof t === 'string') return err(t);
         }
+        if (typeof a.page_path === 'string') {
+          return this.threadPage(id, a.page_path.trim(), a.page_at_line as number | undefined);
+        }
+        if (a.page_at_line !== undefined) return err('page_at_line 需与 page_path 一起用。');
         return ok(
           await this.transcriptOf(
             id,
@@ -1729,7 +1747,7 @@ export class Studium {
     };
   }
 
-  /** 一个会话的对话原文：学习者、模型写的话、别的会话发来的话；带行号与时间。 */
+  /** 与沙盒相同的原文呈现：消息、改话、操作与页面编辑；只在这里限定行范围和删除边界。 */
   private async transcriptOf(
     sessionId: string,
     from = 1,
@@ -1739,15 +1757,38 @@ export class Studium {
       (r) =>
         r.line >= from &&
         r.line <= to &&
-        (r.record.type === 'user_message' ||
-          // 删掉的讨论串发来的话读不到（W12 §4.3）
-          (r.record.type === 'thread_message' && !this.hub.isDeleted(r.record.from)) ||
-          r.record.type === 'assistant_message'),
+        (r.record.type !== 'thread_message' || !this.hub.isDeleted(r.record.from)),
     );
     const kind = this.hub.listSessions().find((s) => s.sessionId === sessionId)?.kind;
     // 不在列表里的只会是旧的谈方向
     const self = kind === 'main' ? '主对话' : kind === 'loop' ? '教学' : '谈方向';
     return renderTranscript(recs, (id) => this.hub.labelOf(id), self) || '（这一段没有对话）';
+  }
+
+  /** 页面代码在原文里只放开头，全文按需读；支持拷入文件和指定历史版本，不扩大项目权限。 */
+  private async threadPage(id: string, path: string, at?: number): Promise<ToolResult> {
+    const opened = await this.hub.opened(id);
+    if (opened.kind !== 'loop' || opened.page !== 'env') {
+      return err('这个会话没有标准学习环境的页面文件。');
+    }
+    const records = (await this.hub.records(id)).filter(
+      ({ line }) => at === undefined || line <= at,
+    );
+    const files = pageFiles(records);
+    const file = files.get(path);
+    const version = at === undefined ? '当前版本' : `截至 L${String(at)} 的版本`;
+    let text: string | undefined;
+    if (file !== undefined) {
+      if (PAGE_TYPES[pageExt(path)]?.binary === true) {
+        return ok(`${path}（${version}）是图片，不能作为文字读取。`);
+      }
+      text = (await this.screenStore.file(id, file.hash)).toString('utf8');
+    } else {
+      text = sayText(records, path);
+    }
+    return text === undefined
+      ? err(`页面${version}没有 ${path}。文件路径：${[...files.keys()].join('、') || '（没有）'}`)
+      : ok(`${id} 的 ${path}（${version}，文件全文）：\n${text}`);
   }
 
   /**
@@ -2141,7 +2182,7 @@ export class Studium {
       {
         name: 'search_materials',
         description:
-          '在本项目能读的资料（含学习者的笔记）的原文里全文检索（词用空白隔开，要同时出现在同一段里）。返回资料、文件、行号、片段和可直接用的出处标记。想引用原文、核对资料怎么说时用；搜不到就是资料里没有。',
+          '检索本项目可读资料原文：空白分隔的词须同时命中同一段。返回文件、行号、片段和出处标记；未命中可换词或读原文核对，不代表资料里没有。',
         input: {
           query: z.string(),
           material: z.string().optional().describe('只搜这一份（资料 id）'),
