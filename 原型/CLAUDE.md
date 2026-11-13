@@ -25,14 +25,14 @@
 
 ## 代码在哪
 
-- `src/shared/`：正本类型 `records.ts`；核心↔界面协议 `protocol.ts` `protocol-learned.ts`；出处 `citation.ts`；标准学习环境 `page-env.ts`（按行号重放页面文件、对话流 `pageFlow`、该标哪些改动、路径检查、小窗与界面之间的话）；旧竖流学习页从正本算 `stream-page.ts`；讨论串分组与结束没有 `threads.ts`；组件 `screen.ts`；左栏 `sidebar.ts`；时间 `time.ts`；用量类型 `usage.ts`。
+- `src/shared/`：正本类型 `records.ts`；核心↔界面协议 `protocol.ts` `protocol-learned.ts`；出处 `citation.ts`；标准学习环境 `page-env.ts`（按行号重放页面文件、页面上的表 `pageFlow` 与分段 `flowSections`、该标哪些改动 `pageMarks`、路径检查、小窗与界面之间的话）；旧竖流学习页从正本算 `stream-page.ts`；讨论串分组与结束没有 `threads.ts`；组件 `screen.ts`；左栏 `sidebar.ts`；时间 `time.ts`；用量类型 `usage.ts`。
 - `src/core/main.ts` 读环境变量起服务；`src/core/app.ts` 组装：数据目录锁 → 派生索引 → 知识层 → Studium + Hub → 本地服务。
 - `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
 - `src/core/studium.ts`：各会话的系统提示与工具：主对话管讨论串的一套（开、发话、读、列、改名、结束 / 重开、改自己上一条、表情）、讨论串之间互读互发、`close_thread` / `endThread`、学习对话的 `tidy_message` 与页面工具、导入会话的判归与 mineru；删除讨论串、停止、改最后一句。
 - `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
-- `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在对话流末尾、`place` 挪位置、直接写的话是 `对话/<行号>.md`）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的事；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
+- `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在这一轮当前写到的地方、`after` 插在 / 挪到某一项后面、`place` 挪过来或拿出表、直接写的话是 `对话/<行号>.md`、学习者的话 `L<行号>` 能挪能拿掉）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的事；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
 - `src/core/http/page-routes.ts`：页面文件送给浏览器（`/page/<学习 id>/<钥>/<now | at-行号>/<路径>`，钥由口令算；`index.html` 插底座、带内容安全策略）。
-- `src/page-runtime/`：标准学习环境的底座（`<studium-md>` `<studium-include>`、对话流 `<studium-flow>`（他的话、它直接写的话、接进来的内容文件按先后画在页面里）、`window.studium`、报错、选中引用、按改动局部刷新、改动标记与对比）；`vite.runtime.config.ts` 打成 `dist/page-runtime/runtime.js`，核心经 `/page-lib/runtime.js` 送。
+- `src/page-runtime/`：标准学习环境的底座（`<studium-md>` `<studium-include>`、页面上的表 `<studium-flow from>`（他的话、它直接写的话、放进表的内容文件按表的先后画，`from` 按项的名字分段）、`window.studium`、报错、选中引用、按改动局部刷新、改动标记与对比）；`vite.runtime.config.ts` 打成 `dist/page-runtime/runtime.js`，核心经 `/page-lib/runtime.js` 送。
 - `src/core/sandbox.ts`：沙盒。学习对话 = 工作区（它自己的草稿）+ 只读区（每轮刷新，摆法见 `RO`：说明、本次对话、学过的记录、主对话、记忆（链接到 `<数据>/memory/当前/`）、项目说明、资料目录；旧数据有才放谈方向、方向、旧跨次记录）；导入会话 = 只读原件 + 可写正文、不联网；`denyRead` 挡存密钥的位置。
 - `src/core/memory/`：学习者记忆（W22，试验中）。`store.ts` 存放：正本 `log.jsonl` 一行一批改动，当前内容是派生层，索引按认识开头三行生成；`tidy.ts` 对话结束整理（全局一次一个、草稿比对与核对、被别处改过请它重写、失败记一行不写半批）。学习对话中途记用 `note_memory`，主对话读索引用 `read_memory`（`studium.ts`）。
 - `src/core/cross-notes.ts`：旧数据：W22 前的跨次记录，只读出来渲染 `只读/旧跨次记录.md`。
@@ -54,7 +54,7 @@
 - `turn_failed`：服务交回的报错记在 `notice`，不记成 `assistant_message`。
 - `context_opened` = 当时实际给的系统提示词与工具；`context_used` = 每轮跑完时上下文多大、输出多少；`model_raw` = 适配层的原始消息（含思考概要）；`model_session` = 续接凭据。
 - `message_tidied`（试验中）：学习对话对学习者一行话的整理，原话不动，同一行以后写的为准。`cross_note`：旧数据（W22 起不再写），编号 `会话 id:L行号`，用 `replaces` 指被替换、撤回的。
-- `session_opened.page = 'env'` 是现行学习页（W23）：页面文件由 `page_change`（`by: start | model`，改了哪些路径、各自的内容指纹，`null` = 删了）按行号重放，`pageFiles(records, 行号)` 就是那一刻的页面文件；页面上的对话流（W25，试验中）由 `pageFlow(records)` 算：学习者的话、`assistant_message`（页面上叫 `对话/<行号>.md`，被 `page_change` 改过才另存成文件、删了就不显示）、`page_change.place / unplace` 接进或拿出的内容文件；`'stream'` 是 W12–W22 的竖流、没有的是更早的，都只读。
+- `session_opened.page = 'env'` 是现行学习页（W23）：页面文件由 `page_change`（`by: start | model`，改了哪些路径、各自的内容指纹，`null` = 删了）按行号重放，`pageFiles(records, 行号)` 就是那一刻的页面文件；页面上的表（W25，试验中）由 `pageFlow(records)` 算，先后是“插在谁后面”而不是行号：学习者的话（`L<行号>`；选中表里恰好一项说的插在那一项后面，否则在最后）、`assistant_message`（页面上叫 `对话/<行号>.md`，从他那句话后面一项接一项；被 `page_change` 改过才另存成文件、删了就不显示）、`page_change.place`（有 `after` 插在那一项后面，没有接在这一轮当前写到的地方）/ `unplace` 放进或拿出的项；`'stream'` 是 W12–W22 的竖流、没有的是更早的，都只读。
 - 程序还读的旧类型只有：`loop_ended`（算已结束）、`subagent_result` 与 `user_message.replyTo`（旧学习原文里有）、`project_goal`。
 
 ## 存放处

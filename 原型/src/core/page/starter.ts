@@ -1,4 +1,4 @@
-// 标准学习环境的起始工程（W23，`docs/设计/会话/学习对话.md` §11.2；W25 起入口里是一条对话流 <studium-flow>，试验中）：
+// 标准学习环境的起始工程（W23，`docs/设计/会话/学习对话.md` §11.2；W25 起入口里一个 <studium-flow> 画页面上的表，试验中）：
 // 新开学习时程序写进第一条 page_change，之后学习对话和改自己写的文件一样能改。这里改了只影响以后新开的学习（旧的按正本里的指纹重放）；提示词 prompts/loop-env.md 照这份写。
 // 底座（/page-lib/runtime.js）不在这里：它由核心送 index.html 时插在最前面，学习对话改不了。
 
@@ -12,9 +12,9 @@ const INDEX = `<!doctype html>
 <body>
   <!--
     学习者眼前只有这一页，从上往下读。
-    · <studium-flow> 是对话流：他的话、直接写给他的话（对话/行号.md）、新建的内容文件，按先后接在里面，不用在这里逐个写。
-    · 要一直看着的东西，直接写在这里、放在对话流外面（上方，或改成并排的一栏）。
-    · 收起一段过去的对话：把流拆成几段，给 from / to 行号，中间那段包进 details；最后留一段不写 to 的，新的话接在那里。
+    · <studium-flow> 里画页面上的表：他的话（L行号）、直接写给他的话（对话/行号.md）、放进表的内容文件，不用在这里逐个写。
+    · 要一直看着的东西，直接写在这里、放在表外面（上方，或改成并排的一栏）。
+    · 分段：再写一个 <studium-flow from="某一项的名字">，从那一项起画到下一段的起点；要收起的那段包进 details。
   -->
   <main class="page">
     <studium-flow></studium-flow>
@@ -41,7 +41,7 @@ body {
   flex-direction: column;
   gap: 1.25rem;
 }
-/* 对话流里一项接一项的间距 */
+/* 表里一项接一项的间距 */
 studium-flow { gap: 1.25rem; }
 details > summary { cursor: pointer; color: var(--studium-muted); }
 h1, h2, h3 { line-height: 1.35; margin: 1.2em 0 0.5em; }

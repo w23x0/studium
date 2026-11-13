@@ -1,6 +1,7 @@
 // 标准学习环境（W23，`docs/设计/会话/学习对话.md` §11）：一次学习一棵页面文件树。程序在模型上下文外管身份（路径）与
 // 版本（正本行号）：每次改动记一行 page_change（改了哪些路径、各自的新内容指纹），内容按指纹另存。本文件是核心、
-// 界面、浏览器里的底座共用的纯函数与形状：按行号重放、该给学习者标哪些改动、路径检查、小窗与界面之间的话。
+// 界面、浏览器里的底座共用的纯函数与形状：按行号重放、页面上的表（pageFlow，W25）、该给学习者标哪些改动、路径检查、
+// 小窗与界面之间的话。
 import type { MessageQuote, NumberedRecord } from './records.ts';
 
 /** 页面工具的名字（英文，接口只认英文）。 */
@@ -94,43 +95,6 @@ export function lastLearnerLine(records: NumberedRecord[]): number {
   return last;
 }
 
-/** 该给学习者标出的一处改动：学习者上次说话之后改过的文件。 */
-export interface PageMark {
-  path: string;
-  /** 这次回答里第一次改它的那一行（对比从这一行之前的样子算）。 */
-  since: number;
-  /** 最后一次改它的那一行。 */
-  line: number;
-  /** 删了。 */
-  deleted: boolean;
-  /** 学习对话要对比（这次回答里改它时给过 compare）。 */
-  compare: boolean;
-  /** 这次回答之前就有（没有 = 新文件）。 */
-  existed: boolean;
-}
-
-/** 学习者上次说话之后模型改过的文件（开场的起始工程不算），按第一次改的先后。 */
-export function pageMarks(records: NumberedRecord[]): PageMark[] {
-  const from = lastLearnerLine(records);
-  const before = pageFiles(records, from + 1);
-  const marks = new Map<string, PageMark>();
-  for (const { line, record: r } of records) {
-    if (line <= from || r.type !== 'page_change' || r.by !== 'model') continue;
-    for (const f of r.files) {
-      const was = marks.get(f.path);
-      marks.set(f.path, {
-        path: f.path,
-        since: was?.since ?? line,
-        line,
-        deleted: f.hash === null,
-        compare: (was?.compare ?? false) || r.compare === true,
-        existed: was?.existed ?? before.has(f.path),
-      });
-    }
-  }
-  return [...marks.values()];
-}
-
 /** 学习者看的名字：去掉 内容/ 与扩展名（index.html、style.css 写成版式、样式）。 */
 export function pageLabel(path: string): string {
   if (path === PAGE_ENTRY) return '版式';
@@ -141,10 +105,15 @@ export function pageLabel(path: string): string {
   return dot > 0 ? base.slice(0, dot) : base;
 }
 
-// ───────────── 对话流（统一学习环境，W25 试验中）─────────────
-// 学习者眼前只有一份页面：他说的话、学习对话直接写的话、接进来的内容文件，按发生的先后排成一条“对话流”，由底座画在
-// 页面的 <studium-flow> 里。学习对话直接写的每段话在页面上是一份 `对话/<行号>.md`：没改过时内容就是正本里那条
-// assistant_message，改过（page_edit / page_write）才真存成页面文件，删了（page_delete）就不再显示。正本不动。
+// ───────────── 页面上的各项（统一学习环境，W25 试验中）─────────────
+// 学习者眼前只有一份页面，上面三样东西地位相同：学习对话直接写的每段话、内容文件、学习者的话。它们的先后是一张表（每项
+// 插在谁后面），由 pageFlow 从正本算出来，底座画在 <studium-flow> 里；时间只决定默认插在哪：
+// · 学习者的话：选中了恰好一处、那处是表里的一项 → 插在那一项后面（之前已经接着那一项说的对话之后）；别的情况在最后。
+// · 这一轮的输出（直接写的话、没指定位置的新内容文件）从他这句话后面一项接一项；别的对话发来的一轮接在最后。
+// · 模型指定了位置（page_change.after）：插在 / 挪到那一项后面，不影响后面直接写的话落在哪。
+// 直接写的每段话在页面上是 `对话/<行号>.md`：没改过时内容取正本那条 assistant_message，改过才另存成页面文件，删了不显示。
+// 学习者的话叫 L<行号>（开场照抄带来的几句叫 L<行号>.<序号>）：原话照样显示，模型能挪、能从页面上拿掉（unplace），不能改。
+// 正本都不动。
 
 /** 学习对话直接写的话在页面上的目录。 */
 export const PAGE_SAY_DIR = '对话';
@@ -160,7 +129,17 @@ export function sayLine(path: string): number | undefined {
   return m?.[1] !== undefined ? Number(m[1]) : undefined;
 }
 
-/** 能接进对话流的文件怎么画：md = <studium-md>，include = <studium-include>，img = <img>；别的（脚本、数据、样式）不接。 */
+/** 学习者那句话在页面上的名字（开场照抄带来的几句带序号）。 */
+export function learnerName(line: number, index?: number): string {
+  return index === undefined ? `L${String(line)}` : `L${String(line)}.${String(index + 1)}`;
+}
+
+/** 名字是不是学习者的一句话。 */
+export function isLearnerName(name: string): boolean {
+  return /^L\d+(?:\.\d+)?$/.test(name);
+}
+
+/** 能接进表里的文件怎么画：md = <studium-md>，include = <studium-include>，img = <img>；别的（脚本、数据、样式）不接。 */
 export function flowShape(path: string): 'md' | 'include' | 'img' | undefined {
   const ext = pageExt(path);
   if (ext === '.md') return 'md';
@@ -169,11 +148,10 @@ export function flowShape(path: string): 'md' | 'include' | 'img' | undefined {
   return undefined;
 }
 
-/** 对话流里的一项。key 在一次学习里唯一、不变（底座靠它认同一项，不重画）。 */
-export type PageFlowItem =
+/** 页面上的一项。name 在一次学习里唯一、不变（模型用它指位置，底座靠它认同一项，不重画）。 */
+export type PageFlowItem = (
   | {
       kind: 'learner';
-      key: string;
       line: number;
       text: string;
       /** 他是选中哪几处说的（已写成给人看的一行）。 */
@@ -185,14 +163,25 @@ export type PageFlowItem =
     }
   | {
       kind: 'say';
-      key: string;
       line: number;
       path: string;
       /** 正本里那段话；file = true 时页面上已经另存了一份（以页面文件为准）。 */
       text: string;
       file: boolean;
     }
-  | { kind: 'file'; key: string; line: number; path: string };
+  | { kind: 'file'; line: number; path: string }
+) & {
+  name: string;
+  /** 这一轮接在他那句话后面的那一串（回应本身，不标改动）。 */
+  reply?: true;
+};
+
+/** 页面上的表：各项从上到下，和这一轮接下来的输出接在哪。 */
+export interface PageFlow {
+  items: PageFlowItem[];
+  /** 这一轮接下来的输出（含正在写的那段话）接在哪一项后面；没有 = 最后。 */
+  tail?: string;
+}
 
 function quoteLine(q: MessageQuote): string {
   if (q.component !== undefined) return `组件「${q.component}」`;
@@ -203,113 +192,293 @@ function quoteLine(q: MessageQuote): string {
 }
 
 /**
- * 从正本算对话流（按行号排）：开场时主对话照抄带来的学习者原话、学习者说的话与等回应的页面操作、学习对话直接写的话
- * （删了的不算）、接进来的内容文件（page_change 的 place / unplace；文件删了就不在）。学习者改了刚发的那句：显示改后的，
- * 改之前那半截回答不再显示（同旧对话栏）。
+ * 从正本算页面上的表（规则见本节开头）。学习者改了刚发的那句：显示改后的，改之前那半截回答不再显示（同旧对话栏）。
+ * W23 开的旧对话没有 place / after，就是他的话和直接写的话按先后一项接一项。
  */
-export function pageFlow(records: NumberedRecord[]): PageFlowItem[] {
+export function pageFlow(records: NumberedRecord[]): PageFlow {
   const tidied = new Map<number, string>();
   for (const { record: r } of records) if (r.type === 'message_tidied') tidied.set(r.line, r.text);
-  let out: PageFlowItem[] = [];
+  const order: string[] = [];
+  const items = new Map<string, PageFlowItem>();
+  /** 一项是接着哪一项说的（学习者选中那一项说的话、和那一轮的回应）。 */
+  const thread = new Map<string, string>();
   /** 页面文件现在有没有（null = 删了）。 */
   const state = new Map<string, string | null>();
-  const placed = new Map<string, number>();
+  let tail: string | undefined;
+  let reply = new Set<string>();
+  let anchor: string | undefined;
   let opening = true;
+
+  const put = (name: string, after: string | undefined) => {
+    if (name === after) return;
+    const i = order.indexOf(name);
+    if (i >= 0) order.splice(i, 1);
+    const j = after === undefined ? -1 : order.indexOf(after);
+    if (j < 0) order.push(name);
+    else order.splice(j + 1, 0, name);
+  };
+  const remove = (name: string) => {
+    const i = order.indexOf(name);
+    if (i < 0) return;
+    order.splice(i, 1);
+    if (tail === name) tail = order[i - 1];
+    reply.delete(name);
+  };
+  const under = (name: string, x: string) => {
+    let t = thread.get(name);
+    while (t !== undefined) {
+      if (t === x) return true;
+      t = thread.get(t);
+    }
+    return false;
+  };
+  /** 接着 x 说的话插在哪一项后面：x 本身，或之前已经接着 x 说的那些的最后一项。 */
+  const threadEnd = (x: string) => {
+    let i = order.indexOf(x);
+    for (let next = order[i + 1]; next !== undefined && under(next, x); next = order[i + 1]) i++;
+    return order[i];
+  };
+  const learnerTurn = (it: PageFlowItem, at: string | undefined) => {
+    items.set(it.name, it);
+    put(it.name, at === undefined ? undefined : threadEnd(at));
+    if (at !== undefined) thread.set(it.name, at);
+    tail = it.name;
+    reply = new Set();
+    anchor = at;
+  };
+  const chain = (name: string) => {
+    put(name, tail);
+    tail = name;
+    reply.add(name);
+    if (anchor !== undefined && !thread.has(name)) thread.set(name, anchor);
+  };
+
   for (const { line, record: r } of records) {
     switch (r.type) {
       case 'thread_message':
         // 开场那条（主对话开这次学习时发来的）：只取照抄带来的学习者原话，主对话的交代不给学习者看
         if (opening) {
           for (const [i, c] of (r.cited ?? []).entries()) {
-            out.push({
-              kind: 'learner',
-              key: `cited:${String(line)}:${String(i)}`,
-              line,
-              text: c.text,
-            });
+            const name = learnerName(line, i);
+            items.set(name, { kind: 'learner', name, line, text: c.text });
+            put(name, undefined);
           }
+          reply = new Set();
         }
+        // 不是他说话引起的一轮：接在最后
+        tail = order.at(-1);
+        anchor = undefined;
         opening = false;
         break;
       case 'user_message': {
         opening = false;
         const t = tidied.get(line);
-        out.push({
-          kind: 'learner',
-          key: `learner:${String(line)}`,
-          line,
-          text: r.text,
-          ...(r.quotes !== undefined && r.quotes.length > 0
-            ? { quotes: r.quotes.map(quoteLine) }
-            : {}),
-          ...(t !== undefined ? { tidied: t } : {}),
-        });
+        const q = r.quotes?.length === 1 ? r.quotes[0]?.file : undefined;
+        learnerTurn(
+          {
+            kind: 'learner',
+            name: learnerName(line),
+            line,
+            text: r.text,
+            ...(r.quotes !== undefined && r.quotes.length > 0
+              ? { quotes: r.quotes.map(quoteLine) }
+              : {}),
+            ...(t !== undefined ? { tidied: t } : {}),
+          },
+          q !== undefined && order.includes(q) ? q : undefined,
+        );
         break;
       }
       case 'component_action':
         if (r.awaited && r.state !== true) {
-          out.push({
-            kind: 'learner',
-            key: `learner:${String(line)}`,
-            line,
-            text: r.text,
-            op: r.component,
-          });
+          learnerTurn(
+            {
+              kind: 'learner',
+              name: learnerName(line),
+              line,
+              text: r.text,
+              op: r.component,
+            },
+            undefined,
+          );
         }
         break;
       case 'assistant_message':
         if (r.text.trim() !== '') {
-          out.push({
-            kind: 'say',
-            key: `say:${String(line)}`,
-            line,
-            path: sayPath(line),
-            text: r.text,
-            file: false,
-          });
+          const path = sayPath(line);
+          items.set(path, { kind: 'say', name: path, line, path, text: r.text, file: false });
+          chain(path);
         }
         break;
       case 'message_edited': {
         if (r.by !== 'learner') break;
-        const from = r.line;
-        out = out.flatMap((it): PageFlowItem[] => {
-          if (it.kind === 'learner' && it.line === from) return [{ ...it, text: r.text }];
-          if (it.kind === 'say' && it.line > from) return [];
-          return [it];
-        });
+        const name = learnerName(r.line);
+        const it = items.get(name);
+        if (it?.kind === 'learner') items.set(name, { ...it, text: r.text });
+        for (const n of [...order]) {
+          const x = items.get(n);
+          if (x?.kind === 'say' && x.line > r.line) remove(n);
+        }
+        tail = order.includes(name) ? name : order.at(-1);
+        reply = new Set();
+        anchor = thread.get(name);
         break;
       }
-      case 'page_change':
+      case 'page_change': {
         for (const f of r.files) {
           state.set(f.path, f.hash);
-          if (f.hash === null) placed.delete(f.path);
+          if (f.hash === null) remove(f.path);
         }
-        for (const p of r.place ?? []) placed.set(p, line);
-        for (const p of r.unplace ?? []) placed.delete(p);
+        let after = r.after !== undefined && order.includes(r.after) ? r.after : undefined;
+        for (const p of r.place ?? []) {
+          if (!items.has(p)) {
+            if (isLearnerName(p) || sayLine(p) !== undefined || flowShape(p) === undefined)
+              continue;
+            items.set(p, { kind: 'file', name: p, line, path: p });
+          }
+          if (after === undefined) {
+            chain(p);
+            continue;
+          }
+          // 指定了位置：插在那一项后面；那一项正好在这一轮的那一串里，就也算那一串
+          const inChain = reply.has(after);
+          put(p, after);
+          if (inChain) {
+            reply.add(p);
+            if (tail === after) tail = p;
+          } else reply.delete(p);
+          after = p;
+        }
+        for (const p of r.unplace ?? []) remove(p);
         break;
+      }
       default:
         break;
     }
   }
-  out = out.flatMap((it): PageFlowItem[] => {
-    if (it.kind !== 'say') return [it];
-    const st = state.get(it.path);
-    if (st === null) return [];
-    return [st !== undefined ? { ...it, file: true } : it];
+  const out = order.flatMap((name): PageFlowItem[] => {
+    const it = items.get(name);
+    if (it === undefined) return [];
+    const mark = reply.has(name) ? { reply: true as const } : {};
+    if (it.kind === 'say') {
+      const st = state.get(it.path);
+      if (st === null) return [];
+      return [{ ...it, file: typeof st === 'string', ...mark }];
+    }
+    if (it.kind === 'file' && typeof state.get(it.path) !== 'string') return [];
+    return [{ ...it, ...mark }];
   });
-  for (const [path, line] of placed) {
-    if (sayLine(path) !== undefined || flowShape(path) === undefined) continue;
-    if (typeof state.get(path) !== 'string') continue;
-    out.push({ kind: 'file', key: `file:${path}`, line, path });
-  }
-  // 行号不会相同（开场照抄的几句同一行，原来的先后留着：sort 是稳定的）
-  return out.sort((a, b) => a.line - b.line);
+  const names = new Set(out.map((it) => it.name));
+  const end = tail !== undefined && names.has(tail) ? tail : out.at(-1)?.name;
+  return { items: out, ...(end !== undefined ? { tail: end } : {}) };
 }
 
-/** 第 line 行是学习对话直接写的话、页面上还照原样显示着（没另存、没删）：返回那段话；不是返回 undefined。 */
+/** 是学习对话直接写的话、页面上还照原样显示着（没另存、没删）：返回那段话；不是返回 undefined。 */
 export function sayText(records: NumberedRecord[], path: string): string | undefined {
-  const it = pageFlow(records).find((x) => x.kind === 'say' && x.path === path);
+  const it = pageFlow(records).items.find((x) => x.kind === 'say' && x.path === path);
   return it?.kind === 'say' && !it.file ? it.text : undefined;
+}
+
+/**
+ * 页面上的表怎么分进几个 <studium-flow>（底座画、page_read 列都用这一份）。froms 是页面上各个 <studium-flow> 的 from，
+ * 按在文档里的先后（null = 没写）；names 是表里各项从上到下的名字。返回每一段画哪几项：
+ * 没写 from 的从头起；写了的从那一项起；都到下一段的起点为止。from 指不到表里的项：这一段不画，里面的项并进前一段；
+ * 起点相同的只认靠前的那一段；最靠前的起点之前的项也归它（不会有东西因此不显示）。
+ */
+export function flowSections(froms: (string | null)[], names: string[]): string[][] {
+  const out = froms.map((): string[] => []);
+  const starts = new Map<number, number>();
+  froms.forEach((f, k) => {
+    const s = f === null ? 0 : names.indexOf(f);
+    if (s >= 0 && !starts.has(s)) starts.set(s, k);
+  });
+  if (froms.length > 0 && starts.size === 0) starts.set(0, 0);
+  const sorted = [...starts].sort((a, b) => a[0] - b[0]);
+  names.forEach((n, i) => {
+    let owner = sorted[0]?.[1];
+    for (const [s, k] of sorted) if (s <= i) owner = k;
+    if (owner !== undefined) out[owner]?.push(n);
+  });
+  return out;
+}
+
+/** index.html 里各个 <studium-flow> 的 from（按先后；注释里的不算）。 */
+export function flowFroms(html: string): (string | null)[] {
+  const out: (string | null)[] = [];
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<studium-flow\b([^>]*)>/gi)) {
+    const v = /\bfrom\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[1] ?? '');
+    const f = (v?.[1] ?? v?.[2] ?? '').trim();
+    out.push(f === '' ? null : f);
+  }
+  return out;
+}
+
+// ───────────── 改动标记（W25 §4）─────────────
+
+/** 该给学习者标出的一处改动：学习者上次说话之后改过、又不是这一轮接在他那句话后面那一串里的。 */
+export interface PageMark {
+  /** 页面上的一项（路径，或学习者那句话的名字），或不在表里的页面文件（index.html、被引用的文件）。 */
+  path: string;
+  /** 这次回答里第一次改它的那一行（对比从这一行之前的样子算）。 */
+  since: number;
+  /** 最后一次改它的那一行。 */
+  line: number;
+  /** 删了，或从页面上拿掉了（页面上没有位置可标）。 */
+  deleted: boolean;
+  /** 学习对话要显示删掉的部分（这次回答里改它时给过 compare）。 */
+  compare: boolean;
+  /** 这次回答之前就在页面上（没有 = 新放上的）。 */
+  existed: boolean;
+  /** 内容没变，只挪了位置。 */
+  moved?: true;
+  /** 改前的样子不是页面文件（直接写的话第一次被改）：正本里那段原话。 */
+  before?: string;
+}
+
+/** 学习者上次说话之后模型改过、挪过、新放到别处的（开场的起始工程与这一轮的回应本身不算），按第一次改的先后。 */
+export function pageMarks(records: NumberedRecord[], flow = pageFlow(records)): PageMark[] {
+  const from = lastLearnerLine(records);
+  const before = pageFiles(records, from + 1);
+  const reply = new Set(flow.items.flatMap((it) => (it.reply === true ? [it.name] : [])));
+  const said = new Map<number, string>();
+  const marks = new Map<string, PageMark & { changed: boolean }>();
+  for (const { line, record: r } of records) {
+    if (r.type === 'assistant_message') said.set(line, r.text);
+    if (line <= from || r.type !== 'page_change' || r.by !== 'model') continue;
+    const touch = (name: string, changed: boolean, deleted: boolean) => {
+      const was = marks.get(name);
+      const say = sayLine(name);
+      marks.set(name, {
+        path: name,
+        since: was?.since ?? line,
+        line,
+        deleted,
+        compare: (was?.compare ?? false) || r.compare === true,
+        existed:
+          was?.existed ??
+          (isLearnerName(name) || (say !== undefined ? say < from : before.has(name))),
+        changed: (was?.changed ?? false) || changed,
+      });
+    };
+    for (const f of r.files) touch(f.path, true, f.hash === null);
+    for (const p of r.place ?? []) touch(p, false, false);
+    for (const p of r.unplace ?? []) touch(p, false, true);
+  }
+  return [...marks.values()].flatMap(({ changed, ...m }): PageMark[] => {
+    if (reply.has(m.path)) return [];
+    const say = sayLine(m.path);
+    const orig =
+      say !== undefined && changed && !pageFiles(records, m.since).has(m.path)
+        ? said.get(say)
+        : undefined;
+    return [
+      {
+        ...m,
+        ...(m.existed && !changed ? { moved: true as const } : {}),
+        ...(orig !== undefined ? { before: orig } : {}),
+      },
+    ];
+  });
 }
 
 // ───────────── 小窗（底座）↔ 界面 ─────────────
@@ -325,8 +494,8 @@ export type PageFrameIn =
   | { kind: 'theme'; dark: boolean }
   /** 学习结束或在看旧的：不再递操作。 */
   | { kind: 'live'; live: boolean }
-  /** 对话流现在的样子（整份）；editable = 学习者能改的那句在哪一行（停下后的最后一句）。 */
-  | { kind: 'flow'; items: PageFlowItem[]; editable?: number }
+  /** 页面上的表现在的样子（整份）；editable = 学习者能改的那句在哪一行（停下后的最后一句）。 */
+  | { kind: 'flow'; flow: PageFlow; editable?: number }
   /** 学习对话正在写的那段话（还没记进正本）；running = 这一轮还在跑。 */
   | { kind: 'draft'; text: string; running: boolean };
 

@@ -4,8 +4,11 @@
 export type TextChange =
   { kind: 'same'; text: string } | { kind: 'del'; text: string } | { kind: 'ins'; text: string };
 
-/** 第一版 before → 现在 after：按行比出的一串段落，同类相邻的并成一段。 */
-export function textChanges(before: string, after: string): TextChange[] {
+/**
+ * 第一版 before → 现在 after：按行比出的一串段落，同类相邻的并成一段。inline = false：一行换一行也不并成行内划线
+ * （只标新的、不显示删掉的时候用，改过的那行整行算新加的）。
+ */
+export function textChanges(before: string, after: string, inline = true): TextChange[] {
   const a = before.split('\n');
   const b = after.split('\n');
   // 最长公共子序列（页面上一块文字几十到一两百行，平方够用）；表摊平成一维，at(i, j) = a[i..] 与 b[j..] 的长度
@@ -44,7 +47,7 @@ export function textChanges(before: string, after: string): TextChange[] {
     if (last?.kind === r.kind) last.text += `\n${r.line}`;
     else out.push({ kind: r.kind, text: r.line });
   }
-  return inlineOneLine(out);
+  return inline ? inlineOneLine(out) : out;
 }
 
 /** 删一行、加一行，且两行开头结尾大半相同：并成一段“same”，中间改的那段用 ~~ ~~ 划掉、新的紧跟在后面。 */

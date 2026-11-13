@@ -105,11 +105,14 @@ function pageEdit(name: string, raw: unknown): string | undefined {
       if (typeof a.from === 'string' && a.from.trim() !== '') {
         return `（把 ${a.from.trim()} 拷到页面的 ${path}${cmp}）`;
       }
-      // 只挪位置（W25）：不改内容，挪到页面当前末尾或拿出对话流
+      // 只挪位置（W25）：不改内容，挪到某一项后面、这一轮当前写到的地方，或拿出页面上的表
       if (typeof a.content !== 'string') {
-        return a.place === false
-          ? `（把页面的 ${path} 拿出对话流）`
-          : `（把页面的 ${path} 挪到当前末尾）`;
+        const after = str(a.after).trim();
+        return after !== ''
+          ? `（把页面的 ${path} 挪到 ${after} 后面）`
+          : a.place === false
+            ? `（把页面的 ${path} 拿出页面上的表）`
+            : `（把页面的 ${path} 挪到这一轮当前写到的地方）`;
       }
       return `（写了页面的 ${path}${cmp}）\n${body(path, str(a.content))}`;
     }

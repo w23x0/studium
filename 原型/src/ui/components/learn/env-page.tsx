@@ -1,11 +1,11 @@
 // 标准学习环境的学习页（`docs/设计/会话/学习对话.md` §11）。W25 起是统一学习环境（试验中）：学习者眼前只有一份页面，
 // 没有另外的对话栏。
-// · 页面：跑在一个不同源、只给脚本的小窗里（底座见 src/page-runtime/）。他说的话、学习对话直接写的话、接进来的内容文件
-//   按先后画在页面的对话流里（从正本算：src/shared/page-env.ts 的 pageFlow），正在写的那段也递给小窗接在末尾；
-//   学习对话用页面工具编辑的内容和它直接写的话地位一样。改到他最后一句话之前的内容时，小窗在那一处标出来并给跳过去的入口。
+// · 页面：跑在一个不同源、只给脚本的小窗里（底座见 src/page-runtime/）。他说的话、学习对话直接写的话、放进表的内容文件
+//   按页面上的表画（从正本算：src/shared/page-env.ts 的 pageFlow，连同这一轮接下来写到哪一项后面），正在写的那段也递给
+//   小窗、显示在那一项后面。这一轮改了、挪了的已有内容和放到别处的新内容（pageMarks），小窗在那一处标出来并给跳过去的入口。
 // · 页面下方：过程记录收成一行（点开看每一轮的思考概要与步骤）、没跑成的提示、输入框。选中页面上的文字收进输入框
 //   （指回说话时那一版页面）。
-// 小窗只建一次：改动、对话流、换浅色 / 深色、标记都发消息给它，不换 key、不重载（W23 缺口 3）。
+// 小窗只建一次：改动、页面上的表、换浅色 / 深色、标记都发消息给它，不换 key、不重载（W23 缺口 3）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from 'lucide-react';
 import { InputComposer, type ComposerHandle } from '@/components/input/composer';
@@ -13,7 +13,7 @@ import {
   pageFlow,
   pageFrameOut,
   pageMarks,
-  type PageFlowItem,
+  type PageFlow,
   type PageFrameIn,
   type PageMark,
 } from '../../../shared/page-env.ts';
@@ -38,8 +38,8 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
   const { records, running, draft } = props.stream;
   const ended = useMemo(() => threadEnded(records), [records]);
   const context = useMemo(() => latestContext(records), [records]);
-  const marks = useMemo(() => pageMarks(records), [records]);
   const flow = useMemo(() => pageFlow(records), [records]);
+  const marks = useMemo(() => pageMarks(records, flow), [records, flow]);
   const editable = useMemo(() => lastEditable(records, running), [records, running]);
   const failed = useMemo(() => failedSinceText(records), [records]);
   const composer = useRef<ComposerHandle>(null);
@@ -182,8 +182,8 @@ function PageFrame(props: {
   records: NumberedRecord[];
   loaded: boolean;
   marks: PageMark[];
-  /** 对话流（他的话、它直接写的话、接进来的内容文件，按先后）。 */
-  flow: PageFlowItem[];
+  /** 页面上的表（各项从上到下，这一轮接下来写到哪一项后面）。 */
+  flow: PageFlow;
   /** 学习者能改的那句在哪一行。 */
   editable: number | undefined;
   /** 正在写的那段话。 */
@@ -197,7 +197,7 @@ function PageFrame(props: {
   const { loopId, records, loaded, marks, flow, editable, draft, running, live, onError } = props;
   const iframe = useRef<HTMLIFrameElement>(null);
   const ready = useRef(false);
-  // 记录读完没有：没读完时对话流还不全，先不递（读完那一下会递）
+  // 记录读完没有：没读完时页面上的表还不全，先不递（读完那一下会递）
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   const dark = useDark();
@@ -231,14 +231,14 @@ function PageFrame(props: {
     iframe.current?.contentWindow?.postMessage({ ...m, studium: 1 }, '*');
   }, []);
 
-  // 最新的对话流 / 标记 / 主题 / 开关：小窗（重新）加载好时补发
+  // 最新的页面上的表 / 标记 / 主题 / 开关：小窗（重新）加载好时补发
   const latest = useRef({ marks, dark, live, flow, editable, draft, running });
   latest.current = { marks, dark, live, flow, editable, draft, running };
   const postFlow = useCallback(() => {
     const l = latest.current;
     post({
       kind: 'flow',
-      items: l.flow,
+      flow: l.flow,
       ...(l.editable !== undefined ? { editable: l.editable } : {}),
     });
   }, [post]);
@@ -265,7 +265,7 @@ function PageFrame(props: {
     seen.current = Math.max(seen.current, top);
   }, [records, loaded, loopId, post, onError]);
 
-  // 先递对话流、再递标记：标记要找得到刚画出来的那几项
+  // 先递页面上的表、再递标记：标记要找得到刚画出来的那几项
   const flowKey = `${JSON.stringify(flow)}:${String(editable)}`;
   useEffect(() => {
     if (ready.current && loaded) postFlow();
