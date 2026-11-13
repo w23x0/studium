@@ -6,6 +6,7 @@ import { useModelSettings } from './use-model-settings.ts';
 const EFFORT: Record<string, string> = {
   default: '自动',
   none: '不思考',
+  off: '不思考',
   minimal: '最低',
   low: '低',
   medium: '中',
@@ -13,6 +14,7 @@ const EFFORT: Record<string, string> = {
   xhigh: '很高',
   max: '最高',
 };
+const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', pi: 'pi' } as const;
 const selectClass = 'bg-background max-w-48 rounded border px-1.5 py-1 text-xs disabled:opacity-50';
 
 export function ConversationControls({ sessionId }: { sessionId: string }) {
@@ -162,7 +164,7 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
       )}
       {data.pending && (
         <p className="text-muted-foreground">
-          已选择 {data.engine === 'claude' ? 'Claude' : 'Codex'}，模型与强度在下一轮生效。
+          已选择 {ENGINE_LABEL[data.engine]}，模型与强度在下一轮生效。
         </p>
       )}
       {(error || saveError || data.error) && (

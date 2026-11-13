@@ -33,6 +33,13 @@ export const CODEX_PROFILES: Profiles = {
   import: { effort: 'medium' },
 };
 
+/** pi 的模型由界面选择、STUDIUM_PI_MODEL 或 pi 自己的默认模型决定。 */
+export const PI_PROFILES: Profiles = {
+  main: { effort: 'low' },
+  loop: { effort: 'medium' },
+  import: { effort: 'medium' },
+};
+
 /** 在默认之上叠加覆盖（如环境变量 STUDIUM_PROFILES 的 JSON）；写错的直接报错。 */
 export function mergeProfiles(overrides: unknown, base: Profiles = DEFAULT_PROFILES): Profiles {
   if (overrides === undefined) return base;

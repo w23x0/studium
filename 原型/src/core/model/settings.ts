@@ -15,9 +15,11 @@ import type { ConversationSpec, ModelAdapter } from './port.ts';
 import { ClaudeAgentSdkModel } from './claude-agent-sdk.ts';
 import { CodexAppServerModel } from './codex-app-server.ts';
 import { CodexAccount, claudeAuth } from './accounts.ts';
-import { CODEX_PROFILES, mergeProfiles } from './profiles.ts';
+import { CODEX_PROFILES, mergeProfiles, PI_PROFILES } from './profiles.ts';
+import { PiModel } from './pi.ts';
+import { PiWebTools } from './pi-web.ts';
 
-export const engineSchema = z.enum(['claude', 'codex']);
+export const engineSchema = z.enum(['claude', 'codex', 'pi']);
 export const selectionSchema = z
   .object({
     model: z.string().trim().min(1).optional(),
@@ -30,7 +32,11 @@ const stateSchema = z.object({
   engine: engineSchema,
   sessions: z.record(
     z.string(),
-    z.object({ claude: selectionSchema.optional(), codex: selectionSchema.optional() }),
+    z.object({
+      claude: selectionSchema.optional(),
+      codex: selectionSchema.optional(),
+      pi: selectionSchema.optional(),
+    }),
   ),
 });
 
@@ -39,14 +45,19 @@ export class ModelSettings implements ModelAdapter {
   private state: z.infer<typeof stateSchema>;
   private readonly file: string;
   readonly connections: ApiConnections;
-  private readonly loginAdapters: Record<Engine, ClaudeAgentSdkModel | CodexAppServerModel>;
-  private readonly adapters: Record<Engine, ClaudeAgentSdkModel | CodexAppServerModel>;
+  private readonly loginAdapters: Record<
+    Engine,
+    ClaudeAgentSdkModel | CodexAppServerModel | PiModel
+  >;
+  private readonly adapters: Record<Engine, ClaudeAgentSdkModel | CodexAppServerModel | PiModel>;
+  private readonly pi: PiModel;
+  private readonly web: PiWebTools;
   private readonly claude: ClaudeAgentSdkModel;
   private readonly codexAccount: CodexAccount;
   private readonly catalogs = new Map<Engine, { at: number; value: Promise<ModelChoice[]> }>();
   private readonly knownAccounts = new Map<Engine, string>();
   private readonly accountBusy = new Set<Engine>();
-  private readonly revisions: Record<Engine, number> = { claude: 0, codex: 0 };
+  private readonly revisions: Record<Engine, number> = { claude: 0, codex: 0, pi: 0 };
 
   constructor(private readonly root: string) {
     this.connections = new ApiConnections(root);
@@ -71,6 +82,18 @@ export class ModelSettings implements ModelAdapter {
         : {}),
     });
     const binary = process.env.STUDIUM_CODEX_BIN ?? 'codex';
+    this.web = new PiWebTools(process.env.STUDIUM_PI_MCP);
+    this.pi = new PiModel({
+      cwd: root,
+      web: this.web,
+      profiles: mergeProfiles(
+        process.env.STUDIUM_MODEL_ADAPTER === 'pi' ? overrides : undefined,
+        PI_PROFILES,
+      ),
+      ...(process.env.STUDIUM_PI_MODEL !== undefined
+        ? { model: process.env.STUDIUM_PI_MODEL }
+        : {}),
+    });
     this.adapters = {
       claude: this.claude,
       codex: new CodexAppServerModel({
@@ -84,10 +107,12 @@ export class ModelSettings implements ModelAdapter {
           ? { model: process.env.STUDIUM_CODEX_MODEL }
           : {}),
       }),
+      pi: this.pi,
     };
     this.loginAdapters = { ...this.adapters };
     this.updateAdapter('claude');
     this.updateAdapter('codex');
+    this.updateAdapter('pi');
     this.codexAccount = new CodexAccount(root, binary, () => {
       this.revisions.codex++;
       this.catalogs.delete('codex');
@@ -96,7 +121,7 @@ export class ModelSettings implements ModelAdapter {
   }
 
   private updateAdapter(engine: Engine): void {
-    const api = this.connections.api(engine);
+    const api = engine === 'pi' ? undefined : this.connections.api(engine);
     this.adapters[engine] =
       api === undefined
         ? this.loginAdapters[engine]
@@ -129,7 +154,7 @@ export class ModelSettings implements ModelAdapter {
     return this.adapters[this.engine].disclosure;
   }
   engineOf(name: string): Engine {
-    return name === 'codex-app-server' ? 'codex' : 'claude';
+    return name === 'codex-app-server' ? 'codex' : name === 'pi' ? 'pi' : 'claude';
   }
 
   selection(sessionId: string, kind: ConversationKind) {
@@ -173,7 +198,8 @@ export class ModelSettings implements ModelAdapter {
   }
   quota() {
     if (this.connections.view(this.engine).mode === 'api') return Promise.resolve(undefined);
-    return this.adapters[this.engine].quota();
+    const adapter = this.adapters[this.engine];
+    return 'quota' in adapter ? adapter.quota() : Promise.resolve(undefined);
   }
 
   private save(next: typeof this.state): void {
@@ -195,7 +221,9 @@ export class ModelSettings implements ModelAdapter {
         ? apiModels(engine, api)
         : engine === 'claude'
           ? this.claude.catalog()
-          : this.codexAccount.catalog()
+          : engine === 'pi'
+            ? this.pi.catalog()
+            : this.codexAccount.catalog()
     ).catch((error: unknown) => {
       this.catalogs.delete(engine);
       throw error;
@@ -273,7 +301,9 @@ export class ModelSettings implements ModelAdapter {
       try {
         const account = await (engine === 'claude'
           ? claudeAuth('status')
-          : this.codexAccount.status());
+          : engine === 'pi'
+            ? this.pi.status()
+            : this.codexAccount.status());
         const fingerprint = JSON.stringify([account.loggedIn, account.label]);
         const before = this.knownAccounts.get(engine);
         this.knownAccounts.set(engine, fingerprint);
@@ -287,13 +317,18 @@ export class ModelSettings implements ModelAdapter {
         return { loggedIn: false, error: error instanceof Error ? error.message : String(error) };
       }
     };
-    const [claude, codex] = await Promise.all([status('claude'), status('codex')]);
+    const [claude, codex, pi] = await Promise.all([
+      status('claude'),
+      status('codex'),
+      status('pi'),
+    ]);
     return {
       engine: this.engine,
-      accounts: { claude, codex },
+      accounts: { claude, codex, pi },
       connections: {
         claude: this.connections.view('claude'),
         codex: this.connections.view('codex'),
+        pi: this.connections.view('pi'),
       },
     };
   }
@@ -302,7 +337,9 @@ export class ModelSettings implements ModelAdapter {
     if (this.accountBusy.has(engine)) throw new Error('账号操作正在进行，请稍后重试');
     this.accountBusy.add(engine);
     try {
-      if (engine === 'claude') {
+      if (engine === 'pi') {
+        throw new Error('pi 的 Key 在核心所在电脑的终端里配：运行 pi，用 /login，再刷新连接状态');
+      } else if (engine === 'claude') {
         if (action !== 'logout')
           throw new Error('请在核心所在电脑执行 claude auth login，再刷新登录状态');
         await claudeAuth('logout');
@@ -320,5 +357,6 @@ export class ModelSettings implements ModelAdapter {
 
   async close(): Promise<void> {
     await this.codexAccount.close();
+    await this.web.close();
   }
 }

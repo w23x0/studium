@@ -29,7 +29,7 @@
 - `src/core/main.ts` 读环境变量起服务；`src/core/app.ts` 组装：数据目录锁 → 派生索引 → 知识层 → Studium + Hub → 本地服务。
 - `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
 - `src/core/studium.ts`：各会话的系统提示与工具：主对话管讨论串的一套（开、发话、读、列、改名、结束 / 重开、改自己上一条、表情）、讨论串之间互读互发、`close_thread` / `endThread`、学习对话的 `tidy_message` 与页面工具、导入会话的判归与 mineru；删除讨论串、停止、改最后一句。
-- `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
+- `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`、`pi.ts`（联网工具 `pi-web.ts`）；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
 - `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在这一轮当前写到的地方、`after` 插在 / 挪到某一项后面、`place` 挪过来或拿出表、直接写的话是 `对话/<行号>.md`、学习者的话 `L<行号>` 能挪能拿掉）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的事；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
 - `src/core/http/page-routes.ts`：页面文件送给浏览器（`/page/<学习 id>/<钥>/<now | at-行号>/<路径>`，钥由口令算；`index.html` 插底座、带内容安全策略）。
 - `src/page-runtime/`：标准学习环境的底座（`<studium-md>` `<studium-include>`、页面上的表 `<studium-flow from>`（他的话、它直接写的话、放进表的内容文件按表的先后画，`from` 按项的名字分段）、`window.studium`、报错、选中引用、按改动局部刷新、改动标记与对比）；`vite.runtime.config.ts` 打成 `dist/page-runtime/runtime.js`，核心经 `/page-lib/runtime.js` 送。
@@ -73,11 +73,12 @@
 
 - Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。
 - Codex / GPT：见 `Codex接入.md`。设置里选内核，首次默认 Claude。
+- pi（试验中）：接 Claude / Codex 之外的模型（DeepSeek、GPT API 等），用 `@earendil-works/pi-coding-agent` 的开发包。模型写作 `服务商/模型 id`；Key 与默认模型读 pi 自己的配置（`~/.pi/agent/`，终端里 `pi` → `/login`）；`anthropic`、`openai-codex` 两家不列（订阅只在官方客户端用）。不套沙盒：通用工具直接在工作区跑，命令的环境去掉密钥；不读 AGENTS.md、技能、扩展，系统提示用我们自己的（pi 会在末尾加一段 `<cwd>`）。联网靠 `STUDIUM_PI_MCP` 指的 MCP 配置（格式同 mcpServers，可多一项 `tools` 只开几个工具）；会话文件在 `<数据>/pi/sessions/`。
 
 ## 命令与环境
 
 - `npm start` 构建界面与页面底座并起核心 · `npm run dev` 只起核心（界面另开 `npx vite`；页面底座要先 `npm run build:page` 一次）· `npm run check` · `npm run review [-- --dry-run]` 独立审查（全新上下文、默认 Sonnet、只读，只报正确性与需求缺口）· `npm run backup` 整份拷数据目录 · `npm run screenshot -- <地址> <图.png> [--dark] [--width=…] [--full]`（产品负责人要 agent 看时才用；服务在拷贝的数据上起，拷时去掉 `.lock`；本机中文字体配成等宽的 Maple Mono，与产品负责人的浏览器不同）。
-- 环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex`，界面保存的选择优先）· `STUDIUM_CLAUDE_MODEL` · `STUDIUM_CODEX_MODEL` · `STUDIUM_CODEX_BIN` · `STUDIUM_PROFILES`（按会话种类覆盖模型 / 强度的 JSON，如 `{"loop":{"effort":"max"}}`，默认见 `profiles.ts`）· `STUDIUM_DATA` · `STUDIUM_PORT`（默认 4317）· `STUDIUM_TOKEN` · `MINERU_TOKEN`。
+- 环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex` / `pi`，界面保存的选择优先）· `STUDIUM_CLAUDE_MODEL` · `STUDIUM_CODEX_MODEL` · `STUDIUM_CODEX_BIN` · `STUDIUM_PI_MODEL`（`服务商/模型 id`）· `STUDIUM_PI_MCP` · `STUDIUM_PROFILES`（按会话种类覆盖模型 / 强度的 JSON，如 `{"loop":{"effort":"max"}}`，默认见 `profiles.ts`）· `STUDIUM_DATA` · `STUDIUM_PORT`（默认 4317）· `STUDIUM_TOKEN` · `MINERU_TOKEN`。
 - 新装：`npm ci`；Linux 要装 `bubblewrap` `socat`（没装学习对话与导入会话一开就失败）；PDF 资料要 `MINERU_TOKEN` 与 `pdfinfo`。
 
 ## 正式使用中

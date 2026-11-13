@@ -20,7 +20,12 @@ const connection = z.object({
   apiKey: z.string().optional(),
   revision: z.string(),
 });
-const fileSchema = z.object({ claude: connection, codex: connection });
+// pi 不走这里的地址与 Key（读 pi 自己的配置），只留一份登录方式的占位，让各内核的连接表齐全。
+const fileSchema = z.object({
+  claude: connection,
+  codex: connection,
+  pi: connection.default({ mode: 'login', revision: 'login' }),
+});
 export const connectionInput = z
   .object({
     mode: z.enum(['login', 'api']),
@@ -33,6 +38,7 @@ export const connectionInput = z
 export const API_EFFORTS: Record<Engine, string[]> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 };
 
 export class ApiConnections {
@@ -45,6 +51,7 @@ export class ApiConnections {
       : {
           claude: { mode: 'login', revision: 'login' },
           codex: { mode: 'login', revision: 'login' },
+          pi: { mode: 'login', revision: 'login' },
         };
   }
   view(engine: Engine): ConnectionView {
@@ -67,6 +74,8 @@ export class ApiConnections {
     return { baseUrl: c.baseUrl, apiKey: c.apiKey };
   }
   save(engine: Engine, input: ConnectionInput): void {
+    if (engine === 'pi' && input.mode === 'api')
+      throw new Error('pi 的 Key 在 pi 里配（终端运行 pi，用 /login）');
     const old = this.state[engine];
     if (input.revision !== old.revision) throw new Error('连接配置已改变，请刷新设置后重试');
     const next: z.infer<typeof connection> =

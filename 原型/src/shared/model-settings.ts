@@ -1,4 +1,4 @@
-export type Engine = 'claude' | 'codex';
+export type Engine = 'claude' | 'codex' | 'pi';
 export interface ModelChoice {
   id: string;
   label: string;
