@@ -181,6 +181,11 @@ export interface PageFlow {
   items: PageFlowItem[];
   /** 这一轮接下来的输出（含正在写的那段话）接在哪一项后面；没有 = 最后。 */
   tail?: string;
+  /**
+   * 学习者上次说话之后从页面上拿掉的项（删了、拿出表）：原来在哪一项后面（没有 = 最前面）、是什么。只给底座在原处留一行
+   * “这里拿掉了…”，让只删不写的改动也找得到；不是表里的项，他下次说话就没了。
+   */
+  gone?: { name: string; after?: string; what: string }[];
 }
 
 function quoteLine(q: MessageQuote): string {
@@ -208,20 +213,34 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
   let reply = new Set<string>();
   let anchor: string | undefined;
   let opening = true;
+  /** 学习者上次说话之后拿掉的项：原来在哪一项后面、是什么。 */
+  let gone = new Map<string, { after: string | undefined; what: string }>();
+  const what = (name: string): string => {
+    const it = items.get(name);
+    if (it === undefined || it.kind === 'file') return pageLabel(name);
+    const t = it.text.replace(/\s+/g, ' ').trim();
+    return `『${t.length > 24 ? `${t.slice(0, 24)}…` : t}』`;
+  };
 
   const put = (name: string, after: string | undefined) => {
     if (name === after) return;
+    gone.delete(name);
     const i = order.indexOf(name);
     if (i >= 0) order.splice(i, 1);
     const j = after === undefined ? -1 : order.indexOf(after);
     if (j < 0) order.push(name);
     else order.splice(j + 1, 0, name);
   };
-  const remove = (name: string) => {
+  /** 从表里去掉一项；trace = 是学习对话这一轮拿掉的，原处留个记号。 */
+  const remove = (name: string, trace: boolean) => {
     const i = order.indexOf(name);
     if (i < 0) return;
     order.splice(i, 1);
-    if (tail === name) tail = order[i - 1];
+    const prev = order[i - 1];
+    if (tail === name) tail = prev;
+    // 这一轮才放上、又拿掉的（回应那一串里的）不留记号
+    if (trace && !reply.has(name)) gone.set(name, { after: prev, what: what(name) });
+    for (const g of gone.values()) if (g.after === name) g.after = prev;
     reply.delete(name);
   };
   const under = (name: string, x: string) => {
@@ -232,11 +251,14 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
     }
     return false;
   };
-  /** 接着 x 说的话插在哪一项后面：x 本身，或之前已经接着 x 说的那些的最后一项。 */
+  /**
+   * 接着 x 说的话插在哪一项后面：x 本身，或之前已经接着 x 说的那些里最靠后的一项。不要求它们紧挨着 x：
+   * 模型在 x 后面直接放过别的内容时，也不把新的问答插到旧问答前面。
+   */
   const threadEnd = (x: string) => {
-    let i = order.indexOf(x);
-    for (let next = order[i + 1]; next !== undefined && under(next, x); next = order[i + 1]) i++;
-    return order[i];
+    let end = order.indexOf(x);
+    for (let i = end + 1; i < order.length; i++) if (under(order[i] ?? '', x)) end = i;
+    return order[end];
   };
   const learnerTurn = (it: PageFlowItem, at: string | undefined) => {
     items.set(it.name, it);
@@ -244,6 +266,7 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
     if (at !== undefined) thread.set(it.name, at);
     tail = it.name;
     reply = new Set();
+    gone = new Map();
     anchor = at;
   };
   const chain = (name: string) => {
@@ -317,17 +340,18 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
         if (it?.kind === 'learner') items.set(name, { ...it, text: r.text });
         for (const n of [...order]) {
           const x = items.get(n);
-          if (x?.kind === 'say' && x.line > r.line) remove(n);
+          if (x?.kind === 'say' && x.line > r.line) remove(n, false);
         }
         tail = order.includes(name) ? name : order.at(-1);
         reply = new Set();
+        gone = new Map();
         anchor = thread.get(name);
         break;
       }
       case 'page_change': {
         for (const f of r.files) {
           state.set(f.path, f.hash);
-          if (f.hash === null) remove(f.path);
+          if (f.hash === null) remove(f.path, r.by === 'model');
         }
         let after = r.after !== undefined && order.includes(r.after) ? r.after : undefined;
         for (const p of r.place ?? []) {
@@ -340,16 +364,20 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
             chain(p);
             continue;
           }
-          // 指定了位置：插在那一项后面；那一项正好在这一轮的那一串里，就也算那一串
+          // 指定了位置：插在那一项后面；那一项正好在这一轮的那一串里，就也算那一串。
+          // 归属跟着位置走：和它前面那一项接着同一项说（都没有就不属于谁），以后再接着那一项说的话排在它后面
           const inChain = reply.has(after);
+          const group = thread.get(after);
           put(p, after);
+          if (group !== undefined && group !== p) thread.set(p, group);
+          else thread.delete(p);
           if (inChain) {
             reply.add(p);
             if (tail === after) tail = p;
           } else reply.delete(p);
           after = p;
         }
-        for (const p of r.unplace ?? []) remove(p);
+        for (const p of r.unplace ?? []) remove(p, r.by === 'model');
         break;
       }
       default:
@@ -370,7 +398,22 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
   });
   const names = new Set(out.map((it) => it.name));
   const end = tail !== undefined && names.has(tail) ? tail : out.at(-1)?.name;
-  return { items: out, ...(end !== undefined ? { tail: end } : {}) };
+  const left = [...gone].flatMap(([name, g]) =>
+    names.has(name)
+      ? []
+      : [
+          {
+            name,
+            what: g.what,
+            ...(g.after !== undefined && names.has(g.after) ? { after: g.after } : {}),
+          },
+        ],
+  );
+  return {
+    items: out,
+    ...(end !== undefined ? { tail: end } : {}),
+    ...(left.length > 0 ? { gone: left } : {}),
+  };
 }
 
 /** 是学习对话直接写的话、页面上还照原样显示着（没另存、没删）：返回那段话；不是返回 undefined。 */
@@ -465,7 +508,8 @@ export function pageMarks(records: NumberedRecord[], flow = pageFlow(records)): 
     for (const p of r.unplace ?? []) touch(p, false, true);
   }
   return [...marks.values()].flatMap(({ changed, ...m }): PageMark[] => {
-    if (reply.has(m.path)) return [];
+    // 回应那一串里这一轮新生成的不标；以前就在页面上、这一轮挪进来或改过的照标
+    if (reply.has(m.path) && !m.existed) return [];
     const say = sayLine(m.path);
     const orig =
       say !== undefined && changed && !pageFiles(records, m.since).has(m.path)

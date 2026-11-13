@@ -7,11 +7,83 @@ export type TextChange =
 /**
  * 第一版 before → 现在 after：按行比出的一串段落，同类相邻的并成一段。inline = false：一行换一行也不并成行内划线
  * （只标新的、不显示删掉的时候用，改过的那行整行算新加的）。
+ * 注意：这样切出来的每一段不一定是完整的 Markdown（表格、代码块、多行公式会被从中间切开），不能各自单独解析；
+ * 要分段显示用 blockChanges，要标出改过的行用 changedLines。
  */
 export function textChanges(before: string, after: string, inline = true): TextChange[] {
-  const a = before.split('\n');
-  const b = after.split('\n');
-  // 最长公共子序列（页面上一块文字几十到一两百行，平方够用）；表摊平成一维，at(i, j) = a[i..] 与 b[j..] 的长度
+  const out = diffUnits(before.split('\n'), after.split('\n'), '\n');
+  return inline ? inlineOneLine(out) : out;
+}
+
+/**
+ * 按 Markdown 的块比（表格、代码块、多行公式、列表各算一整块，不从中间切开）：每一段都能单独解析。
+ * 改了表格里一行，整张旧表算删掉、整张新表算新加；单行的段落一换一时仍并成行内划线。
+ */
+export function blockChanges(before: string, after: string): TextChange[] {
+  return inlineOneLine(diffUnits(mdBlocks(before), mdBlocks(after), '\n\n'), '\n\n');
+}
+
+/** after 里新加的、改过的行（行号从 1 起）；只删了东西时是空的。 */
+export function changedLines(before: string, after: string): Set<number> {
+  const out = new Set<number>();
+  let n = 0;
+  for (const c of diffUnits(before.split('\n'), after.split('\n'), '\n')) {
+    if (c.kind === 'del') continue;
+    for (const line of c.text.split('\n')) {
+      n++;
+      if (c.kind === 'ins' && line.trim() !== '') out.add(n);
+    }
+  }
+  return out;
+}
+
+/**
+ * 把 Markdown 切成块：空行分开；代码围栏、$$ … $$ 里面的空行不算；空行后面缩进的行（列表项的续段、嵌套的列表）
+ * 接在前一块上。
+ */
+export function mdBlocks(text: string): string[] {
+  const out: string[] = [];
+  let cur: string[] = [];
+  let fence: string | undefined;
+  let math = false;
+  let gap = false;
+  const flush = () => {
+    if (cur.length > 0) out.push(cur.join('\n'));
+    cur = [];
+  };
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (fence !== undefined) {
+      cur.push(line);
+      if (t.startsWith(fence) && /^(?:`+|~+)$/.test(t)) fence = undefined;
+      continue;
+    }
+    if (math) {
+      cur.push(line);
+      if (t.endsWith('$$')) math = false;
+      continue;
+    }
+    if (t === '') {
+      gap = true;
+      continue;
+    }
+    if (gap) {
+      if (cur.length > 0 && /^(?: {2,}|\t)/.test(line)) cur.push('');
+      else flush();
+      gap = false;
+    }
+    const f = /^(`{3,}|~{3,})/.exec(t);
+    if (f?.[1] !== undefined) fence = f[1];
+    else if (t.startsWith('$$') && !(t.length > 2 && t.endsWith('$$'))) math = true;
+    cur.push(line);
+  }
+  flush();
+  return out;
+}
+
+/** 最长公共子序列比两串单位（行或块），同类相邻的用 sep 并成一段。 */
+function diffUnits(a: string[], b: string[], sep: string): TextChange[] {
+  // 页面上一块文字几十到一两百行，平方够用；表摊平成一维，at(i, j) = a[i..] 与 b[j..] 的长度
   const n = a.length;
   const m = b.length;
   const table = new Int32Array((n + 1) * (m + 1));
@@ -44,14 +116,14 @@ export function textChanges(before: string, after: string, inline = true): TextC
   const out: TextChange[] = [];
   for (const r of rows) {
     const last = out.at(-1);
-    if (last?.kind === r.kind) last.text += `\n${r.line}`;
+    if (last?.kind === r.kind) last.text += `${sep}${r.line}`;
     else out.push({ kind: r.kind, text: r.line });
   }
-  return inline ? inlineOneLine(out) : out;
+  return out;
 }
 
 /** 删一行、加一行，且两行开头结尾大半相同：并成一段“same”，中间改的那段用 ~~ ~~ 划掉、新的紧跟在后面。 */
-function inlineOneLine(parts: TextChange[]): TextChange[] {
+function inlineOneLine(parts: TextChange[], sep = '\n'): TextChange[] {
   const out: TextChange[] = [];
   for (let k = 0; k < parts.length; k++) {
     const d = parts[k];
@@ -71,7 +143,7 @@ function inlineOneLine(parts: TextChange[]): TextChange[] {
   const joined: TextChange[] = [];
   for (const p of out) {
     const last = joined.at(-1);
-    if (last?.kind === 'same' && p.kind === 'same') last.text += `\n${p.text}`;
+    if (last?.kind === 'same' && p.kind === 'same') last.text += `${sep}${p.text}`;
     else joined.push({ ...p });
   }
   return joined;

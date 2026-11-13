@@ -109,10 +109,6 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     for (const [p, f] of after) {
       if (PAGE_TYPES[pageExt(p)]?.binary !== true) texts.set(p, await text(f.hash));
     }
-    const mentioned = (path: string) => {
-      const name = path.slice(path.lastIndexOf('/') + 1);
-      return [...texts].some(([p, t]) => p !== path && stripComments(t).includes(name));
-    };
     const fileItem = (path: string) =>
       path !== PAGE_ENTRY &&
       sayLine(path) === undefined &&
@@ -123,6 +119,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     const place: string[] = [];
     const unplace: string[] = [...(opts.hide ?? [])];
     const cannot: string[] = [];
+    const kept: string[] = [];
     const touched = new Set([
       ...files.flatMap((f) => (f.hash !== null ? [f.path] : [])),
       ...(opts.touch ?? []),
@@ -133,7 +130,15 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         else if (path !== PAGE_ENTRY) cannot.push(path);
       } else if (opts.place === false) {
         if (fileItem(path) && names.has(path)) unplace.push(path);
-      } else if (fileItem(path) && !before.has(path) && !mentioned(path)) place.push(path);
+      } else if (fileItem(path) && !before.has(path)) {
+        // 新建的内容文件默认放进表；别的文件真的引用了它（由那里显示）才不放，并在结果里说明，不悄悄不显示
+        const by = referencedBy(texts, path);
+        if (by === undefined) place.push(path);
+        else
+          kept.push(
+            `${path} 没有另外放进表：${by} 里引用了它，由那里显示。要它单独出现在表里，给 place: true 或 after。`,
+          );
+      }
     }
     if (files.length === 0 && place.length === 0 && unplace.length === 0) {
       return err(
@@ -153,7 +158,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
       ...(place.length > 0 && opts.after !== undefined ? { after: opts.after } : {}),
       ...(unplace.length > 0 ? { unplace } : {}),
     });
-    const notes: string[] = [];
+    const notes: string[] = [...kept];
     if (place.length > 0) {
       notes.push(
         opts.after !== undefined
@@ -538,10 +543,7 @@ function referenceNotes(
   shown: Set<string>,
 ): string[] {
   const notes: string[] = [];
-  const mentionedElsewhere = (path: string) => {
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    return [...texts].some(([p, t]) => p !== path && stripComments(t).includes(name));
-  };
+  const mentionedElsewhere = (path: string) => referencedBy(texts, path) !== undefined;
   for (const c of changed) {
     if (c.path === PAGE_ENTRY || sayLine(c.path) !== undefined) continue;
     if (c.hash === null) {
@@ -567,6 +569,45 @@ function referenceNotes(
     for (const m of [...new Set(missing)]) notes.push(`${c.path} 引用的 ${m} 页面上还没有。`);
   }
   return notes;
+}
+
+/**
+ * 别的页面文件里有没有真的引用这个文件；有就返回引用它的那个文件。只认写成引用的地方：HTML / Markdown 的 src、href、
+ * 图片写法，样式里的 url(…)，脚本和数据里引号括起来的整段路径（import、fetch、给 src 赋值）。正文里只是提到文件名不算，
+ * 别的目录下同名的文件也不算。相对路径按页面根目录和所在目录两种都试（两种写法页面上都有）。
+ */
+function referencedBy(texts: Map<string, string>, path: string): string | undefined {
+  for (const [p, raw] of texts) {
+    if (p === path) continue;
+    const ext = pageExt(p);
+    const t = stripComments(raw);
+    const refs: string[] = [];
+    if (ext === '.html' || ext === '.md') refs.push(...refsOf(raw, ext));
+    if (ext === '.html' || ext === '.css') {
+      for (const m of t.matchAll(/url\(\s*["']?([^"')\s]+)/g))
+        if (m[1] !== undefined) refs.push(m[1]);
+    }
+    if (ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.json') {
+      for (const m of t.matchAll(/(["'`])([^"'`\n]{1,300})\1/g))
+        if (m[2] !== undefined) refs.push(m[2]);
+    }
+    for (const r of refs) {
+      let one = (r.split(/[?#]/)[0] ?? '').trim();
+      if (one === '' || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(one)) continue;
+      try {
+        one = decodeURIComponent(one);
+      } catch {
+        // 不是合法的 % 写法：照原样比
+      }
+      if (
+        posix.normalize(one) === path ||
+        posix.normalize(posix.join(posix.dirname(p), one)) === path
+      ) {
+        return p;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** 去掉 HTML 注释（起始工程的注释里有示例路径，不是真引用）。 */

@@ -11,6 +11,7 @@
 //   并进前一段（src/shared/page-env.ts 的 flowSections）；一段都没有时在 <main> 末尾补一段。他在最后说话时把那句滚到顶上，
 //   回答在下面接着长，不追着滚；在页面中间说话时只把那句带进视野。
 // 不采集滚动、停留、展开折叠这类机械动作（§11.4）。
+import type { Element as HastElement, Root as HastRoot } from 'hast';
 import renderMathInElement from 'katex/contrib/auto-render';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -27,12 +28,13 @@ import {
   pageExt,
   flowSections,
   pageFrameIn,
+  type PageFlow,
   type PageFlowItem,
   type PageFrameOut,
   type PageMark,
 } from '../shared/page-env.ts';
 import { prepareMath } from '../ui/lib/math.ts';
-import { textChanges } from '../ui/text-changes.ts';
+import { blockChanges, changedLines } from '../ui/text-changes.ts';
 
 // ───────────── 地址 ─────────────
 
@@ -196,7 +198,10 @@ studium-flow > * { min-width: 0; }
   font: 600 12px/2 system-ui, sans-serif; padding: 0 12px; border: 0; border-radius: 999px;
   background: var(--studium-accent); color: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
 }
-.studium-changed { border-inline-start: 3px solid var(--studium-accent); padding-inline-start: 0.75em; scroll-margin: 3rem; }
+.studium-changed, .studium-changed-all { border-inline-start: 3px solid var(--studium-accent); padding-inline-start: 0.75em; scroll-margin: 3rem; }
+.studium-gone { border-inline-start: 3px solid var(--studium-accent); padding-inline-start: 0.75em; color: var(--studium-muted); font-size: 0.85em; scroll-margin: 3rem; }
+tr.studium-ins { border-inline-start: 0; }
+tr.studium-ins > :first-child { box-shadow: inset 3px 0 0 var(--studium-accent); }
 .studium-changed, .studium-changed-text { position: relative; }
 .studium-changed[data-studium-mark]::before, .studium-changed-text[data-studium-mark]::before {
   content: attr(data-studium-mark); position: absolute; top: -1.3em; inset-inline-start: 0; z-index: 1;
@@ -239,8 +244,70 @@ function linkCites(text: string): { text: string; cites: ReturnType<typeof parse
   return { text: out + text.slice(last), cites };
 }
 
-function Md(props: { text: string }) {
-  const { text, cites } = linkCites(props.text);
+/** Markdown 交给解析器之前的样子（出处标记换成链接、公式写法归一）；行号按这份算。 */
+function prepareMd(raw: string): { text: string; cites: ReturnType<typeof parseCitations> } {
+  const { text, cites } = linkCites(raw);
+  return { text: prepareMath(text, false), cites };
+}
+
+/**
+ * 把改过的行所在的块标出来（studium-ins）。整份照常解析、只加记号，不把文字切开分别解析：表格、代码块、多行公式都保持完整。
+ * 表格标到行、列表标到项，别的标整块（外面包一层：公式块之后会被 KaTeX 整个换掉，记号加在它身上留不住）。排在 KaTeX 之前跑。
+ */
+function rehypeMarkLines(changed: ReadonlySet<number>) {
+  const hit = (n: {
+    position?: { start: { line: number }; end: { line: number } } | undefined;
+  }) => {
+    const p = n.position;
+    if (p === undefined) return false;
+    for (let l = p.start.line; l <= p.end.line; l++) if (changed.has(l)) return true;
+    return false;
+  };
+  const tag = (el: HastElement) => {
+    const c = el.properties.className;
+    el.properties.className = [...(Array.isArray(c) ? c : []), 'studium-ins'];
+  };
+  const find = (el: HastElement, name: string, depth: number): HastElement[] =>
+    el.children.flatMap((k) =>
+      k.type !== 'element'
+        ? []
+        : k.tagName === name
+          ? [k]
+          : depth > 0
+            ? find(k, name, depth - 1)
+            : [],
+    );
+  return (tree: HastRoot) => {
+    tree.children = tree.children.map((node) => {
+      if (node.type !== 'element' || !hit(node)) return node;
+      const parts =
+        node.tagName === 'table'
+          ? find(node, 'tr', 1)
+          : node.tagName === 'ul' || node.tagName === 'ol'
+            ? find(node, 'li', 0)
+            : [];
+      const hits = parts.filter(hit);
+      if (hits.length > 0) {
+        hits.forEach(tag);
+        return node;
+      }
+      return {
+        type: 'element',
+        tagName: 'div',
+        properties: { className: ['studium-ins'] },
+        children: [node],
+      } satisfies HastElement;
+    });
+  };
+}
+
+/** changedFrom：改之前的全文；给了就把新的、改过的块标出来（不显示删掉的）。 */
+function Md(props: { text: string; changedFrom?: string }) {
+  const { text, cites } = prepareMd(props.text);
+  const changed =
+    props.changedFrom !== undefined
+      ? changedLines(prepareMd(props.changedFrom).text, text)
+      : undefined;
   const components: Components = {
     a: ({ href, children, ...rest }) => {
       const m = /^#studium-cite-(\d+)$/.exec(href ?? '');
@@ -266,8 +333,16 @@ function Md(props: { text: string }) {
     },
   };
   return (
-    <Markdown remarkPlugins={REMARK} rehypePlugins={[rehypeKatex]} components={components}>
-      {prepareMath(text, false)}
+    <Markdown
+      remarkPlugins={REMARK}
+      rehypePlugins={
+        changed !== undefined && changed.size > 0
+          ? [[rehypeMarkLines, changed], rehypeKatex]
+          : [rehypeKatex]
+      }
+      components={components}
+    >
+      {text}
     </Markdown>
   );
 }
@@ -296,21 +371,22 @@ function Removed(props: { text: string }) {
   );
 }
 
-/** 前后对比：这次回答开始前 → 现在；同的照常、新加的和改过的段标出，删掉的只在 showDeleted 时划线显示。 */
+/**
+ * 这次回答开始前 → 现在。不显示删掉的（默认）：整份照常画，只把新的、改过的块标出来。连删掉的也显示（compare）：
+ * 按 Markdown 的块分段，删掉的块划线、新的块标出；每一段都是完整的块，各自解析不会拆坏表格、代码、公式。
+ */
 function Diff(props: { before: string; after: string; showDeleted: boolean }) {
-  const parts: ReactNode[] = textChanges(props.before, props.after, props.showDeleted).map(
-    (c, i) =>
-      c.kind === 'same' ? (
-        <Md key={i} text={c.text} />
-      ) : c.kind === 'del' ? (
-        props.showDeleted ? (
-          <Removed key={i} text={c.text} />
-        ) : null
-      ) : (
-        <div key={i} className="studium-ins">
-          <Md text={c.text} />
-        </div>
-      ),
+  if (!props.showDeleted) return <Md text={props.after} changedFrom={props.before} />;
+  const parts: ReactNode[] = blockChanges(props.before, props.after).map((c, i) =>
+    c.kind === 'same' ? (
+      <Md key={i} text={c.text} />
+    ) : c.kind === 'del' ? (
+      <Removed key={i} text={c.text} />
+    ) : (
+      <div key={i} className="studium-ins">
+        <Md text={c.text} />
+      </div>
+    ),
   );
   return <>{parts}</>;
 }
@@ -321,6 +397,8 @@ class StudiumMd extends HTMLElement {
   private mdFailed: string | undefined;
   private mdBefore: string | undefined;
   private mdShowDeleted = false;
+  /** 已经为哪个文件取过内容（挪动位置会重新接上页面，不为此重取）。 */
+  private mdLoaded: string | undefined;
 
   static get observedAttributes(): string[] {
     return ['src'];
@@ -333,6 +411,7 @@ class StudiumMd extends HTMLElement {
 
   connectedCallback(): void {
     this.dataset.studiumSrc = this.path ?? '';
+    if (this.mdLoaded !== undefined && this.mdLoaded === this.path) return;
     void this.load();
   }
 
@@ -345,6 +424,7 @@ class StudiumMd extends HTMLElement {
   /** 重新取文件内容再画（改动应用时调）。 */
   load(): Promise<void> {
     const path = this.path;
+    this.mdLoaded = path;
     const run = async () => {
       if (path === undefined) {
         this.mdFailed = 'src 要写这一页里的文件，如 内容/受力.md';
@@ -377,6 +457,14 @@ class StudiumMd extends HTMLElement {
       return;
     }
     if (this.mdText === undefined) return;
+    // 只删了东西、又不显示删掉的：没有哪一块可标，整块标出来（改动不能看不出）
+    this.classList.toggle(
+      'studium-changed-all',
+      this.mdBefore !== undefined &&
+        !this.mdShowDeleted &&
+        this.mdBefore !== this.mdText &&
+        changedLines(prepareMd(this.mdBefore).text, prepareMd(this.mdText).text).size === 0,
+    );
     this.mdRoot.render(
       this.mdBefore !== undefined ? (
         <Diff before={this.mdBefore} after={this.mdText} showDeleted={this.mdShowDeleted} />
@@ -390,6 +478,9 @@ class StudiumMd extends HTMLElement {
 // ───────────── <studium-include> ─────────────
 
 class StudiumInclude extends HTMLElement {
+  /** 已经为哪个文件放过内容：只挪位置（重新接上页面）不重放，里面交互的状态留着。 */
+  private incLoaded: string | undefined;
+
   static get observedAttributes(): string[] {
     return ['src'];
   }
@@ -401,6 +492,7 @@ class StudiumInclude extends HTMLElement {
 
   connectedCallback(): void {
     this.dataset.studiumSrc = this.path ?? '';
+    if (this.incLoaded !== undefined && this.incLoaded === this.path) return;
     void this.load();
   }
 
@@ -412,6 +504,7 @@ class StudiumInclude extends HTMLElement {
 
   async load(): Promise<void> {
     const path = this.path;
+    this.incLoaded = path;
     if (path === undefined) {
       this.innerHTML = '<p class="studium-missing">（src 要写这一页里的文件）</p>';
       return;
@@ -443,6 +536,8 @@ customElements.define('studium-include', StudiumInclude);
 // ───────────── 页面上的表 <studium-flow> ─────────────
 
 let flowItems: PageFlowItem[] = [];
+/** 这一轮从页面上拿掉的项：原处留一行“这里拿掉了…”（他下次说话就没了）。 */
+let flowGone: NonNullable<PageFlow['gone']> = [];
 /** 这一轮接下来的输出接在哪一项后面（正在写的那段话显示在这里）。 */
 let flowTail: string | undefined;
 /** 学习者能改的那句在哪一行（停下后的最后一句）。 */
@@ -503,8 +598,23 @@ tailEl.className = 'studium-flow-tail';
 tailEl.dataset.studium = 'tail';
 tailEl.setAttribute('aria-hidden', 'true');
 
-function flowNodeKey(it: PageFlowItem): string {
+/** 画在表里的一样东西：表里的一项，或这一轮拿掉的项留在原处的一行记号。 */
+type Shown = { name: string; item: PageFlowItem } | { name: string; gone: string };
+
+function flowNodeKey(x: Shown): string {
+  if (!('item' in x)) return x.name;
+  const it = x.item;
   return it.kind === 'say' ? `${it.name}:${it.file ? 'file' : 'text'}` : it.name;
+}
+
+/** 表里各项，加上拿掉的项在原处的记号（接在它原来前面那一项后面；前面没有了就在最前）。 */
+function shownList(): Shown[] {
+  const out: Shown[] = flowItems.map((it) => ({ name: it.name, item: it }));
+  for (const g of flowGone) {
+    const at = g.after === undefined ? -1 : out.findIndex((x) => x.name === g.after);
+    out.splice(at + 1, 0, { name: `~gone:${g.name}`, gone: g.what });
+  }
+  return out;
 }
 
 /** 页面上某一项现在的元素。 */
@@ -515,8 +625,17 @@ function flowNode(name: string): HTMLElement | undefined {
   return undefined;
 }
 
-function makeFlowNode(it: PageFlowItem): HTMLElement {
+function makeFlowNode(x: Shown): HTMLElement {
   let el: HTMLElement;
+  if (!('item' in x)) {
+    el = document.createElement('div');
+    el.className = 'studium-gone';
+    el.textContent = `这里拿掉了：${x.gone}`;
+    el.dataset.flowKey = flowNodeKey(x);
+    el.dataset.flowName = x.name;
+    return el;
+  }
+  const it = x.item;
   if (it.kind === 'learner') {
     el = document.createElement('div');
     el.className = 'studium-said';
@@ -533,12 +652,14 @@ function makeFlowNode(it: PageFlowItem): HTMLElement {
     if (shape === 'img') el.setAttribute('alt', '');
     if (it.kind === 'say') el.classList.add('studium-say');
   }
-  el.dataset.flowKey = flowNodeKey(it);
+  el.dataset.flowKey = flowNodeKey(x);
   el.dataset.flowName = it.name;
   return el;
 }
 
-function drawFlowNode(el: HTMLElement, it: PageFlowItem): void {
+function drawFlowNode(el: HTMLElement, x: Shown): void {
+  if (!('item' in x)) return;
+  const it = x.item;
   if (it.kind === 'file' || (it.kind === 'say' && it.file)) return;
   const editable = it.kind === 'learner' && flowEditable === it.line && it.op === undefined;
   const sig =
@@ -564,32 +685,25 @@ function dropFlowNode(el: Element): void {
 }
 
 /**
- * 把一段画成 want 这几项（draftAfter 有值时，正在写的话接在那一项后面；空字符串 = 这一段最后）：已有的不动、不重画，
- * 只插新的、挪动过的、去掉没了的。别的段里画过的同一项挪过来（不重建）。
+ * 把一段画成 want 这几样（draftAfter 有值时，正在写的话接在那一项后面；空字符串 = 这一段最后）：已有的不动、不重画，
+ * 只插新的、挪动过的。别的段里画过的同一项挪过来，不重建（里面交互的状态留着）；所以这里不清理多出来的，
+ * 等各段都画完再统一去掉哪一段都不要的（renderFlows）。
  */
 function syncFlow(
   flow: StudiumFlow,
-  want: PageFlowItem[],
+  want: Shown[],
   draftAfter: string | undefined,
   existing: Map<string, HTMLElement>,
 ): void {
-  const keep = new Set(want.map(flowNodeKey));
-  for (const child of [...flow.children]) {
-    if (!(child instanceof HTMLElement)) continue;
-    const key = child.dataset.flowKey;
-    if (key === undefined) continue;
-    if (child === draftEl) {
-      if (draftAfter === undefined) child.remove();
-    } else if (!keep.has(key)) dropFlowNode(child);
-  }
+  if (draftEl.parentElement === flow && draftAfter === undefined) draftEl.remove();
   const nodes: HTMLElement[] = [];
-  for (const it of want) {
-    const key = flowNodeKey(it);
+  for (const x of want) {
+    const key = flowNodeKey(x);
     const had = existing.get(key);
-    const el = had?.isConnected === true ? had : makeFlowNode(it);
-    drawFlowNode(el, it);
+    const el = had?.isConnected === true ? had : makeFlowNode(x);
+    drawFlowNode(el, x);
     nodes.push(el);
-    if (draftAfter === it.name && draft.running) nodes.push(draftEl);
+    if (draftAfter === x.name && draft.running) nodes.push(draftEl);
   }
   if (draftAfter === '' && draft.running) nodes.push(draftEl);
   if (!draft.running) draftEl.remove();
@@ -616,12 +730,12 @@ function renderFlows(): void {
   renderingFlows = true;
   try {
     const hosts = flowHosts();
-    const names = flowItems.map((it) => it.name);
+    const shown = shownList();
     const sections = flowSections(
       hosts.map((h) => h.from),
-      names,
+      shown.map((x) => x.name),
     );
-    const byName = new Map(flowItems.map((it) => [it.name, it]));
+    const byName = new Map(shown.map((x) => [x.name, x]));
     // 已经画着的各项（别的段里画过的挪过来，不重建）
     const existing = new Map<string, HTMLElement>();
     for (const el of document.querySelectorAll<HTMLElement>('studium-flow > [data-flow-key]')) {
@@ -639,6 +753,11 @@ function renderFlows(): void {
         tailOwner === k ? flowTail : tailOwner < 0 && k === hosts.length - 1 ? '' : undefined;
       syncFlow(h, want, draftAfter, existing);
     });
+    // 各段都画完了：哪一段都不要的去掉
+    const keep = new Set(shown.map(flowNodeKey));
+    for (const el of document.querySelectorAll<HTMLElement>('studium-flow > [data-flow-key]')) {
+      if (el !== draftEl && !keep.has(el.dataset.flowKey ?? '')) dropFlowNode(el);
+    }
     if (tailEl.parentElement !== document.body || document.body.lastElementChild !== tailEl) {
       document.body.append(tailEl);
     }
@@ -923,7 +1042,13 @@ let flashedUpTo: number | undefined;
 function markTargets(path: string): Element[] {
   const node = flowNode(path);
   if (node !== undefined) return [node];
-  return usersOf(path).filter((el) => visible(el) && el.closest('studium-flow') === null);
+  // 不是表里的项：用到这个文件的地方，表外面的和表里某一项里面引用的都算；这一轮回应那一串里面的不标
+  return usersOf(path).filter((el) => {
+    if (!visible(el)) return false;
+    const host = el.closest<HTMLElement>('studium-flow > [data-flow-name]');
+    if (host === null) return true;
+    return flowItems.find((x) => x.name === host.dataset.flowName)?.reply !== true;
+  });
 }
 
 async function setMarks(marks: PageMark[]): Promise<void> {
@@ -965,7 +1090,24 @@ async function setMarks(marks: PageMark[]): Promise<void> {
 /** 标出来的改动不在屏幕里时，角上给一个跳过去的入口（改动必须找得到，§11.3）；都在屏幕里、或没有改动时不出现。 */
 let jumpEl: HTMLButtonElement | undefined;
 
+/** 把这个元素藏起来的那些收着的 <details>（由里到外）；它在 summary 里不算藏着。 */
+function foldedIn(el: Element): HTMLDetailsElement[] {
+  const out: HTMLDetailsElement[] = [];
+  for (
+    let d = el.parentElement?.closest('details') ?? null;
+    d !== null;
+    d = d.parentElement?.closest('details') ?? null
+  ) {
+    if (d.open) continue;
+    const sum = d.querySelector(':scope > summary');
+    if (sum === null || !sum.contains(el)) out.push(d);
+  }
+  return out;
+}
+
+/** 看不到：在屏幕外面，或在收着的折叠里面。 */
 function offscreen(el: Element): boolean {
+  if (foldedIn(el).length > 0) return true;
   const r = el.getBoundingClientRect();
   return r.bottom < 0 || r.top > window.innerHeight;
 }
@@ -975,8 +1117,15 @@ function markSpot(el: Element): Element {
   return el.querySelector('.studium-ins') ?? el;
 }
 
+/** 现在标着的地方：改过、挪过、新放的，加上这一轮拿掉的项留在原处的记号。 */
+function markSpots(): Element[] {
+  return [...marked, ...document.querySelectorAll('studium-flow > .studium-gone')]
+    .filter((el) => el.isConnected)
+    .map(markSpot);
+}
+
 function updateJump(): void {
-  const out = marked.filter((el) => el.isConnected && offscreen(markSpot(el)));
+  const out = markSpots().filter(offscreen);
   if (out.length === 0) {
     jumpEl?.remove();
     return;
@@ -987,13 +1136,21 @@ function updateJump(): void {
     jumpEl.className = 'studium-jump';
     jumpEl.dataset.studium = 'jump';
     jumpEl.addEventListener('click', () => {
-      const next = marked.map(markSpot).find((el) => el.isConnected && offscreen(el));
+      const next = markSpots().find(offscreen);
       if (next === undefined) return;
-      next.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      flash(next);
+      // 在收着的折叠里：先打开，等排好版再滚过去
+      const folds = foldedIn(next);
+      for (const d of folds) d.open = true;
+      const go = () => {
+        next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        flash(next);
+      };
+      if (folds.length > 0) requestAnimationFrame(go);
+      else go();
     });
   }
-  const above = out.some((el) => markSpot(el).getBoundingClientRect().bottom < 0);
+  // 箭头朝哪：收在折叠里的按最外面那个折叠的位置算
+  const above = out.some((el) => (foldedIn(el).at(-1) ?? el).getBoundingClientRect().bottom < 0);
   jumpEl.textContent = `${above ? '↑' : '↓'} 别处改了 ${String(out.length)} 处`;
   if (!jumpEl.isConnected) document.body.append(jumpEl);
 }
@@ -1132,6 +1289,7 @@ window.addEventListener('message', (e) => {
         draft = { ...draft, text: '' };
       }
       flowItems = m.flow.items;
+      flowGone = m.flow.gone ?? [];
       flowTail = m.flow.tail;
       flowEditable = m.editable;
       flowGot = true;
