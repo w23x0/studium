@@ -91,7 +91,7 @@ export async function pageFileRoute(
     // 小窗不同源（opaque）：模块脚本、fetch、字体都按跨源取
     'access-control-allow-origin': '*',
     'x-content-type-options': 'nosniff',
-    'cache-control': at !== null ? 'max-age=31536000, immutable' : 'no-store',
+    'cache-control': at !== null ? 'private, max-age=31536000, immutable' : 'no-store',
     // 每个页面文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
     'content-security-policy': policy(req.headers.host ?? '', loopId, key),
   };

@@ -48,6 +48,8 @@ export interface ServerOptions {
   sidebar: SidebarStore;
   token: string;
   host?: string;
+  /** 明确允许的公网域名；服务仍只监听本机，由反向代理转入。 */
+  publicHosts?: string[];
   port: number;
   /** 构建好的界面目录；不给就只提供 API。 */
   uiDir?: string;
@@ -65,6 +67,9 @@ const MAX_BODY = 1 << 20;
 
 export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   const host = opts.host ?? '127.0.0.1';
+  const publicHosts = new Set(
+    (opts.publicHosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean),
+  );
   const sseClients = new Set<ServerResponse>();
   const server: Server = createServer((req, res) => {
     handle(req, res).catch((err: unknown) => {
@@ -76,8 +81,11 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (!hostAllowed(req.headers.host, actualPort())) {
-      send(res, 403, { error: 'Host 不是本机地址' });
+    // 访问口令与学习页钥可能在 URL 中，不随后续资源或跳转的 Referer 传出。
+    res.setHeader('referrer-policy', 'no-referrer');
+    if (url.pathname.startsWith('/api/')) res.setHeader('cache-control', 'no-store');
+    if (!hostAllowed(req.headers.host, actualPort(), publicHosts)) {
+      send(res, 403, { error: 'Host 不在允许的地址中' });
       return;
     }
     // 标准学习环境的页面文件（W23）：不要口令，要地址里的钥
@@ -556,9 +564,14 @@ function send(res: ServerResponse, status: number, body: object | ErrorResponse)
   res.end(JSON.stringify(body));
 }
 
-function hostAllowed(host: string | undefined, port: number): boolean {
-  // 挡 DNS 重绑定：只认本机地址，加上手机经 `tailscale serve` 来的 ts.net 名字
+function hostAllowed(
+  host: string | undefined,
+  port: number,
+  publicHosts: ReadonlySet<string>,
+): boolean {
+  // 挡 DNS 重绑定：本机地址、明确配置的公网域名，以及经 tailscale serve 来的 ts.net 名字。
   // （ts.net 的解析归 Tailscale 管，外人没法把它指到本机）
+  if (host !== undefined && publicHosts.has(host.toLowerCase())) return true;
   if (host?.endsWith('.ts.net') === true) return true;
   return host === `127.0.0.1:${String(port)}` || host === `localhost:${String(port)}`;
 }

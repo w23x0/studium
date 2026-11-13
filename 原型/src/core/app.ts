@@ -21,6 +21,7 @@ export interface AppOptions {
   model: ModelAdapter | ((dataRoot: string) => ModelAdapter);
   token: string;
   port: number;
+  publicHosts?: string[];
   uiDir?: string;
   /** 标准学习环境的底座包所在目录（W23）。 */
   pageRuntimeDir?: string;
@@ -95,6 +96,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     studium,
     token: opts.token,
     port: opts.port,
+    ...(opts.publicHosts !== undefined ? { publicHosts: opts.publicHosts } : {}),
     ...(opts.uiDir !== undefined ? { uiDir: opts.uiDir } : {}),
     ...(opts.pageRuntimeDir !== undefined ? { pageRuntimeDir: opts.pageRuntimeDir } : {}),
   });

@@ -31,6 +31,8 @@ const SECRET_DOTS = [
   '.git-credentials',
   '.docker',
   '.config/studium.env',
+  '.config/studium-cloudflared',
+  '.cloudflared',
   '.config/gh',
   '.codex',
   '.pi',

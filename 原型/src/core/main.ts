@@ -1,6 +1,6 @@
 // 启动核心：npm start（先构建界面）或 npm run dev。
 // 环境变量：STUDIUM_MODEL_ADAPTER · STUDIUM_CLAUDE_MODEL · STUDIUM_CODEX_MODEL · STUDIUM_CODEX_BIN
-// · STUDIUM_PROFILES · STUDIUM_DATA · STUDIUM_PORT · STUDIUM_TOKEN
+// · STUDIUM_PROFILES · STUDIUM_DATA · STUDIUM_PORT · STUDIUM_TOKEN · STUDIUM_PUBLIC_HOSTS
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -30,6 +30,7 @@ const app = await createApp({
   model: (root) => new ModelSettings(root),
   token,
   port: Number(process.env.STUDIUM_PORT ?? 4317),
+  publicHosts: (process.env.STUDIUM_PUBLIC_HOSTS ?? '').split(','),
   ...(existsSync(uiDir) ? { uiDir } : {}),
   pageRuntimeDir,
 });

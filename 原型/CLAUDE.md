@@ -41,7 +41,7 @@
 - `src/core/uploads.ts`：上传与分流（按扩展名放、标待判，导入会话判归哪边，记 `upload_routed`；主对话的 `import_local` 也走这里）。`src/core/sources.ts`：原文与出处核对。
 - `src/core/usage.ts`：使用情况面板（四类 token 从正本现算）。`src/core/transcript.ts`：对话原文渲染（带行号）。`src/core/sidebar.ts`：左栏存放。
 - `src/core/index/`：派生索引（SQLite），删掉可从正本重建。`src/core/log/`：正本读写（一个写者、只追加、fsync）、数据目录锁与版本 `data-dir.ts`。
-- `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net`）、口令、HTTP 命令 + SSE 事件。
+- `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net` 与 `STUDIUM_PUBLIC_HOSTS` 中明确列出的域名）、口令、HTTP 命令 + SSE 事件。
 - `src/ui/`：React + Vite + assistant-ui。学习页 `components/learn/`：`env-page.tsx` 标准学习环境（W25：页面小窗占满，下方是过程记录一行与输入框；没有对话栏）、`stream-page.tsx` 旧学习只读；右栏讨论串 `threads-panel.tsx`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
 - `scripts/`：检查、hooks、独立审查、备份、截图。`工单/`：工单与进度。`dist/`：构建产物，不进 git。
 
@@ -78,7 +78,7 @@
 ## 命令与环境
 
 - `npm start` 构建界面与页面底座并起核心 · `npm run dev` 只起核心（界面另开 `npx vite`；页面底座要先 `npm run build:page` 一次）· `npm run check` · `npm run review [-- --dry-run]` 独立审查（全新上下文、默认 Sonnet、只读，只报正确性与需求缺口）· `npm run backup` 整份拷数据目录 · `npm run screenshot -- <地址> <图.png> [--dark] [--width=…] [--full]`（产品负责人要 agent 看时才用；服务在拷贝的数据上起，拷时去掉 `.lock`；本机中文字体配成等宽的 Maple Mono，与产品负责人的浏览器不同）。
-- 环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex` / `pi`，界面保存的选择优先）· `STUDIUM_CLAUDE_MODEL` · `STUDIUM_CODEX_MODEL` · `STUDIUM_CODEX_BIN` · `STUDIUM_PI_MODEL`（`服务商/模型 id`）· `STUDIUM_PI_MCP` · `STUDIUM_PROFILES`（按会话种类覆盖模型 / 强度的 JSON，如 `{"loop":{"effort":"max"}}`，默认见 `profiles.ts`）· `STUDIUM_DATA` · `STUDIUM_PORT`（默认 4317）· `STUDIUM_TOKEN` · `MINERU_TOKEN`。
+- 环境变量：`STUDIUM_MODEL_ADAPTER`（`claude` / `codex` / `pi`，界面保存的选择优先）· `STUDIUM_CLAUDE_MODEL` · `STUDIUM_CODEX_MODEL` · `STUDIUM_CODEX_BIN` · `STUDIUM_PI_MODEL`（`服务商/模型 id`）· `STUDIUM_PI_MCP` · `STUDIUM_PROFILES`（按会话种类覆盖模型 / 强度的 JSON，如 `{"loop":{"effort":"max"}}`，默认见 `profiles.ts`）· `STUDIUM_DATA` · `STUDIUM_PORT`（默认 4317）· `STUDIUM_PUBLIC_HOSTS`（逗号分隔的公网域名，只加 Host 白名单，不改变本机监听）· `STUDIUM_TOKEN` · `MINERU_TOKEN`。
 - 新装：`npm ci`；Linux 要装 `bubblewrap` `socat`（没装学习对话与导入会话一开就失败）；PDF 资料要 `MINERU_TOKEN` 与 `pdfinfo`。
 
 ## 正式使用中
@@ -89,4 +89,4 @@
 - 更新：`git pull` → `npm ci`（依赖变了才要）→ `systemctl --user restart studium`；保险先 `npm run backup`。
 - 改了记录形状（`records.ts`、存放处的行格式、目录结构）：`DATA_VERSION` 加一，在 `src/core/log/data-dir.ts` 的 `MIGRATIONS` 写这一步迁移；启动时程序先整份备份到 `<数据>-备份/` 再升级。只加可选字段、读侧兼容旧行的不算。
 - 使用者能感觉到的改动（新功能、行为变了、要重新登录 / 装东西、数据升级）在 `更新记录.md` 最上面加一行；纯重构、文档不记。
-- 手机：开 Tailscale，打开 `https://w23x.taild165aa.ts.net/?token=<var/token 里的口令>`，不上公网。
+- 手机原入口：开 Tailscale，打开 `https://w23x.taild165aa.ts.net/?token=<var/token 里的口令>`。自有域名入口的部署与状态见 `公网访问.md`；原访问口令继续使用。
