@@ -92,12 +92,30 @@ function reportError(message: string, file?: string): void {
   post({ kind: 'error', message: text, ...(file !== undefined ? { file } : {}) });
 }
 
+/** 公网入口注入的访问统计，不属于教学页面；只认已知脚本，其他外部资源失败仍上报。 */
+function isCloudflareBeacon(el: HTMLElement): boolean {
+  if (!(el instanceof HTMLScriptElement)) return false;
+  let url: URL;
+  try {
+    url = new URL(el.src);
+  } catch {
+    // 地址无效也可能是教学脚本写错，仍按原来的资源错误上报。
+    return false;
+  }
+  return (
+    url.origin === 'https://static.cloudflareinsights.com' &&
+    /^\/beacon\.min\.js(?:\/v[a-f0-9]+)?$/.test(url.pathname)
+  );
+}
+
 window.addEventListener(
   'error',
   (e) => {
     // 资源没加载到（图片、样式、脚本）：事件挂在元素上，不冒泡，捕获阶段才接得到
     const t = e.target;
     if (t instanceof HTMLElement && t !== document.documentElement) {
+      // 先于 reportError 排除：既不送进下轮输入，也不把页面编辑误报为加载失败。
+      if (isCloudflareBeacon(t)) return;
       const src = t.getAttribute('src') ?? t.getAttribute('href') ?? '';
       reportError(`加载不到 ${src}`, pathOf(src));
       return;
