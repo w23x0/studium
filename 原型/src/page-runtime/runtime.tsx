@@ -10,7 +10,7 @@
 //   （界面递来 flow；正在写的那段递来 draft，显示在 tail 那一项后面）。from 写项的名字：从它起画到下一段的起点，指不到就
 //   并进前一段（src/shared/page-env.ts 的 flowSections）；一段都没有时在 <main> 末尾补一段。他在最后说话时把那句滚到顶上，
 //   回答在下面接着长，不追着滚；在页面中间说话时只把那句带进视野。
-// 不采集滚动、停留、展开折叠这类机械动作（§11.4）。
+// 滚动位置只交外壳在本地恢复阅读，不交给模型或写入学习正本；停留、展开折叠不采集（§11.4）。
 import type { Element as HastElement, Root as HastRoot } from 'hast';
 import renderMathInElement from 'katex/contrib/auto-render';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -35,6 +35,7 @@ import {
 } from '../shared/page-env.ts';
 import { prepareMath } from '../ui/lib/math.ts';
 import { blockChanges, changedLines } from '../ui/text-changes.ts';
+import type { MessageImage } from '../shared/protocol-images.ts';
 
 // ───────────── 地址 ─────────────
 
@@ -199,6 +200,15 @@ studium-flow > * { min-width: 0; }
 .studium-said { align-self: flex-end; max-width: 88%; display: flex; flex-direction: column; align-items: flex-end; gap: 0.3rem; scroll-margin-top: 0.75rem; }
 .studium-said-box { background: color-mix(in srgb, var(--studium-fg) 7%, transparent); border-radius: 1rem; padding: 0.55rem 1rem; overflow-wrap: anywhere; }
 .studium-said-text { white-space: pre-wrap; }
+.studium-said-images { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
+.studium-said-image { display: flex; flex-direction: column; gap: 0.25rem; max-width: min(16rem, 100%); padding: 0; border: 0; background: transparent; color: inherit; cursor: zoom-in; font: inherit; text-align: start; }
+.studium-said-image img { display: block; max-width: 100%; max-height: 12rem; object-fit: contain; border-radius: 0.5rem; }
+.studium-said-image span { font-size: 0.75rem; color: var(--studium-muted); overflow-wrap: anywhere; }
+.studium-image-dialog { max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); padding: 0.75rem; border: 1px solid var(--studium-border); border-radius: 0.75rem; color: var(--studium-fg); background: var(--studium-bg); }
+.studium-image-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.studium-image-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.5rem; }
+.studium-image-dialog img { display: block; max-width: 100%; max-height: calc(100dvh - 7rem); object-fit: contain; }
+.studium-image-dialog button { padding: 0.4rem 0.7rem; border: 1px solid var(--studium-border); border-radius: 0.5rem; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .studium-said-meta { display: block; color: var(--studium-muted); font-size: 0.78rem; }
 .studium-said-quote { border-inline-start: 2px solid var(--studium-border); padding-inline-start: 0.5em; margin-bottom: 0.2rem; }
 .studium-said-tool { color: var(--studium-muted); font: inherit; font-size: 0.78rem; background: none; border: 0; padding: 0; cursor: pointer; }
@@ -724,7 +734,7 @@ function drawFlowNode(el: HTMLElement, x: Shown): void {
   const editable = it.kind === 'learner' && flowEditable === it.line && it.op === undefined;
   const sig =
     it.kind === 'learner'
-      ? JSON.stringify([it.text, it.quotes, it.op, it.tidied, editable])
+      ? JSON.stringify([it.text, it.quotes, it.images, it.op, it.tidied, editable])
       : it.text;
   if (flowDrawn.get(el) === sig) return;
   flowDrawn.set(el, sig);
@@ -904,6 +914,30 @@ function fitTail(): void {
 /** 打开页面时滚到哪：整页重载的回原处；别的滚到他最后说的那句。内容是陆续加载的，隔一会儿再对几次，他自己动过就不再管。 */
 let pendingScroll: { y: number } | 'last' | undefined = 'last';
 let userMoved = false;
+let restoringScroll = false;
+let scrollObserved = false;
+let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+const reportScroll = () => {
+  if (!scrollObserved || pendingScroll !== undefined || (restoringScroll && !userMoved)) return;
+  post({ kind: 'scroll', y: Math.max(0, window.scrollY) });
+};
+window.addEventListener(
+  'scroll',
+  () => {
+    if (pendingScroll !== undefined || (restoringScroll && !userMoved)) return;
+    scrollObserved = true;
+    if (scrollTimer !== undefined) return;
+    scrollTimer = setTimeout(() => {
+      scrollTimer = undefined;
+      reportScroll();
+    }, 250);
+  },
+  { passive: true },
+);
+window.addEventListener('pagehide', () => {
+  clearTimeout(scrollTimer);
+  reportScroll();
+});
 for (const ev of ['wheel', 'touchmove', 'keydown', 'mousedown']) {
   window.addEventListener(
     ev,
@@ -918,6 +952,7 @@ function settleScroll(): void {
   const target = pendingScroll;
   pendingScroll = undefined;
   if (target === undefined) return;
+  restoringScroll = target !== 'last';
   const go = () => {
     if (userMoved) return;
     fitTail();
@@ -925,7 +960,50 @@ function settleScroll(): void {
     else window.scrollTo(0, target.y);
   };
   go();
-  for (const ms of [300, 1000, 2500]) setTimeout(go, ms);
+  for (const ms of [300, 1000]) setTimeout(go, ms);
+  setTimeout(() => {
+    go();
+    restoringScroll = false;
+  }, 2500);
+}
+
+function SaidImage({ image }: { image: MessageImage }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [failed, setFailed] = useState(false);
+  const src = new URL(`images/${encodeURIComponent(image.id)}`, BASE).href;
+  return (
+    <>
+      <button
+        type="button"
+        className="studium-said-image"
+        onClick={() => dialog.current?.showModal()}
+        aria-label={`查看原图：${image.name}`}
+      >
+        {failed ? (
+          <span>图片暂时无法读取</span>
+        ) : (
+          <img
+            src={src}
+            alt={image.name}
+            width={image.width}
+            height={image.height}
+            loading="lazy"
+            onError={() => setFailed(true)}
+          />
+        )}
+        <span>{image.name}</span>
+      </button>
+      <dialog ref={dialog} className="studium-image-dialog" aria-label={image.name}>
+        <header>
+          <span>{image.name}</span>
+          <button type="button" onClick={() => dialog.current?.close()}>
+            关闭
+          </button>
+        </header>
+        <img src={src} alt={image.name} width={image.width} height={image.height} />
+      </dialog>
+    </>
+  );
 }
 
 /** 学习者的一句话（原话照样显示，不按 Markdown 画；公式照常渲染）。 */
@@ -969,6 +1047,13 @@ function Said(props: { item: Extract<PageFlowItem, { kind: 'learner' }>; editabl
             {q}
           </span>
         ))}
+        {item.images !== undefined && item.images.length > 0 && (
+          <div className="studium-said-images">
+            {item.images.map((image) => (
+              <SaidImage key={image.id} image={image} />
+            ))}
+          </div>
+        )}
         <MathText key={item.text} className="studium-said-text" text={item.text} />
       </div>
       {item.tidied !== undefined && (
@@ -1335,6 +1420,10 @@ window.addEventListener('message', (e) => {
       break;
     case 'reveal':
       reveal(m.path);
+      break;
+    case 'restore-scroll':
+      pendingScroll = { y: m.y };
+      if (flowGot && seenSaid !== undefined) settleScroll();
       break;
     case 'theme':
       setTheme(m.dark);

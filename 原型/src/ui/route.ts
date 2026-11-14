@@ -3,17 +3,28 @@
 // 旧书签 #/p/<项目>（10-29 前的项目页，已去掉）进项目对话。
 
 export type Route =
-  { page: 'projects' } | { page: 'new' } | { page: 'chat'; projectId: string; current: string };
+  | { page: 'projects' }
+  | { page: 'new' }
+  | { page: 'chat'; projectId: string; current: string }
+  | { page: 'threads' | 'materials' | 'instructions'; projectId: string };
 
 export function parseRoute(hash: string): Route | undefined {
   const parts = hash
     .replace(/^#\/?/, '')
     .split('/')
     .filter((p) => p !== '')
-    .map((p) => decodeURIComponent(p));
+    .map((p) => {
+      try {
+        return decodeURIComponent(p);
+      } catch {
+        return '';
+      }
+    });
   if (parts[0] === 'projects') return { page: 'projects' };
   if (parts[0] === 'new') return { page: 'new' };
   if (parts[0] === 'p' && parts[1] !== undefined) {
+    if (parts[2] === 'threads' || parts[2] === 'materials' || parts[2] === 'instructions')
+      return { page: parts[2], projectId: parts[1] };
     if (parts[2] === 'c' && parts[3] !== undefined) {
       return { page: 'chat', projectId: parts[1], current: parts[3] };
     }
@@ -29,6 +40,10 @@ export function formatRoute(r: Route): string {
       return '#/projects';
     case 'new':
       return '#/new';
+    case 'threads':
+    case 'materials':
+    case 'instructions':
+      return `#/p/${e(r.projectId)}/${r.page}`;
     case 'chat':
       return `#/p/${e(r.projectId)}/c/${e(r.current)}`;
   }

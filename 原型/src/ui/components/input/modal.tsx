@@ -1,6 +1,6 @@
 // 简单的浮层：盖住整页，点背景或按 Esc 关上。
 import { XIcon } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '@/lib/utils';
 import { W } from '@/wording';
@@ -12,13 +12,54 @@ export function Modal(props: {
   label: string;
 }) {
   const { onClose } = props;
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
+    const before = document.activeElement;
+    const box = dialog.current;
+    if (!box) return;
+    const controls = () =>
+      [
+        ...box.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
+        ),
+      ].filter((el) => el.getClientRects().length > 0);
+    if (!box.contains(document.activeElement)) (controls()[0] ?? box).focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close.current();
+      }
+      if (e.key !== 'Tab') return;
+      const list = controls();
+      const first = list[0];
+      const last = list.at(-1);
+      if (!first || !last) {
+        e.preventDefault();
+        box.focus();
+        return;
+      }
+      if (
+        e.shiftKey &&
+        (document.activeElement === first || !box.contains(document.activeElement))
+      ) {
+        e.preventDefault();
+        last.focus();
+      } else if (
+        !e.shiftKey &&
+        (document.activeElement === last || !box.contains(document.activeElement))
+      ) {
+        e.preventDefault();
+        first.focus();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    box.addEventListener('keydown', onKey);
+    return () => {
+      box.removeEventListener('keydown', onKey);
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
   return createPortal(
     <div
       role="dialog"
@@ -30,6 +71,8 @@ export function Modal(props: {
       }}
     >
       <div
+        ref={dialog}
+        tabIndex={-1}
         className={cn(
           'bg-background relative max-h-full overflow-auto rounded-2xl p-4 shadow-xl',
           props.className,

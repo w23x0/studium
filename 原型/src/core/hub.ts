@@ -6,6 +6,9 @@
 import type { QuotaResponse, UsageResponse } from '../shared/usage.ts';
 import { projectUsage } from './usage.ts';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { MAX_MESSAGE_IMAGES, type MessageImage } from '../shared/protocol-images.ts';
+import { MessageImages, MessageImageError } from './message-images.ts';
 import {
   CONVERSATION_KIND_LABELS,
   type SessionSummary,
@@ -23,7 +26,7 @@ import { quotesPrefix } from '../shared/stream-page.ts';
 import { localMinute } from '../shared/time.ts';
 import type { DerivedIndex } from './index/derived-index.ts';
 import { isSessionId, type DataDir } from './log/data-dir.ts';
-import { readRecords, SessionLog } from './log/session-log.ts';
+import { isNotFound, readRecords, SessionLog } from './log/session-log.ts';
 import { renderTranscript } from './transcript.ts';
 import type {
   ModelAdapter,
@@ -115,8 +118,70 @@ export class Hub {
   private readonly live = new Map<string, Live>();
   private readonly loading = new Map<string, Promise<Live>>();
   private readonly listeners = new Set<(e: ServerEvent) => void>();
+  private readonly images: MessageImages;
 
-  constructor(private readonly opts: HubOptions) {}
+  constructor(private readonly opts: HubOptions) {
+    this.images = new MessageImages(join(opts.dataDir.root, 'attachments'));
+  }
+
+  /** 图片只用于现行学习页的发话，不经资料导入或后台分流。 */
+  async uploadImages(
+    sessionId: string,
+    files: { name: string; data: Buffer }[],
+  ): Promise<MessageImage[]> {
+    await this.requireImageSession(sessionId);
+    return this.images.save(sessionId, files);
+  }
+
+  /** 认证接口和页钥接口都复用此校验；结束的学习串仍能核对原图。 */
+  async readImage(
+    sessionId: string,
+    imageId: string,
+  ): Promise<{ image: MessageImage; data: Buffer }> {
+    await this.requireImageSession(sessionId);
+    if (!/^[a-f0-9]{32}$/.test(imageId)) throw new NotFoundError('找不到这张图片。');
+    try {
+      return await this.images.read(sessionId, imageId);
+    } catch (error) {
+      if (isNotFound(error)) throw new NotFoundError('找不到这张图片，请重新上传。');
+      throw error;
+    }
+  }
+
+  private async requireImageSession(sessionId: string): Promise<void> {
+    if (this.isDeleted(sessionId)) throw new NotFoundError('这个讨论串已经删除。');
+    const opened = await this.opened(sessionId);
+    if (opened.kind !== 'loop' || opened.page !== 'env') {
+      throw new MessageImageError('请在现行学习对话中发送图片。');
+    }
+  }
+
+  private async messageImages(
+    sessionId: string,
+    ids?: string[],
+    recorded?: number,
+  ): Promise<{ image: MessageImage; data: Buffer }[]> {
+    let selected = ids;
+    // 停止后修改文字重发时，图片仍属于原先那句话，不能静默丢掉。
+    if (selected === undefined && recorded !== undefined) {
+      const records = await this.records(sessionId);
+      const row = records.find((item) => item.line === recorded)?.record;
+      const original =
+        row?.type === 'message_edited'
+          ? records.find((item) => item.line === row.line)?.record
+          : row;
+      if (original?.type === 'user_message') selected = original.images?.map((image) => image.id);
+    }
+    if (selected === undefined || selected.length === 0) return [];
+    if (
+      selected.length > MAX_MESSAGE_IMAGES ||
+      selected.some((id) => typeof id !== 'string') ||
+      new Set(selected).size !== selected.length
+    ) {
+      throw new MessageImageError(`每条话最多附 ${MAX_MESSAGE_IMAGES} 张不同的图片。`);
+    }
+    return Promise.all(selected.map((id) => this.readImage(sessionId, id)));
+  }
 
   get modelName(): string {
     return this.opts.model.name;
@@ -253,6 +318,8 @@ export class Hub {
       recorded?: number;
       /** 学习页：学习者选中页面上几处再说的（交给模型时开头写明选中了哪几段，11-05 起可多处）。 */
       quotes?: MessageQuote[];
+      /** 本会话已上传的图片 id；读取原件后交原生多模态输入。 */
+      images?: string[];
     } = {},
   ): Promise<{ line: number; done: Promise<void> }> {
     if (this.opts.index.isDeleted(sessionId)) {
@@ -260,6 +327,10 @@ export class Hub {
     }
     const live = await this.ensureLive(sessionId);
     const quotes = input.role === 'learner' ? (meta.quotes ?? []) : [];
+    const images =
+      input.role === 'learner'
+        ? await this.messageImages(sessionId, meta.images, meta.recorded)
+        : [];
     const line =
       meta.recorded ??
       (await this.append(
@@ -270,6 +341,7 @@ export class Hub {
               at: this.iso(),
               text: input.text,
               ...(quotes.length > 0 ? { quotes } : {}),
+              ...(images.length > 0 ? { images: images.map(({ image }) => image) } : {}),
             }
           : { type: 'program_fact', at: this.iso(), text: input.text },
       ));
@@ -280,6 +352,14 @@ export class Hub {
       role: input.role,
       ...(timeline ? { plain: true } : {}),
       text: `${await this.head(sessionId, line, input.role === 'learner' ? '学习者' : '程序')} ${quotesPrefix(quotes)}${input.text}`,
+      ...(images.length > 0
+        ? {
+            images: images.map(({ image, data }) => ({
+              mimeType: image.mimeType,
+              data: data.toString('base64'),
+            })),
+          }
+        : {}),
     };
     return { line, done: this.enqueue(sessionId, live, { input: delivered, line }) };
   }

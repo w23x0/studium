@@ -5,6 +5,7 @@ import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button
 import type { PanelTarget } from '../../panel.ts';
 import { W } from '../../wording.ts';
 import { MaterialsView, SearchView } from '../sources/materials-view.tsx';
+import { OriginalView } from '../sources/original-view.tsx';
 import { SourceView } from '../sources/source-view.tsx';
 
 export function EvidencePanel(props: {
@@ -44,13 +45,17 @@ function panelTitle(t: PanelTarget): string {
     case 'search':
       return W.materialsNav;
     case 'source':
-      return W.panelSourceTitle;
+      return '可读正文';
+    case 'original':
+      return '原件';
   }
 }
 
 function View(props: { target: PanelTarget }) {
   const t = props.target;
   switch (t.kind) {
+    case 'original':
+      return <OriginalView key={t.material} material={t.material} />;
     case 'materials':
       return <MaterialsView key={t.material ?? ''} material={t.material} />;
     case 'search':

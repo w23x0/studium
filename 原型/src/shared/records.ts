@@ -1,6 +1,7 @@
 // 会话正本（JSONL）里每一行的形状。正本只追加、永不改写：行号就是引用地址（等于文件行号）。
 // 加新类型只能加，不改旧类型的字段含义。磁盘上还有早就不再产生的类型（旧数据，文件不动）：读到不认识的类型跳过，不报错。
 import type { TokenParts } from './usage.ts';
+import type { MessageImage } from './protocol-images.ts';
 
 /** main 主对话 · loop 一次学习的对话 · import 导入处理。程序只认这三种；磁盘上别的种类是旧数据，不进索引、界面不列。 */
 export const CONVERSATION_KINDS = ['main', 'loop', 'import'] as const;
@@ -27,10 +28,21 @@ export interface UserMessage {
   type: 'user_message';
   at: string;
   text: string;
+  /** 这次发话的图片原件引用；不自动进入项目资料。 */
+  images?: MessageImage[];
   /** 旧数据（区域图学习页）：学习者回在某一块下面的，对话原文里写明回在哪一块。 */
   replyTo?: { pointer: string };
   /** 竖流学习页（11-05 起，#92）：学习者选中的几处，按选的先后。 */
   quotes?: MessageQuote[];
+}
+
+/** 学习者直接修改资料/外部学习记录的分类。 */
+export interface MaterialClassification {
+  type: 'material_classification';
+  at: string;
+  material: string;
+  to: '资料' | '学过的';
+  by: 'learner';
 }
 
 /**
@@ -284,6 +296,7 @@ export interface ProjectInstructions {
 }
 
 export type LogRecord =
+  | MaterialClassification
   | SessionOpened
   | UserMessage
   | AssistantMessage

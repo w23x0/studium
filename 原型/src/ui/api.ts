@@ -83,14 +83,25 @@ function requireLogin(res: Response, usedToken: string): void {
 /** 带口令调一个接口（练习等分出去的接口文件也用它）。 */
 export async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const usedToken = TOKEN;
+  const headers = new Headers(init.headers);
+  headers.set('authorization', `Bearer ${usedToken}`);
+  if (!headers.has('content-type') && !(init.body instanceof FormData))
+    headers.set('content-type', 'application/json');
   const res = await fetch(`/api${path}`, {
     ...init,
-    headers: { authorization: `Bearer ${usedToken}`, 'content-type': 'application/json' },
+    headers,
   });
   requireLogin(res, usedToken);
   const body = (await res.json()) as T & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `请求失败：${String(res.status)}`);
   return body;
+}
+
+/** img / iframe / 下载链接不能附加请求头，沿用核心的口令查询参数。path 相对 /api。 */
+export function authenticatedUrl(path: string): string {
+  const url = new URL(`/api${path}`, window.location.origin);
+  url.searchParams.set('token', TOKEN);
+  return `${url.pathname}${url.search}`;
 }
 
 /** 查询串：值为空的参数不带。 */
@@ -102,6 +113,84 @@ export function qs(params: Record<string, string | number | undefined>): string 
 
 const listeners = new Set<(e: ServerEvent) => void>();
 let source: EventSource | undefined;
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+let connectionState: ConnectionState = navigator.onLine ? 'connecting' : 'offline';
+const connectionListeners = new Set<() => void>();
+const resyncListeners = new Set<() => void>();
+
+export const getConnectionState = (): ConnectionState => connectionState;
+export function subscribeConnection(listener: () => void): () => void {
+  connectionListeners.add(listener);
+  return () => connectionListeners.delete(listener);
+}
+
+/** 重连和重新回到前台时，调用方从只读接口补齐视图。 */
+export function subscribeResync(listener: () => void): () => void {
+  resyncListeners.add(listener);
+  return () => resyncListeners.delete(listener);
+}
+
+function setConnection(state: ConnectionState): void {
+  if (state === connectionState) return;
+  connectionState = state;
+  for (const listener of connectionListeners) listener();
+}
+
+function resync(): void {
+  for (const listener of resyncListeners) listener();
+}
+
+function connect(): void {
+  source?.close();
+  const current = new EventSource(authenticatedUrl('/events'));
+  source = current;
+  setConnection(navigator.onLine ? 'connecting' : 'offline');
+  current.onopen = () => {
+    if (source !== current) return;
+    setConnection('connected');
+    resync();
+  };
+  current.onerror = () => {
+    if (source !== current) return;
+    setConnection(navigator.onLine ? 'reconnecting' : 'offline');
+  };
+  current.onmessage = (m: MessageEvent<string>) => {
+    if (source !== current) return;
+    const e = JSON.parse(m.data) as ServerEvent;
+    for (const listener of [...listeners]) listener(e);
+  };
+}
+
+/** 手动重连也会在连接建立后补读，正在输入的草稿不受影响。 */
+export function retryConnection(): void {
+  if (listeners.size > 0) connect();
+}
+
+let lastForeground = 0;
+function foreground(): void {
+  if (document.visibilityState !== 'visible') return;
+  if (!navigator.onLine) return;
+  const now = Date.now();
+  if (now - lastForeground < 250) return;
+  lastForeground = now;
+  if (source?.readyState !== EventSource.OPEN) retryConnection();
+  else resync();
+}
+
+function offline(): void {
+  // 短暂断网时浏览器可能仍把旧流标成 OPEN，恢复网络后不能复用这条连接。
+  source?.close();
+  setConnection('offline');
+}
+
+function watchConnection(add: boolean): void {
+  const method = add ? 'addEventListener' : 'removeEventListener';
+  window[method]('online', retryConnection);
+  window[method]('offline', offline);
+  window[method]('focus', foreground);
+  window[method]('pageshow', foreground);
+  document[method]('visibilitychange', foreground);
+}
 
 export const api = {
   modelSettings: () => call<EngineSettings>('/settings/models'),
@@ -135,7 +224,8 @@ export const api = {
   sidebar: () => call<SidebarResponse>('/sidebar'),
   sidebarAct: (req: SidebarActionRequest) =>
     call<SidebarResponse>('/sidebar', { method: 'POST', body: JSON.stringify(req) }),
-  records: (id: string) => call<RecordsResponse>(`/sessions/${id}/records`),
+  records: (id: string, signal?: AbortSignal) =>
+    call<RecordsResponse>(`/sessions/${id}/records`, signal !== undefined ? { signal } : {}),
   /** 不是竖流开的旧学习只读看：每个组件最后一版。 */
   oldComponents: (loopId: string) => call<OldComponentsResponse>(`/sessions/${loopId}/screens`),
   /** 生成中途停止（W12 §4.4）。 */
@@ -173,12 +263,14 @@ export const api = {
     text: string,
     /** 竖流学习页：选中页面上几处再说的（10-29 #74；11-05 #92 起可多处）。 */
     quotes?: MessageQuote[],
+    images?: string[],
   ) =>
     call<object>(`/sessions/${id}/messages`, {
       method: 'POST',
       body: JSON.stringify({
         text,
         ...(quotes !== undefined && quotes.length > 0 ? { quotes } : {}),
+        ...(images !== undefined && images.length > 0 ? { images } : {}),
       }),
     }),
   // ── 设置：新开的学习用哪种学习页（10-29 #74）──
@@ -241,17 +333,15 @@ export const api = {
   events(onEvent: (e: ServerEvent) => void): () => void {
     listeners.add(onEvent);
     if (source === undefined) {
-      source = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
-      source.onmessage = (m: MessageEvent<string>) => {
-        const e = JSON.parse(m.data) as ServerEvent;
-        for (const l of [...listeners]) l(e);
-      };
+      watchConnection(true);
+      connect();
     }
     return () => {
       listeners.delete(onEvent);
       if (listeners.size === 0) {
         source?.close();
         source = undefined;
+        watchConnection(false);
       }
     };
   },

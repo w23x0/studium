@@ -48,6 +48,7 @@ import { Uploads } from './uploads.ts';
 import { localMinute } from '../shared/time.ts';
 
 export class BadRequestError extends Error {}
+export class ConflictError extends Error {}
 
 /** 不是标准学习环境开的旧学习（W23 前的竖流与更早的）：只读，要接着学另开一次。 */
 const OLD_LOOP = '这次学习是旧版学习页开的，只能看；要接着学，请回项目另开一次。';
@@ -75,6 +76,8 @@ export interface StudiumOptions {
 
 export class Studium {
   private hubRef: Hub | undefined;
+  private readonly instructionWrites = new Map<string, Promise<unknown>>();
+  private readonly materialWrites = new Map<string, Promise<unknown>>();
   /** 后台跑着的事（结束后告诉主对话、导入会话……），关服务时等它们跑完。 */
   private readonly tasks = new Set<Promise<unknown>>();
   /** 超时被停掉的导入会话（W11 §4）：之后它的工具一律不算数。 */
@@ -186,10 +189,9 @@ export class Studium {
           throw err;
         }
       },
-      ownerNow: async (id) => {
-        const src = await this.o.materials.source(id);
-        return src === undefined ? undefined : src.owner.kind === 'learner' ? '学习者' : '项目';
-      },
+      sourceNow: (id) => this.o.materials.source(id),
+      importsNow: () => this.learned.imports(),
+      withMaterialWrite: (id, operation) => this.withMaterialWrite(id, operation),
       importLearned: async (mainId, x) =>
         (await this.learned.importMaterial({ ...x, project: mainId })).id,
       removeImport: (id) => this.learned.removeImport(id),
@@ -378,6 +380,7 @@ export class Studium {
     const src = await this.importMaterialOf(sessionId);
     if (
       this.stoppedImports.has(sessionId) ||
+      src.removed !== undefined ||
       src.status !== '处理中' ||
       src.processedBy?.at(-1) !== sessionId
     ) {
@@ -400,60 +403,67 @@ export class Studium {
           reason: z.string(),
         },
         run: async (a) => {
-          const now = await this.liveImport(sessionId);
-          if ('problem' in now) return err(now.problem);
-          const src = now.src;
-          const mainId = src.importedFrom;
-          if (src.classify === undefined || mainId === undefined) return err('这份不用判');
-          const to = a.to as '资料' | '学过的';
-          const channel =
-            to === '学过的'
-              ? ((a.channel as '笔记' | '对话记录' | undefined) ?? '笔记')
-              : undefined;
-          const ownerWord = a.owner as '学习者' | '项目';
-          const owner: MaterialOwner =
-            ownerWord === '学习者' ? { kind: 'learner' } : { kind: 'project', projects: [mainId] };
-          const was = src.classify;
-          await this.o.materials.reclassify(
-            src.id,
-            channel !== undefined ? { channel } : undefined,
-            owner,
-          );
-          // 外部导入的指针跟着改：判成学过的补一条，判成资料去掉
-          const had = (await this.learned.imports()).find(
-            (x) => 'material' in x.ref && x.ref.material === src.id,
-          );
-          let imp = had?.id;
-          if (channel !== undefined && had === undefined) {
-            imp = (
-              await this.learned.importMaterial({
-                material: src.id,
-                channel,
-                title: src.title,
-                project: mainId,
-              })
-            ).id;
-          } else if (channel === undefined && had !== undefined) {
-            await this.learned.removeImport(had.id);
-            imp = undefined;
-          }
-          await this.hub.record(mainId, {
-            type: 'upload_routed',
-            at: this.iso(),
-            upload: was.upload,
-            file: was.file,
-            routedTo: to,
-            by: 'model',
-            owner: ownerWord,
-            reason: (a.reason as string).trim().slice(0, 80) || '导入时看内容判的',
-            material: src.id,
-            ...(imp !== undefined ? { import: imp } : {}),
+          const initial = await this.liveImport(sessionId);
+          if ('problem' in initial) return err(initial.problem);
+          return this.withMaterialWrite(initial.src.id, async () => {
+            const now = await this.liveImport(sessionId);
+            if ('problem' in now) return err(now.problem);
+            const src = now.src;
+            const mainId = src.importedFrom;
+            if (src.classify === undefined || mainId === undefined) return err('这份不用判');
+            const to = a.to as '资料' | '学过的';
+            const channel =
+              to === '学过的'
+                ? ((a.channel as '笔记' | '对话记录' | undefined) ?? '笔记')
+                : undefined;
+            const ownerWord = a.owner as '学习者' | '项目';
+            const owner: MaterialOwner =
+              ownerWord === '学习者'
+                ? { kind: 'learner' }
+                : { kind: 'project', projects: [mainId] };
+            const was = src.classify;
+            const classified = await this.o.materials.reclassify(
+              src.id,
+              channel !== undefined ? { channel } : undefined,
+              owner,
+            );
+            const actualOwner = classified.owner.kind === 'learner' ? '学习者' : '项目';
+            // 外部导入的指针跟着改：判成学过的补一条，判成资料去掉
+            const had = (await this.learned.imports()).find(
+              (x) => 'material' in x.ref && x.ref.material === src.id,
+            );
+            let imp = had?.id;
+            if (channel !== undefined && had === undefined) {
+              imp = (
+                await this.learned.importMaterial({
+                  material: src.id,
+                  channel,
+                  title: src.title,
+                  project: mainId,
+                })
+              ).id;
+            } else if (channel === undefined && had !== undefined) {
+              await this.learned.removeImport(had.id);
+              imp = undefined;
+            }
+            await this.hub.record(mainId, {
+              type: 'upload_routed',
+              at: this.iso(),
+              upload: was.upload,
+              file: was.file,
+              routedTo: to,
+              by: 'model',
+              owner: actualOwner,
+              reason: (a.reason as string).trim().slice(0, 80) || '导入时看内容判的',
+              material: src.id,
+              ...(imp !== undefined ? { import: imp } : {}),
+            });
+            return ok(
+              channel !== undefined
+                ? `记下了：学过的（${channel}），归${actualOwner}。接着处理，处理完在当前目录写 说明.md（见提示词），再 finish_import。`
+                : `记下了：资料，归${actualOwner}。接着处理（纯文字已在当前目录），处理完 finish_import。`,
+            );
           });
-          return ok(
-            channel !== undefined
-              ? `记下了：学过的（${channel}），归${ownerWord}。接着处理，处理完在当前目录写 说明.md（见提示词），再 finish_import。`
-              : `记下了：资料，归${ownerWord}。接着处理（纯文字已在当前目录），处理完 finish_import。`,
-          );
         },
       },
       {
@@ -755,11 +765,82 @@ export class Studium {
       ...(src.version !== '' ? { version: src.version } : {}),
       fetchedAt: src.fetchedAt,
       status: src.status,
+      classificationPending: src.classify !== undefined,
       owner: src.owner,
       ...(src.learned !== undefined ? { learned: src.learned } : {}),
       ...(src.problems !== undefined ? { problems: src.problems } : {}),
     }));
     return { mainSessionId: mainId, materials: views, restricted: true };
+  }
+
+  /** 分类字段与外部学习指针是一个操作，跨标签页也不能交错。 */
+  private async withMaterialWrite<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.materialWrites.get(id) ?? Promise.resolve();
+    const write = previous.then(operation, operation);
+    this.materialWrites.set(id, write);
+    try {
+      return await write;
+    } finally {
+      if (this.materialWrites.get(id) === write) this.materialWrites.delete(id);
+    }
+  }
+
+  /** 全局资料查找与原件阅读同属当前学习者；不依赖当前打开的项目。 */
+  async originalMaterialAny(id: string) {
+    const source = await this.o.materials.source(id);
+    if (source === undefined || source.removed !== undefined)
+      throw new NotFoundError('找不到这份资料');
+    return { source, directory: await this.o.materials.originalDir(id) };
+  }
+
+  /** 只读原件入口：归属检查与正文读取一致。 */
+  async originalMaterial(mainId: string, id: string) {
+    await this.requireProject(mainId);
+    const source = await this.o.materials.source(id);
+    if (source === undefined || !Materials.readableBy(source, mainId)) {
+      throw new NotFoundError('本项目读不到这份资料');
+    }
+    return { source, directory: await this.o.materials.originalDir(id) };
+  }
+
+  /** 学习者纠正分类：保留原件、可读正文和已经选择的归属。 */
+  async classifyMaterial(mainId: string, id: string, to: '资料' | '学过的') {
+    return this.withMaterialWrite(id, () => this.classifyMaterialOnce(mainId, id, to));
+  }
+
+  private async classifyMaterialOnce(mainId: string, id: string, to: '资料' | '学过的') {
+    const src = await this.requireReadable(mainId, id);
+    if (src.status === '处理中') throw new BadRequestError('这份还在处理，完成后可以改分类');
+    const learned =
+      to === '学过的' ? { channel: src.learned?.channel ?? ('笔记' as const) } : undefined;
+    try {
+      await this.o.materials.setLearned(id, learned);
+    } catch (error) {
+      if (error instanceof MaterialError) throw new BadRequestError(error.message);
+      throw error;
+    }
+    const imports = (await this.learned.imports()).filter(
+      (x) => 'material' in x.ref && x.ref.material === id,
+    );
+    if (learned === undefined) {
+      for (const item of imports) await this.learned.removeImport(item.id);
+    } else if (imports.length === 0) {
+      await this.learned.importMaterial({
+        material: id,
+        channel: learned.channel,
+        project: mainId,
+        title: src.title,
+      });
+    }
+    // 上传历史仍指向同一份资料，分类显示从资料现状派生。
+    await this.hub.record(mainId, {
+      type: 'material_classification',
+      at: this.iso(),
+      to,
+      by: 'learner',
+      material: id,
+    });
+    return this.materials(mainId);
   }
 
   /**
@@ -815,6 +896,10 @@ export class Studium {
    * remove，文件留着，已有引用照旧能定位，依据面板标“资料已删”。
    */
   async removeMaterial(mainId: string, id: string): Promise<void> {
+    return this.withMaterialWrite(id, () => this.removeMaterialOnce(mainId, id));
+  }
+
+  private async removeMaterialOnce(mainId: string, id: string): Promise<void> {
     await this.requireReadable(mainId, id);
     await this.o.materials.remove(id);
     await this.hub.record(mainId, {
@@ -892,7 +977,14 @@ export class Studium {
   /** 学习者改判一份上传。 */
   async reroute(mainId: string, upload: string, file: string, to: '资料' | '学过的') {
     await this.requireProject(mainId);
-    return this.uploads.reroute(mainId, upload, file, to);
+    const current = (await this.uploads.list(mainId)).find(
+      (x) => x.upload === upload && x.file === file,
+    );
+    return current?.material !== undefined
+      ? this.withMaterialWrite(current.material, () =>
+          this.uploads.reroute(mainId, upload, file, to),
+        )
+      : this.uploads.reroute(mainId, upload, file, to);
   }
 
   // ───────────── 项目说明（`docs/设计/记录/项目说明.md`；工单 W9 §4.6） ─────────────
@@ -915,6 +1007,28 @@ export class Studium {
     text: string,
     by: 'learner' | 'main' = 'learner',
     forLine?: number,
+    expectedLine?: number,
+  ): Promise<ProjectInstructionsResponse> {
+    const previous = this.instructionWrites.get(mainId) ?? Promise.resolve();
+    const write = previous.then(
+      () => this.writeInstructions(mainId, text, by, forLine, expectedLine),
+      // 前一次失败只解除串行等待；错误仍由那次请求返回。
+      () => this.writeInstructions(mainId, text, by, forLine, expectedLine),
+    );
+    this.instructionWrites.set(mainId, write);
+    try {
+      return await write;
+    } finally {
+      if (this.instructionWrites.get(mainId) === write) this.instructionWrites.delete(mainId);
+    }
+  }
+
+  private async writeInstructions(
+    mainId: string,
+    text: string,
+    by: 'learner' | 'main',
+    forLine?: number,
+    expectedLine?: number,
   ): Promise<ProjectInstructionsResponse> {
     await this.requireProject(mainId);
     const t = text.trim();
@@ -924,6 +1038,9 @@ export class Studium {
       );
     }
     const previous = await this.instructions(mainId);
+    if (expectedLine !== undefined && expectedLine !== (previous.history.at(-1)?.line ?? 0)) {
+      throw new ConflictError('项目说明已经有新版；你的草稿已保留，请对照新版后保存');
+    }
     if (t === previous.text) return previous;
     const revision = await this.hub.record(mainId, {
       type: 'project_instructions',
@@ -1232,13 +1349,21 @@ export class Studium {
    * 学习者在某个对话里发话。隔了一阵回来：每条都带时间，模型自己看得出离开多久，不设门槛、不另推
    * （`docs/设计/01-流程.md`「暂停」）。
    */
-  async learnerSays(sessionId: string, text: string, quotes?: MessageQuote[]): Promise<void> {
+  async learnerSays(
+    sessionId: string,
+    text: string,
+    quotes?: MessageQuote[],
+    images?: string[],
+  ): Promise<void> {
     const opened = await this.hub.opened(sessionId);
     if (opened.kind === 'loop' && opened.page !== 'env') throw new BadRequestError(OLD_LOOP);
     if (opened.kind !== 'main' && opened.kind !== 'loop') {
       throw new BadRequestError('这段对话只能看，不能再说话。');
     }
+    if (images?.length && (opened.kind !== 'loop' || opened.page !== 'env'))
+      throw new BadRequestError('图片只能发到学习讨论串');
     const meta = {
+      ...(images !== undefined && images.length > 0 ? { images } : {}),
       ...(quotes !== undefined && quotes.length > 0 && opened.page === 'env' ? { quotes } : {}),
     };
     // 结束的讨论串只是收起来：学习者再说话就重开（照 Claude 项目的讨论串；W12 §2 学习对话也一样）

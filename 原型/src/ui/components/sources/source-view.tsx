@@ -1,5 +1,5 @@
 // 一个文件的原文（右侧面板）：引到的几行高亮，打开时滚到那里。出处对不上时照样打开，先写明原因。
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangleIcon, ListTreeIcon } from 'lucide-react';
 import type { SectionResponse } from '../../../shared/protocol.ts';
 import { cn } from '@/lib/utils';
@@ -24,7 +24,8 @@ export function SourceView(props: {
   problem?: string | undefined;
 }) {
   const { material, file } = props;
-  const start = props.from !== undefined && props.from > LATE_LINE ? props.from - 200 : undefined;
+  const initial = props.from !== undefined && props.from > LATE_LINE ? props.from - 200 : 1;
+  const [start, setStart] = useState(initial);
   const r = useLoad(
     `section:${material}:${file}:${String(start)}`,
     () => api.section(material, file, start),
@@ -63,7 +64,44 @@ export function SourceView(props: {
     <div className="flex flex-col gap-4" data-testid="source-view">
       {problem}
       <Head section={s} cited={cited} />
-      <TextBody section={s} cited={cited} />
+      <div className="text-muted-foreground flex flex-wrap items-center gap-3 text-xs">
+        <span>
+          可读正文 · 第 {s.from}–{s.to} 行，共 {s.totalLines} 行
+        </span>
+        {s.from > 1 && (
+          <button
+            type="button"
+            className="underline"
+            onClick={() => setStart(Math.max(1, s.from - 5000))}
+          >
+            前一段
+          </button>
+        )}
+        {start !== initial && (
+          <button type="button" className="underline" onClick={() => setStart(initial)}>
+            回到引用处
+          </button>
+        )}
+      </div>
+      <TextBody key={s.from} section={s} cited={cited} />
+      {s.to < s.totalLines && (
+        <button
+          type="button"
+          className="bg-card hover:bg-accent rounded-lg border p-3 text-sm"
+          onClick={() => setStart(s.to + 1)}
+        >
+          继续阅读（第 {s.to + 1} 行起）
+        </button>
+      )}
+      {s.from > 1 && (
+        <button
+          type="button"
+          className="text-muted-foreground self-start text-sm underline"
+          onClick={() => setStart(Math.max(1, s.from - 5000))}
+        >
+          阅读前一段
+        </button>
+      )}
     </div>
   );
 }
@@ -81,7 +119,14 @@ function Head(props: { section: SectionResponse; cited: Span | undefined }) {
         <ListTreeIcon className="size-3.5" />
         {s.materialTitle} · {W.toc}
       </button>
-      <h2 className="font-serif text-lg">{s.file}</h2>
+      <h2 className="break-all text-lg font-medium">{s.file}</h2>
+      <button
+        type="button"
+        className="text-primary self-start text-xs underline underline-offset-4"
+        onClick={() => panel.show({ kind: 'original', material: s.material })}
+      >
+        查看原件
+      </button>
       {props.cited !== undefined && (
         <div className="text-muted-foreground text-xs">
           {W.citation}：{W.lineSpan(props.cited.from, props.cited.to)}

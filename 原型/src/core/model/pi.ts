@@ -385,15 +385,31 @@ class PiConversation implements ModelConversation {
       await this.start();
       const session = this.session;
       if (session === undefined || this.model === undefined) throw new Error('pi 对话没有起来');
+      if (
+        input.images !== undefined &&
+        input.images.length > 0 &&
+        !this.model.input.includes('image')
+      ) {
+        throw new Error(
+          `当前模型 ${piModelId(this.model)} 不支持图片，请切换支持图片的模型后重试。`,
+        );
+      }
       this.reportModel(piModelId(this.model));
-      session.prompt(modelText(input), { expandPromptTemplates: false }).then(
-        () => {
-          this.finish();
-        },
-        (error: unknown) => {
-          this.finish(asError(error).message);
-        },
-      );
+      session
+        .prompt(modelText(input), {
+          expandPromptTemplates: false,
+          ...(input.images !== undefined
+            ? { images: input.images.map((image) => ({ type: 'image' as const, ...image })) }
+            : {}),
+        })
+        .then(
+          () => {
+            this.finish();
+          },
+          (error: unknown) => {
+            this.finish(asError(error).message);
+          },
+        );
       if (turn.stopping) await session.abort();
       yield* turn.queue;
     } finally {

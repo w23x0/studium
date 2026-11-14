@@ -16,8 +16,10 @@ import {
 import { basename, dirname, extname, join, normalize } from 'node:path';
 import type {
   AddMaterialRequest,
+  Import,
   MaterialKind,
   MaterialOwner,
+  MaterialSource,
   UploadItemView,
 } from '../shared/protocol.ts';
 import type { LogRecord, UploadRouted } from '../shared/records.ts';
@@ -57,8 +59,12 @@ export interface UploadsDeps {
     learned: { channel: '笔记' | '对话记录' } | undefined,
     owner: MaterialOwner,
   ) => Promise<void>;
-  /** 资料现在的归属（改过就是改后的）；找不到给空。 */
-  ownerNow: (id: string) => Promise<Owner | undefined>;
+  /** 资料现在的分类与归属（改过就是改后的）；找不到给空。 */
+  sourceNow: (id: string) => Promise<MaterialSource | undefined>;
+  /** 现存的外部导入指针；资料页改分类也会增删它。 */
+  importsNow: () => Promise<Import[]>;
+  /** 与分类、改判、删除共用同一份资料的写入队列。 */
+  withMaterialWrite: <T>(id: string, operation: () => Promise<T>) => Promise<T>;
   importLearned: (
     mainId: string,
     x: { material: string; channel: '笔记' | '对话记录'; title: string },
@@ -213,7 +219,7 @@ export class Uploads {
     return out;
   }
 
-  /** 本项目所有上传的现状（每份取最后一条 upload_routed；归属取那份资料现在的），新的在前。 */
+  /** 本项目所有上传的现状（每份取最后一条 upload_routed；分类、归属与指针取当前值），新的在前。 */
   async list(mainId: string): Promise<UploadItemView[]> {
     const latest = new Map<string, UploadItemView>();
     for (const r of await this.o.records(mainId)) {
@@ -223,9 +229,20 @@ export class Uploads {
       latest.set(`${r.upload}\u0001${r.file}`, view);
     }
     const out = [...latest.values()].reverse();
+    const imports = new Map(
+      (await this.o.importsNow()).flatMap((item) =>
+        'material' in item.ref ? [[item.ref.material, item.id] as const] : [],
+      ),
+    );
     for (const v of out) {
-      const now = v.material !== undefined ? await this.o.ownerNow(v.material) : undefined;
-      if (now !== undefined) v.owner = now;
+      if (v.material === undefined) continue;
+      const now = await this.o.sourceNow(v.material);
+      if (now === undefined) continue;
+      v.owner = now.owner.kind === 'learner' ? '学习者' : '项目';
+      v.routedTo = now.learned === undefined ? '资料' : '学过的';
+      const currentImport = now.learned === undefined ? undefined : imports.get(v.material);
+      if (currentImport === undefined) delete v.import;
+      else v.import = currentImport;
     }
     return out;
   }
@@ -353,12 +370,11 @@ export class Uploads {
       owner: how.owner,
       ...(how.reason !== undefined ? { reason: how.reason } : {}),
     };
-    let landed: { material?: string; import?: string; problem?: string };
+    let material: string | undefined;
+    let problem: string | undefined;
     try {
       if (unit.kind === 'unsupported') {
-        landed = {
-          problem: '音频、视频、可执行文件、压缩包这类收不了；解压或导出成文档、图片再传',
-        };
+        problem = '音频、视频、可执行文件、压缩包这类收不了；解压或导出成文档、图片再传';
       } else {
         const kind: MaterialKind =
           unit.kind === 'pdf'
@@ -372,7 +388,7 @@ export class Uploads {
           how.to === '学过的'
             ? (how.channel ?? (unit.kind === 'chat' ? '对话记录' : '笔记'))
             : undefined;
-        const material = await this.o.addMaterial(mainId, {
+        material = await this.o.addMaterial(mainId, {
           kind,
           origin: abs,
           title,
@@ -380,20 +396,87 @@ export class Uploads {
           ...(channel !== undefined ? { learned: { channel } } : {}),
           ...(classify ? { classify: { upload, file: unit.file } } : {}),
         });
-        landed = {
-          material,
-          ...(channel !== undefined
-            ? { import: await this.o.importLearned(mainId, { material, channel, title }) }
-            : {}),
-        };
       }
     } catch (err) {
       if (!(err instanceof BadRequestError)) throw err;
-      landed = { problem: err.message };
+      problem = err.message;
     }
-    const rec = { ...base, ...landed };
-    await this.o.record(mainId, rec);
-    return { ...rec, at: this.o.iso() };
+    if (material === undefined) {
+      const rec = { ...base, ...(problem !== undefined ? { problem } : {}) };
+      await this.o.record(mainId, rec);
+      return { ...rec, at: this.o.iso() };
+    }
+    const id = material;
+    return this.o.withMaterialWrite(id, async () => {
+      // 建资料时已经启动后台处理；拿到锁后才能决定现在该记哪类、要不要外部指针。
+      const source = await this.o.sourceNow(id);
+      if (source === undefined || source.removed !== undefined) {
+        // 删除已先完成：只给这次请求说明，不再追加一个“导入成功”的历史回执。
+        return {
+          ...base,
+          material: id,
+          at: this.o.iso(),
+          problem:
+            source === undefined ? '这份资料已不可用，未继续导入' : '这份资料已删除，未继续导入',
+        };
+      }
+      const imports = (await this.o.importsNow()).filter(
+        (item) => 'material' in item.ref && item.ref.material === id,
+      );
+      const existing = imports.find((item) => item.channel === source.learned?.channel);
+      // 若后台已改判，用它的当前分类；不把初分时的学过的指针补回去。
+      for (const item of imports) {
+        if (source.learned === undefined || item.id !== existing?.id)
+          await this.o.removeImport(item.id);
+      }
+      const imported =
+        source.learned === undefined
+          ? undefined
+          : (existing?.id ??
+            (await this.o.importLearned(mainId, {
+              material: id,
+              channel: source.learned.channel,
+              title: source.title,
+            })));
+      let routed: UploadRouted | undefined;
+      let correctedBy: UploadRouted['by'] | undefined;
+      for (const record of await this.o.records(mainId)) {
+        if (
+          record.type === 'upload_routed' &&
+          record.upload === upload &&
+          record.file === unit.file &&
+          record.material === id
+        ) {
+          routed = record;
+          correctedBy = undefined;
+        } else if (record.type === 'material_classification' && record.material === id) {
+          correctedBy = record.by;
+        }
+      }
+      const view: UploadItemView = {
+        ...(routed ?? { ...base, at: this.o.iso() }),
+        material: id,
+        owner: source.owner.kind === 'learner' ? '学习者' : '项目',
+        routedTo: source.learned === undefined ? '资料' : '学过的',
+      };
+      delete (view as Partial<UploadRouted>).type;
+      if (imported === undefined) delete view.import;
+      else view.import = imported;
+      if (
+        correctedBy !== undefined ||
+        (routed === undefined && classify && source.classify === undefined)
+      ) {
+        view.by = correctedBy ?? how.by;
+        view.reason = '已按当前分类收下';
+      }
+      // 自动分类可能已经写了最终结果；保留那条原始理由，不再追加较旧的待判回执。
+      if (routed === undefined) {
+        const record = { ...view };
+        delete (record as Partial<UploadItemView>).at;
+        await this.o.record(mainId, record);
+      }
+      return view;
+    });
   }
 }
 

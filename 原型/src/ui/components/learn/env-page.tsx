@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from 'lucide-react';
 import { InputComposer, type ComposerHandle } from '@/components/input/composer';
+import { ConnectionStatus } from '../input/connection-status.tsx';
 import {
   pageFlow,
   pageFrameOut,
@@ -21,6 +22,8 @@ import type { MessageQuote, NumberedRecord } from '../../../shared/records.ts';
 import { threadEnded } from '../../../shared/threads.ts';
 import { latestContext } from '../../../shared/usage.ts';
 import { api } from '../../api.ts';
+import { messageImageUrl, uploadMessageImages } from '../../api-images.ts';
+import { readScrollPosition, saveScrollPosition } from '../../hooks/scroll-position.ts';
 import { usePanel } from '../../panel.ts';
 import { processGroups, processSummary } from '../../process-model.ts';
 import { useDark } from '../../theme.ts';
@@ -85,14 +88,21 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
       />
       <div className="shrink-0 border-t">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 pt-2 pb-3">
-          {!running && failed !== undefined && (
-            <p className="text-destructive text-sm" data-testid="learn-failed">
-              {WP.failed(failed.notice)}
-            </p>
-          )}
+          {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
           <ProcessStrip stream={props.stream} />
+          <ConnectionStatus
+            recovering={props.stream.recovering}
+            waitingForContent={props.stream.waitingForContent}
+            error={props.stream.recoveryError}
+            onRetry={props.stream.reload}
+          />
           <div data-testid="learn-composer">
             <InputComposer
+              draftKey={sessionId}
+              images={{
+                upload: (files) => uploadMessageImages(sessionId, files),
+                url: (id) => messageImageUrl(sessionId, id),
+              }}
               modelControls={<ConversationControls key={sessionId} sessionId={sessionId} />}
               handle={composer}
               beforeSend={keepPending}
@@ -107,8 +117,8 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
               onStop={async () => {
                 await api.stop(sessionId);
               }}
-              onSend={async (text, quotes) => {
-                await api.send(sessionId, text, quotes);
+              onSend={async (text, quotes, images) => {
+                await api.send(sessionId, text, quotes, images);
               }}
               {...(context !== undefined ? { contextTokens: context } : {})}
             />
@@ -116,6 +126,45 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function FailureNotice({ notice }: { notice: string | undefined }) {
+  const compact = notice?.replace(/\s+/g, ' ').trim();
+  if (compact === undefined || compact.length <= 120)
+    return (
+      <p className="text-destructive text-sm" data-testid="learn-failed">
+        {WP.failed(compact)}
+      </p>
+    );
+  let excerpt = compact;
+  const jsonStart = compact.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const value: unknown = JSON.parse(compact.slice(jsonStart));
+      if (value !== null && typeof value === 'object') {
+        const payload = value as Record<string, unknown>;
+        const error = payload.error;
+        const detail =
+          error !== null && typeof error === 'object'
+            ? (error as Record<string, unknown>)
+            : payload;
+        if (typeof detail.message === 'string') excerpt = detail.message.replace(/\s+/g, ' ');
+      }
+    } catch {
+      // 服务报错不一定是 JSON；无法提取时仍展示原文摘要，完整报错留在详情里。
+    }
+  }
+  return (
+    <details className="text-destructive text-sm" data-testid="learn-failed">
+      <summary className="cursor-pointer">
+        <span className="text-xs underline">这一轮没跑成 · 查看完整错误</span>
+        <span className="line-clamp-2">
+          {excerpt.length > 120 ? `${excerpt.slice(0, 120)}…` : excerpt}
+        </span>
+      </summary>
+      <p className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all">{notice}</p>
+    </details>
   );
 }
 
@@ -197,6 +246,7 @@ function PageFrame(props: {
   const { loopId, records, loaded, marks, flow, editable, draft, running, live, onError } = props;
   const iframe = useRef<HTMLIFrameElement>(null);
   const ready = useRef(false);
+  const restoredScroll = useRef(false);
   // 记录读完没有：没读完时页面上的表还不全，先不递（读完那一下会递）
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
@@ -295,11 +345,19 @@ function PageFrame(props: {
       if (m === undefined) return;
       const { live: isLive } = latest.current;
       switch (m.kind) {
+        case 'scroll':
+          saveScrollPosition(loopId, { top: m.y, atBottom: false });
+          break;
         case 'ready': {
           ready.current = true;
           const l = latest.current;
           post({ kind: 'theme', dark: l.dark });
           post({ kind: 'live', live: l.live });
+          if (!restoredScroll.current) {
+            restoredScroll.current = true;
+            const saved = readScrollPosition(loopId);
+            if (saved !== undefined) post({ kind: 'restore-scroll', y: saved.top });
+          }
           if (loadedRef.current) postFlow();
           post({ kind: 'marks', marks: l.marks });
           post({ kind: 'draft', text: l.draft, running: l.running });

@@ -27,10 +27,12 @@ import type {
 import type { MessageQuote } from '../../shared/records.ts';
 import { checkPagePath } from '../../shared/page-env.ts';
 import type { QuotaResponse, UsageResponse } from '../../shared/usage.ts';
+import { MessageImageError } from '../message-images.ts';
 import { MAX_UPLOAD_BYTES } from '../uploads.ts';
 import { NotFoundError, type Hub } from '../hub.ts';
 import type { Sources } from '../sources.ts';
-import { BadRequestError, type Studium } from '../studium.ts';
+import { BadRequestError, ConflictError, type Studium } from '../studium.ts';
+import { workspaceRoute } from './workspace-routes.ts';
 import { modelRoute } from './model-routes.ts';
 import type { ModelSettings } from '../model/settings.ts';
 import { pageBase, pageFileRoute } from './page-routes.ts';
@@ -118,8 +120,13 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     try {
       await route(req, res, parts, method);
     } catch (err) {
-      if (err instanceof NotFoundError) send(res, 404, { error: err.message });
-      else if (err instanceof BadRequest || err instanceof BadRequestError)
+      if (err instanceof ConflictError) send(res, 409, { error: err.message });
+      else if (err instanceof NotFoundError) send(res, 404, { error: err.message });
+      else if (
+        err instanceof BadRequest ||
+        err instanceof BadRequestError ||
+        err instanceof MessageImageError
+      )
         send(res, 400, { error: err.message });
       else throw err;
     }
@@ -132,6 +139,8 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     method: string,
   ): Promise<void> {
     const { hub, studium, sources } = opts;
+    if (await workspaceRoute(req, res, parts, method, { hub, studium, store: opts.sidebar }))
+      return;
     if (await modelRoute(req, res, parts, method, hub, opts.models)) return;
     if (parts[1] === 'sources' && (await sourcesRoute(req, res, parts, method, sources, studium)))
       return;
@@ -181,6 +190,20 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       send(res, 200, { items: await studium.uploadsOf(parts[2]) } satisfies UploadsResponse);
       return;
     }
+    if (
+      method === 'POST' &&
+      parts[1] === 'projects' &&
+      parts.length === 6 &&
+      parts[2] !== undefined &&
+      parts[3] === 'materials' &&
+      parts[4] !== undefined &&
+      parts[5] === 'classification'
+    ) {
+      const b = (await readJson(req)) as { to?: unknown };
+      if (b.to !== '资料' && b.to !== '学过的') throw new BadRequest('to 要是 资料 或 学过的');
+      send(res, 200, await studium.classifyMaterial(parts[2], decodeURIComponent(parts[4]), b.to));
+      return;
+    }
     if (parts[1] === 'projects' && parts.length === 5 && parts[2] !== undefined) {
       // 工单 W9：重试、改判、删导入
       const mainId = parts[2];
@@ -225,10 +248,21 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       if (parts[3] === 'instructions' && method === 'PUT') {
         const b = (await readJson(req)) as Partial<ProjectInstructionsRequest>;
         if (typeof b.text !== 'string') throw new BadRequest('text 要是字符串');
+        if (
+          b.expectedLine !== undefined &&
+          (!Number.isInteger(b.expectedLine) || b.expectedLine < 0)
+        )
+          throw new BadRequest('expectedLine 要是非负整数');
         send(
           res,
           200,
-          (await studium.setInstructions(mainId, b.text)) satisfies ProjectInstructionsResponse,
+          (await studium.setInstructions(
+            mainId,
+            b.text,
+            'learner',
+            undefined,
+            b.expectedLine,
+          )) satisfies ProjectInstructionsResponse,
         );
         return;
       }
@@ -284,6 +318,29 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       send(res, 200, { sessions: hub.listSessions() } satisfies ListSessionsResponse);
       return;
     }
+    if (id !== undefined && action === 'images') {
+      if (method === 'POST' && parts.length === 4) {
+        const files = await readUpload(req, 22 * 1024 * 1024);
+        send(res, 201, {
+          images: await hub.uploadImages(
+            id,
+            files.map((f) => ({ name: f.path, data: f.data })),
+          ),
+        });
+        return;
+      }
+      if (method === 'GET' && parts.length === 5 && parts[4] !== undefined) {
+        const { image, data } = await hub.readImage(id, decodeURIComponent(parts[4]));
+        res.writeHead(200, {
+          'content-type': image.mimeType,
+          'content-length': data.length,
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+        });
+        res.end(data);
+        return;
+      }
+    }
     if (id !== undefined && parts.length === 4) {
       if (action === 'records' && method === 'GET') {
         // from（可选）：只要这一行起（含）的记录（驱动工具取一轮的增量用）
@@ -299,11 +356,22 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
         const body = ((await readJson(req)) ?? {}) as {
           text?: unknown;
           quotes?: unknown;
+          images?: unknown;
         };
         switch (action) {
           case 'messages': {
-            if (typeof body.text !== 'string' || body.text.trim() === '') {
-              throw new BadRequest('text 不能为空');
+            if (
+              body.images !== undefined &&
+              !(
+                Array.isArray(body.images) &&
+                body.images.every((x: unknown) => typeof x === 'string')
+              )
+            )
+              throw new BadRequest('images 要是图片标识数组');
+            const images = body.images ?? [];
+            if (images.length > 4) throw new BadRequest('一次最多发送4张图片');
+            if (typeof body.text !== 'string' || (body.text.trim() === '' && images.length === 0)) {
+              throw new BadRequest('写点内容或选择图片再发送');
             }
             // 竖流学习页：选中页面上几处再说的（10-29 #74；11-05 #92 起可多处）
             const raw = Array.isArray(body.quotes) ? (body.quotes as unknown[]) : [];
@@ -311,7 +379,12 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
               .slice(0, 20)
               .map(parseQuote)
               .filter((q): q is MessageQuote => q !== undefined);
-            await studium.learnerSays(id, body.text, quotes.length > 0 ? quotes : undefined);
+            await studium.learnerSays(
+              id,
+              body.text,
+              quotes.length > 0 ? quotes : undefined,
+              images.length > 0 ? images : undefined,
+            );
             send(res, 202, {});
             return;
           }
@@ -612,7 +685,10 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** 读 multipart 上传：files 一个或多个；paths 是同序的相对路径（浏览器传文件夹时文件名里可能没有目录）。 */
-async function readUpload(req: IncomingMessage): Promise<{ path: string; data: Buffer }[]> {
+async function readUpload(
+  req: IncomingMessage,
+  limit = MAX_UPLOAD_BYTES,
+): Promise<{ path: string; data: Buffer }[]> {
   const type = req.headers['content-type'] ?? '';
   if (!type.startsWith('multipart/form-data'))
     throw new BadRequest('要用 multipart/form-data 传文件');
@@ -620,8 +696,8 @@ async function readUpload(req: IncomingMessage): Promise<{ path: string; data: B
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_UPLOAD_BYTES) {
-      throw new BadRequest(`一次上传最多 ${String(MAX_UPLOAD_BYTES / 1024 / 1024)} MB；分几次传`);
+    if (size > limit) {
+      throw new BadRequest(`一次上传最多 ${String(limit / 1024 / 1024)} MB；分几次传`);
     }
     chunks.push(chunk);
   }

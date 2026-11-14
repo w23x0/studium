@@ -3,6 +3,7 @@ import { createContext, useContext } from 'react';
 
 /** 面板里能看的东西。 */
 export type PanelTarget =
+  | { kind: 'original'; material: string }
   /** 资料浏览：不给 material = 资料列表；给 material（资料 id）= 这份资料的文件清单。 */
   | { kind: 'materials'; material?: string }
   /** all = 不限项目资料、查全部。 */

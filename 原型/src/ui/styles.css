@@ -25,10 +25,8 @@
   --color-input: var(--border);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
-  /* 中文字体放在 system-ui 前：有的系统把 system-ui 配成等宽编程字体（界面说明 §1.5） */
-  --font-sans:
-    'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei',
-    ui-sans-serif, system-ui, sans-serif;
+  /* 跟随用户的系统字体选择。 */
+  --font-sans: system-ui, ui-sans-serif, sans-serif;
   --font-serif:
     'Tiempos Text', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
@@ -38,7 +36,7 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* 颜色往 Claude 桌面版靠：暖米色底、浅褐边、陶土色强调 */
+/* 暖白、浅褐边界与陶土色强调。 */
 :root {
   --radius: 0.625rem;
   --background: #faf9f5;
@@ -114,4 +112,32 @@
   overflow-x: auto;
   overflow-y: hidden;
   padding-block: 0.6em;
+}
+
+@layer base {
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    cursor: pointer;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      scroll-behavior: auto !important;
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 }

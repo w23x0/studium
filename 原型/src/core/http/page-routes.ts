@@ -55,6 +55,38 @@ export async function pageFileRoute(
     notFound(res);
     return true;
   }
+  if (ver === 'images') {
+    if (rest.length !== 1 || req.method !== 'GET' || o.hub.isDeleted(loopId)) {
+      notFound(res);
+      return true;
+    }
+    try {
+      const imageId = rest[0] ?? '';
+      // 页钥只读已经发出的图片，草稿附件仍只在经过登录验证的外壳里可见。
+      const sent = (await o.hub.records(loopId)).some(
+        ({ record }) =>
+          record.type === 'user_message' && record.images?.some((image) => image.id === imageId),
+      );
+      if (!sent) {
+        notFound(res);
+        return true;
+      }
+      const { image, data } = await o.hub.readImage(loopId, imageId);
+      res.writeHead(200, {
+        'content-type': image.mimeType,
+        'content-length': data.length,
+        'access-control-allow-origin': '*',
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+        'content-security-policy': "sandbox; default-src 'none'",
+      });
+      res.end(data);
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+      notFound(res);
+    }
+    return true;
+  }
   const at = /^at-(\d+)$/.exec(ver);
   if (ver !== 'now' && at === null) {
     notFound(res);

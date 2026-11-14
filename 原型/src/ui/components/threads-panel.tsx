@@ -22,10 +22,12 @@ import type { SessionSummary } from '../../shared/protocol.ts';
 import { UsagePanel } from './usage/usage-panel.tsx';
 import { threadGroups, type ThreadGroup, type ThreadRow } from '../threads-model.ts';
 import { W } from '../wording.ts';
+import { shortTime } from '../evidence-model.ts';
 
 const T = W.threads;
 
 export function ThreadsPanel(props: {
+  workspace?: boolean;
   projectId: string;
   sessions: readonly SessionSummary[];
   current: string | undefined;
@@ -39,21 +41,23 @@ export function ThreadsPanel(props: {
   const groups = threadGroups(props.sessions, props.projectId);
   const total = groups.open.length + groups.ended.length;
   return (
-    <div data-testid="threads-panel" className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center px-3 text-sm">
-        <span className="font-medium">{T.title}</span>
-        <TooltipIconButton
-          tooltip={T.close}
-          className="text-muted-foreground ms-auto size-7"
-          onClick={props.onClose}
-        >
-          <XIcon />
-        </TooltipIconButton>
-      </header>
+    <div data-testid="threads-panel" className="flex min-h-0 flex-1 flex-col">
+      {!props.workspace && (
+        <header className="flex h-12 shrink-0 items-center px-3 text-sm">
+          <span className="font-medium">{T.title}</span>
+          <TooltipIconButton
+            tooltip={T.close}
+            className="text-muted-foreground ms-auto size-7"
+            onClick={props.onClose}
+          >
+            <XIcon />
+          </TooltipIconButton>
+        </header>
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pb-4 text-sm">
         {total === 0 && <p className="text-muted-foreground px-2 text-xs">{T.empty}</p>}
         <Group group="open" rows={groups.open} {...props} />
-        <Group group="ended" rows={groups.ended} foldable {...props} />
+        <Group group="ended" rows={groups.ended} foldable={!props.workspace} {...props} />
       </div>
       <footer className="shrink-0 border-t px-2 py-2 text-sm">
         <button
@@ -114,7 +118,7 @@ function Group(props: {
             <li
               key={r.id}
               className={cn(
-                'group flex items-center rounded-md pe-1',
+                'group flex items-center rounded-xl border border-transparent pe-2',
                 props.current === r.id ? 'bg-accent' : 'hover:bg-accent/60',
               )}
             >
@@ -122,7 +126,7 @@ function Group(props: {
                 type="button"
                 data-testid="thread-row"
                 className={cn(
-                  'flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left [&_svg]:size-3.5 [&_svg]:shrink-0',
+                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-4 text-left [&_svg]:size-3.5 [&_svg]:shrink-0',
                   props.group === 'ended' && 'text-muted-foreground',
                 )}
                 onClick={() => props.onOpen(r.id)}
@@ -130,7 +134,12 @@ function Group(props: {
                 <span className="text-muted-foreground flex">
                   <BookOpenIcon />
                 </span>
-                <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{r.title}</span>
+                  <span className="text-muted-foreground mt-1 block text-xs">
+                    {shortTime(r.at)} · {props.group === 'ended' ? '已收起，可继续' : '进行中'}
+                  </span>
+                </span>
               </button>
               <ThreadMenu
                 row={r}
@@ -164,7 +173,7 @@ function ThreadMenu(props: {
         <MenuTrigger
           aria-label={`${props.row.title}：${T.more}`}
           data-testid="thread-menu"
-          className="text-muted-foreground hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100"
+          className="text-muted-foreground hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded-md opacity-100 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100"
         >
           <EllipsisIcon className="size-4" />
         </MenuTrigger>

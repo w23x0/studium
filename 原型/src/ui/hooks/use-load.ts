@@ -1,7 +1,7 @@
 // 读一份只读视图；相关的记录写进来时（结束、讨论串变化、资料……）自动重读。
 import { useEffect, useState } from 'react';
 import type { ServerEvent } from '../../shared/protocol.ts';
-import { api } from '../api.ts';
+import { api, subscribeResync } from '../api.ts';
 
 /** 这些记录写进来时，面板上的内容可能变了（只列现在还会写进来的种类）。 */
 const RELOAD_ON = new Set([
@@ -17,6 +17,8 @@ const RELOAD_ON = new Set([
   'task_opened',
   // 上传分流、改判；项目说明
   'upload_routed',
+  'material_owner',
+  'material_classification',
   'project_instructions',
 ]);
 
@@ -29,6 +31,7 @@ export function useLiveTick(): number {
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const resync = subscribeResync(() => setTick((t) => t + 1));
     const stop = api.events((e) => {
       if (!relevant(e)) return;
       if (timer !== undefined) clearTimeout(timer);
@@ -37,6 +40,7 @@ export function useLiveTick(): number {
     return () => {
       if (timer !== undefined) clearTimeout(timer);
       stop();
+      resync();
     };
   }, []);
   return tick;
@@ -52,6 +56,7 @@ export interface Loaded<T> {
 export function useLoad<T>(key: string, load: () => Promise<T>, live = true): Loaded<T> {
   const [state, setState] = useState<{ key: string; data?: T; error?: string }>({ key });
   const [bump, setBump] = useState(0);
+  useEffect(() => subscribeResync(() => setBump((b) => b + 1)), []);
   const tick = useLiveTick();
   const liveTick = live ? tick : 0;
   useEffect(() => {

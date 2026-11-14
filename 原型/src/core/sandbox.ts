@@ -19,6 +19,7 @@ import type { SandboxSpec } from './model/port.ts';
 import { linkTarget } from './memory/tidy.ts';
 import { renderTranscript } from './transcript.ts';
 import { localMinute } from '../shared/time.ts';
+import { messageImageFile } from '../shared/protocol-images.ts';
 
 /** 要在沙盒里跑代码的会话只挡这几处已知存密钥、登录信息的隐藏位置（主对话挡全部隐藏条目）。 */
 const SECRET_DOTS = [
@@ -46,6 +47,7 @@ const TOOL_ENV = join(dirname(fileURLToPath(import.meta.url)), '../../../书库�
 const RO = {
   guide: '说明.md',
   self: '本次对话.md',
+  images: '发话图片',
   learned: '学过的记录',
   main: '主对话.md',
   /** 旧数据：W20 前单开的谈方向对话（有才放）。 */
@@ -96,6 +98,7 @@ function guideText(root: string, materials: number, old: OldItems): string {
     `只读区：程序准备的，每轮刷新，写不进去。当前目录是你的工作区（可写，你自己的草稿）；只读区在工作区里就是 只读/（完整路径 ${root}），下面的路径都从 只读/ 起。`,
     `- 只读/${RO.guide} —— 这份说明`,
     `- 只读/${RO.self} —— 本次学习的对话原文（上下文压缩后按行号读回）`,
+    `- 只读/${RO.images}/<会话 id>/ —— 发话附图的原件，具体文件路径在对应原话旁；只有已发送的图片，不包含草稿附件`,
     `- 只读/${RO.learned}/ —— 以往的学习，按项目分目录，一次学习一个文件 <学习 id>-<标题>.md：头上是项目、状态、开始与最后活动时间，下面是整份对话原文；那次用过的组件最新一版在同目录的 <学习 id>-组件/（原文里写作 [[组件:名字]]），页面最后一版在 <学习 id>-页面/。索引.md 按项目列全部（本项目在最后），带最后活动时间、距今多久。外部导入.md 与 外部导入/ 是学习者在别处学过的（笔记、和别的 AI 的对话），未验证`,
     `- 只读/${RO.main} —— 本项目主对话的原文`,
     ...(old.talks
@@ -283,6 +286,7 @@ export class Sandboxes {
     const project = await this.o.projectOf(loopId);
     await writeDir(join(ro, RO.learned), await this.learnedFiles(loopId, project));
     const records = await this.o.hub().records(loopId);
+    await writeDir(join(ro, RO.images), await this.imageFiles(loopId, records));
     await writeFile(join(ro, RO.self), this.render(records, '教学'), 'utf8');
     await writeFile(join(ro, RO.main), await this.mainChatText(project), 'utf8');
     // 旧数据（W20 前单开的谈方向）：有才放，没有就拿掉（W20 前的只读区里可能留着空的）
@@ -323,6 +327,33 @@ export class Sandboxes {
       (id) => this.o.hub().labelOf(id),
       self,
     );
+  }
+
+  /** 原文可读的学习串，其已发图片也可核对；复制到只读区，模型不能修改附件原件。 */
+  private async imageFiles(
+    loopId: string,
+    records: NumberedRecord[],
+  ): Promise<{ name: string; text: Buffer }[]> {
+    const files: { name: string; text: Buffer }[] = [];
+    const sessions = new Set([
+      loopId,
+      ...(await this.learnedLayout()).map((entry) => entry.l.loopId),
+    ]);
+    for (const sessionId of sessions) {
+      const rows = sessionId === loopId ? records : await this.o.hub().records(sessionId);
+      const images = new Map(
+        rows.flatMap(({ record }) =>
+          record.type === 'user_message'
+            ? (record.images ?? []).map((image) => [image.id, image] as const)
+            : [],
+        ),
+      );
+      for (const image of images.values()) {
+        const original = await this.o.hub().readImage(sessionId, image.id);
+        files.push({ name: `${sessionId}/${messageImageFile(image)}`, text: original.data });
+      }
+    }
+    return files;
   }
 
   /**

@@ -1,0 +1,134 @@
+import { CameraIcon, ImagePlusIcon, LoaderCircleIcon, XIcon } from 'lucide-react';
+import { useRef } from 'react';
+import {
+  IMAGE_TYPES,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_IMAGES,
+  type MessageImage,
+} from '../../../shared/protocol-images.ts';
+
+export interface ImageAttachmentApi {
+  upload: (files: File[]) => Promise<MessageImage[]>;
+  url: (id: string) => string;
+}
+
+export function validateImages(files: File[], already: number): void {
+  if (files.length === 0) throw new Error('没有读到图片，请重新选择。');
+  if (already + files.length > MAX_MESSAGE_IMAGES)
+    throw new Error(`一条消息最多附 ${MAX_MESSAGE_IMAGES} 张图片，请先移除一些。`);
+  for (const file of files) {
+    const recognized =
+      IMAGE_TYPES.some((type) => type === file.type) ||
+      (file.type === '' && /\.(png|jpe?g|gif|webp)$/i.test(file.name));
+    if (!recognized)
+      throw new Error(`「${file.name}」格式不支持，请用 JPEG、PNG、GIF 或 WebP 图片。`);
+    if (file.size > MAX_IMAGE_BYTES) throw new Error(`「${file.name}」超过 5 MB，请缩小后再上传。`);
+    if (file.size === 0) throw new Error(`「${file.name}」是空文件，请重新选择。`);
+  }
+}
+
+export function ImageAttachments(props: {
+  images: MessageImage[];
+  busy: boolean;
+  api: ImageAttachmentApi;
+  onFiles: (files: File[]) => void;
+  onRemove: (id: string) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const full = props.images.length >= MAX_MESSAGE_IMAGES;
+  const button =
+    'text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50';
+  return (
+    <div className="flex flex-col gap-2" data-testid="image-attachments">
+      {props.images.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-1">
+          {props.images.map((image) => (
+            <div
+              key={image.id}
+              className="bg-muted relative flex w-24 flex-col rounded-lg border p-1"
+            >
+              <a
+                href={props.api.url(image.id)}
+                target="_blank"
+                rel="noreferrer"
+                title={`查看 ${image.name}`}
+              >
+                <img
+                  src={props.api.url(image.id)}
+                  alt={image.name}
+                  className="h-20 w-full rounded object-contain"
+                />
+              </a>
+              <span className="truncate px-1 text-[0.65rem]" title={image.name}>
+                {image.name}
+              </span>
+              <button
+                type="button"
+                aria-label={`移除 ${image.name}`}
+                className="bg-background absolute -right-1 -top-1 flex size-7 items-center justify-center rounded-full border shadow-sm"
+                onClick={() => props.onRemove(image.id)}
+              >
+                <XIcon className="size-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1 px-0.5">
+        <input
+          ref={picker}
+          type="file"
+          accept={IMAGE_TYPES.join(',')}
+          multiple
+          className="hidden"
+          aria-label="选择图片"
+          onChange={(e) => {
+            const files = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = '';
+            if (files.length > 0) props.onFiles(files);
+          }}
+        />
+        <input
+          ref={camera}
+          type="file"
+          accept={IMAGE_TYPES.join(',')}
+          capture="environment"
+          className="hidden"
+          aria-label="拍照"
+          onChange={(e) => {
+            const files = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = '';
+            if (files.length > 0) props.onFiles(files);
+          }}
+        />
+        <button
+          type="button"
+          className={button}
+          disabled={props.busy || full}
+          onClick={() => picker.current?.click()}
+        >
+          <ImagePlusIcon className="size-4" />
+          选图片
+        </button>
+        <button
+          type="button"
+          className={button}
+          disabled={props.busy || full}
+          onClick={() => camera.current?.click()}
+        >
+          <CameraIcon className="size-4" />
+          拍照
+        </button>
+        {props.busy ? (
+          <span className="text-muted-foreground flex items-center gap-1 text-xs">
+            <LoaderCircleIcon className="size-3.5 animate-spin" />
+            正在上传图片…
+          </span>
+        ) : (
+          <span className="text-muted-foreground text-[0.65rem]">最多 4 张 · 每张 5 MB</span>
+        )}
+      </div>
+    </div>
+  );
+}

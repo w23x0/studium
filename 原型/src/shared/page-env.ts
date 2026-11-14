@@ -3,6 +3,7 @@
 // 界面、浏览器里的底座共用的纯函数与形状：按行号重放、页面上的表（pageFlow，W25）、该给学习者标哪些改动、路径检查、
 // 小窗与界面之间的话。
 import type { MessageQuote, NumberedRecord } from './records.ts';
+import type { MessageImage } from './protocol-images.ts';
 
 /** 页面工具的名字（英文，接口只认英文）。 */
 export const PAGE_TOOLS = {
@@ -156,6 +157,7 @@ export type PageFlowItem = (
       text: string;
       /** 他是选中哪几处说的（已写成给人看的一行）。 */
       quotes?: string[];
+      images?: MessageImage[];
       /** 在页面 / 组件上的操作（谁发的）。 */
       op?: string;
       /** 学习对话整理过的样子（W17）。 */
@@ -303,6 +305,7 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
             name: learnerName(line),
             line,
             text: r.text,
+            ...(r.images !== undefined && r.images.length > 0 ? { images: r.images } : {}),
             ...(r.quotes !== undefined && r.quotes.length > 0
               ? { quotes: r.quotes.map(quoteLine) }
               : {}),
@@ -535,6 +538,8 @@ export type PageFrameIn =
   | { kind: 'marks'; marks: PageMark[] }
   /** 滚到用到这个文件的地方。 */
   | { kind: 'reveal'; path: string }
+  /** 返回学习时恢复阅读位置，仅用于本地界面连续性。 */
+  | { kind: 'restore-scroll'; y: number }
   | { kind: 'theme'; dark: boolean }
   /** 学习结束或在看旧的：不再递操作。 */
   | { kind: 'live'; live: boolean }
@@ -546,6 +551,7 @@ export type PageFrameIn =
 /** 小窗递给界面的话。 */
 export type PageFrameOut =
   | { kind: 'ready' }
+  | { kind: 'scroll'; y: number }
   | { kind: 'applied'; line: number; errors: string[] }
   | { kind: 'error'; message: string; file?: string }
   | { kind: 'action'; text: string; wait: boolean; from?: string }
@@ -564,6 +570,8 @@ export function pageFrameOut(data: unknown): PageFrameOut | undefined {
   if (typeof data !== 'object' || data === null) return undefined;
   const m = data as Record<string, unknown>;
   if (m.studium !== 1 || typeof m.kind !== 'string') return undefined;
+  if (m.kind === 'scroll' && (typeof m.y !== 'number' || !Number.isFinite(m.y) || m.y < 0))
+    return undefined;
   return m as unknown as PageFrameOut;
 }
 
@@ -572,6 +580,8 @@ export function pageFrameIn(data: unknown): PageFrameIn | undefined {
   if (typeof data !== 'object' || data === null) return undefined;
   const m = data as Record<string, unknown>;
   if (m.studium !== 1 || typeof m.kind !== 'string') return undefined;
+  if (m.kind === 'restore-scroll' && (typeof m.y !== 'number' || !Number.isFinite(m.y) || m.y < 0))
+    return undefined;
   return m as unknown as PageFrameIn;
 }
 

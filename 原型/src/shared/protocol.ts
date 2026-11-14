@@ -194,6 +194,8 @@ export interface MaterialSource {
   problems?: string[];
   /** 归属（W11）：学习者 = 所有项目都能读；项目 = 只给这几个项目读。程序按它算每个会话能读什么。 */
   owner: MaterialOwner;
+  /** 学习者经界面或主对话明确选过归属；之后的自动分流不得覆盖。 */
+  ownerChosen?: true;
   /** 分流判为“学过的”（学习者的笔记 / 别处的学习记录）：标渠道；外部导入的指针指向这份资料。 */
   learned?: { channel: '笔记' | '对话记录' };
   /** 从哪个项目导入的（只记，不等于归属）。 */
@@ -248,6 +250,7 @@ export interface ProjectMaterialView {
   problems?: string[];
   owner?: MaterialOwner;
   learned?: MaterialSource['learned'];
+  classificationPending?: boolean;
 }
 
 export interface ProjectMaterialsResponse {
@@ -304,6 +307,7 @@ export interface ProjectInstructionsResponse {
 
 export interface ProjectInstructionsRequest {
   text: string;
+  expectedLine?: number;
 }
 
 /** GET /settings/mineru-token 回 { set }；PUT 发 { token }（空串 = 删掉），回 { set }。临时入口。 */

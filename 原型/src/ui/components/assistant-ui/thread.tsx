@@ -21,6 +21,7 @@ import { WT } from '@/wording-tools';
 import type { ThreadGroup } from '../../../shared/threads.ts';
 import { localMinute } from '../../../shared/time.ts';
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react';
+import { readScrollPosition, saveScrollPosition } from '../../hooks/scroll-position.ts';
 
 /** 消息带的附加信息（由 App 的 convertMessage 放进 metadata.custom）。 */
 interface MessageMeta {
@@ -57,6 +58,8 @@ function useMeta(): MessageMeta {
 }
 
 export const Thread: FC<{
+  draftKey?: string;
+  connectionStatus?: ReactNode;
   welcome?: string;
   header?: ReactNode;
   placeholder?: string;
@@ -73,6 +76,8 @@ export const Thread: FC<{
   contextTokens?: number | undefined;
   modelControls?: ReactNode;
 }> = ({
+  draftKey,
+  connectionStatus,
   welcome = '今天想学点什么？',
   header,
   placeholder = '回复…',
@@ -85,7 +90,7 @@ export const Thread: FC<{
   modelControls,
 }) => {
   const isEmpty = useAuiState((s) => s.thread.messages.length === 0);
-  const viewport = useStickToBottom();
+  const viewport = useStickToBottom(draftKey);
   return (
     <ThreadPrimitive.Root
       className="aui-root bg-background @container flex h-full flex-col"
@@ -98,7 +103,7 @@ export const Thread: FC<{
       <ThreadPrimitive.Viewport
         ref={viewport}
         turnAnchor="bottom"
-        autoScroll
+        autoScroll={false}
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
         <div
@@ -140,7 +145,9 @@ export const Thread: FC<{
                 <ArrowDownIcon />
               </TooltipIconButton>
             </ThreadPrimitive.ScrollToBottom>
+            {connectionStatus}
             <InputComposer
+              {...(draftKey !== undefined ? { draftKey } : {})}
               modelControls={modelControls}
               placeholder={placeholder}
               onSend={onSend}
@@ -331,7 +338,7 @@ const SystemMessage: FC = () => {
  * 自己发了消息就滚到底；看历史时（离底部远）来了新内容不打扰。
  * assistant-ui 的自动滚动认“正在运行”，而我们不把运行状态告诉它（生成中途也能接着打字），所以这里补一手。
  */
-function useStickToBottom() {
+function useStickToBottom(sessionId?: string) {
   const ref = useRef<HTMLDivElement>(null);
   const count = useAuiState((s) => s.thread.messages.length);
   const lastRole = useAuiState((s) => s.thread.messages.at(-1)?.role);
@@ -339,20 +346,46 @@ function useStickToBottom() {
     const m = s.thread.messages.at(-1);
     return m?.content.reduce((n, p) => n + (p.type === 'text' ? p.text.length : 0), 0) ?? 0;
   });
-  const near = useRef(true);
+  const saved = useRef(readScrollPosition(sessionId));
+  const near = useRef(saved.current?.atBottom ?? true);
+  const position = useRef(saved.current ?? { top: 0, atBottom: true });
+  const restored = useRef(false);
   const prevCount = useRef(count);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
+      if (!restored.current) return;
       near.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+      position.current = { top: el.scrollTop, atBottom: near.current };
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => saveScrollPosition(sessionId, position.current), 150);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (timer !== undefined) clearTimeout(timer);
+      if (restored.current) saveScrollPosition(sessionId, position.current);
+    };
+  }, [sessionId]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (!restored.current) {
+      if (count === 0) return;
+      // 等消息与 Markdown 布局一帧再还原，避免数据刚回来时被空内容高度夹到顶部。
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          const top = saved.current?.atBottom === false ? saved.current.top : el.scrollHeight;
+          el.scrollTo({ top, behavior: 'instant' });
+          restored.current = true;
+          prevCount.current = count;
+          position.current = { top: el.scrollTop, atBottom: near.current };
+        });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     const grew = count > prevCount.current;
     prevCount.current = count;
     // 新出现的一条是学习者自己发的：一定滚；否则只在本来就贴着底部时跟着走

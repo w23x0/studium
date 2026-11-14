@@ -630,7 +630,16 @@ class SdkConversation implements ModelConversation {
       type: 'user',
       message: {
         role: 'user',
-        content: modelText(input),
+        content:
+          input.images !== undefined && input.images.length > 0
+            ? [
+                { type: 'text', text: modelText(input) },
+                ...input.images.map((image) => ({
+                  type: 'image' as const,
+                  source: { type: 'base64' as const, media_type: image.mimeType, data: image.data },
+                })),
+              ]
+            : modelText(input),
       },
       parent_tool_use_id: null,
       uuid,

@@ -35,7 +35,7 @@ const S = W.sidebar;
 
 /** 中间正在看的东西（左栏据此标出当前那一行）。 */
 export interface SidebarActive {
-  page: 'chat' | 'projects' | 'new';
+  page: 'chat' | 'projects' | 'new' | 'threads' | 'materials' | 'instructions';
   projectId?: string | undefined;
   current?: string | undefined;
 }
@@ -77,6 +77,7 @@ export function Sidebar(props: SidebarProps) {
   const search = searching && (
     <SearchDialog
       data={data}
+      projectId={props.active.projectId}
       onClose={() => setSearching(false)}
       onOpenProject={(id) => {
         setSearching(false);

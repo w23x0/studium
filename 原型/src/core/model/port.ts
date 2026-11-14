@@ -6,6 +6,7 @@ import type { z } from 'zod';
 import type { ConversationKind } from '../../shared/records.ts';
 import type { QuotaWindow, TokenParts } from '../../shared/usage.ts';
 import type { ProfileKey, Profiles } from './profiles.ts';
+import type { ImageMediaType } from '../../shared/protocol-images.ts';
 
 export interface ToolResult {
   text: string;
@@ -88,6 +89,8 @@ export interface SandboxActionEvent {
 export interface TurnInput {
   role: 'learner' | 'program' | 'peer';
   text: string;
+  /** 原件字节以原生多模态内容交给模型，不能只传文件名。 */
+  images?: { data: string; mimeType: ImageMediaType }[];
   /** 本轮之前程序从记录重建的开场（主对话每轮新开时用）；不算进 text。 */
   preface?: string;
   /**

@@ -273,7 +273,13 @@ class CodexConversation implements ModelConversation {
       }
       const result = await this.rpc?.request('turn/start', {
         threadId: this.threadId,
-        input: [{ type: 'text', text: modelText(input) }],
+        input: [
+          { type: 'text', text: modelText(input) },
+          ...(input.images ?? []).map((image) => ({
+            type: 'image',
+            url: `data:${image.mimeType};base64,${image.data}`,
+          })),
+        ],
         ...(this.effort !== undefined ? { effort: this.effort } : {}),
       });
       turn.id = z.object({ turn: z.object({ id: z.string() }) }).parse(result).turn.id;

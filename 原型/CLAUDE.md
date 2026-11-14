@@ -38,12 +38,14 @@
 - `src/core/cross-notes.ts`：W22 前的跨次记录，渲染 `只读/旧跨次记录.md`；维护修正用 `replaces` 追加替代，`repair` 标来源，不推进最后学习活动时间。
 - `src/core/learned.ts`：学过的记录与外部导入指针。`src/core/goal.ts`：旧谈方向留下的方向目标与原文（模型还读）。
 - `src/core/knowledge/`：`materials.ts` 资料存一处、每份带归属，读原文都经它；`search.ts` 全文检索；`chat-export.ts` 别处 AI 对话导出 → 逐条 md。
+- `src/core/message-images.ts`：学习发话附图，验证真实格式与尺寸，原件按会话保存；三模型适配器接真实图片内容。
+- `src/core/http/workspace-routes.ts`：资料原件只读（范围检查、安全路径、PDF分段读取）与可见发话全文查找/只读上下文。
 - `src/core/uploads.ts`：上传与分流（按扩展名放、标待判，导入会话判归哪边，记 `upload_routed`；主对话的 `import_local` 也走这里）。`src/core/sources.ts`：原文与出处核对。
 - `src/core/usage.ts`：使用情况面板（四类 token 从正本现算）。`src/core/transcript.ts`：对话原文渲染（带行号）。`src/core/sidebar.ts`：左栏存放。
 - `src/core/index/`：派生索引（SQLite），删掉可从正本重建。`src/core/log/`：正本读写（一个写者、只追加、fsync）、数据目录锁与版本 `data-dir.ts`。
 - `scripts/drive.ts` + `scripts/drive/`：驱动工具（`驱动.md`）；核心侧 `src/core/http/drive-routes.ts`（等全项目安静、带行号原文、页面内容），类型 `src/shared/protocol-drive.ts`；副本在 `var-drive/<名字>/`。
 - `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net` 与 `STUDIUM_PUBLIC_HOSTS` 中明确列出的域名）、口令、HTTP 命令 + SSE 事件。
-- `src/ui/`：React + Vite + assistant-ui。学习页 `components/learn/`：`env-page.tsx` 标准学习环境（W25：页面小窗占满，下方是过程记录一行与输入框；没有对话栏）、`stream-page.tsx` 旧学习只读；右栏讨论串 `threads-panel.tsx`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
+- `src/ui/`：React + Vite + assistant-ui。学习页 `components/learn/`：`env-page.tsx` 标准学习环境（W25：页面小窗占满，下方是过程记录一行与输入框；没有对话栏）、`stream-page.tsx` 旧学习只读；讨论串工作区 `threads-panel.tsx`；项目资料与说明 `components/project/`，固定导航 `project-navigation.tsx`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
 - `scripts/`：检查、hooks、独立审查、备份、截图。`工单/`：工单与进度。`dist/`：构建产物，不进 git。
 
 ## 正本记录
@@ -65,6 +67,7 @@
 
 - `sessions/` 正本；`index.sqlite` 派生索引；`token` 核心口令（首次启动生成，之后不变，手机书签靠它）；`data-version` 数据版本（当前 `4`）。
 - `资料/<资料 id>/`：`source.json`（种类、归属、版本、日期、状态、待判）· `原件/`（原样，不写）· `正文/`（工作层）· `mineru/`（PDF 转换产物）。
+- `attachments/<学习 id>/<图片 id>/`：发话图片原件 `original` 与元信息 `image.json`，`user_message.images` 只记引用；上传未发送的草稿不交模型/学习页。
 - `projects/<主对话 id>/上传/<上传 id>/`：上传的原样文件。`learned/imports.jsonl`：外部导入指针（删 = 追加一行）。
 - `sandbox/<学习 id>/工作区`、`只读`；`screens/<学习 id>/文件/`（标准学习环境的页面文件，按字节指纹存，哪个版本由正本的 `page_change` 说）、`块/`、`清单/`（旧竖流的组件）。
 - `ui/sidebar.jsonl`：左栏操作。

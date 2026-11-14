@@ -6,6 +6,7 @@ import { PAGE_TOOLS, pageExt } from '../shared/page-env.ts';
 import type { LogRecord, NumberedRecord } from '../shared/records.ts';
 import { quotesPrefix } from '../shared/stream-page.ts';
 import { localMinute } from '../shared/time.ts';
+import { messageImageFile } from '../shared/protocol-images.ts';
 
 /**
  * labelOf：别的会话发来的话写谁发的（不给就写会话 id）；self：这个会话自己的模型写作什么（学习对话 = 教学）。
@@ -21,9 +22,11 @@ export function renderTranscript(
     if (r.type === 'message_tidied') lastTidy.set(r.line, line);
   }
   const out: string[] = [];
+  const opened = records.find(({ record }) => record.type === 'session_opened')?.record;
+  const sessionId = opened?.type === 'session_opened' ? opened.sessionId : undefined;
   for (const { line, record: r } of records) {
     if (r.type === 'message_tidied' && lastTidy.get(r.line) !== line) continue;
-    const one = speech(r, labelOf, self);
+    const one = speech(r, labelOf, self, sessionId);
     if (one === undefined) continue;
     const body = one.text.replace(/\n/g, '\n      ');
     out.push(`L${String(line)} ${one.who}（${localMinute(r.at)}）：${body}`);
@@ -39,15 +42,22 @@ function speech(
   r: LogRecord,
   labelOf: (sessionId: string) => string,
   self: string,
+  sessionId?: string,
 ): { who: string; text: string } | undefined {
   switch (r.type) {
     case 'user_message':
       return {
         who: '学习者',
         text:
-          r.replyTo !== undefined
+          (r.replyTo !== undefined
             ? `（回在「${r.replyTo.pointer}」下面）${r.text}`
-            : `${quotesPrefix(r.quotes ?? [])}${r.text}`,
+            : `${quotesPrefix(r.quotes ?? [])}${r.text}`) +
+          (r.images ?? [])
+            .map(
+              (image) =>
+                `\n（附图：${image.name}；${sessionId !== undefined ? `原件 只读/发话图片/${sessionId}/${messageImageFile(image)}` : `附件 ${image.id}`}）`,
+            )
+            .join(''),
       };
     case 'assistant_message':
       return { who: self, text: r.text };

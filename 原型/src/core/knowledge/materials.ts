@@ -120,6 +120,8 @@ export class Materials {
   private scanned: { at: number; map: Map<string, Entry> } | undefined;
   private readonly loaded = new Map<string, Loaded>();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly sourceWrites = new Map<string, Promise<MaterialSource>>();
+  private scanRevision = 0;
   private importer: Importer | undefined;
   /** 已报过的坏资料目录。 */
   private readonly reported = new Set<string>();
@@ -164,14 +166,14 @@ export class Materials {
     for (const e of (await this.scan(true)).values()) {
       if (e.src.status !== '处理中' || this.pending.has(e.id)) continue;
       const summaryOnly = e.src.converter === 'summary';
-      await this.write(e.dir, {
-        ...e.src,
+      await this.update(e.id, (current) => ({
+        ...current,
         status: summaryOnly ? '可用' : '失败',
         problems: [
-          ...(e.src.problems ?? []),
+          ...(current.problems ?? []),
           summaryOnly ? '总结没写成（服务重启打断），可重试' : '上次处理被服务重启打断，可重试',
         ],
-      });
+      }));
       out.push(e.id);
     }
     return out;
@@ -218,22 +220,30 @@ export class Materials {
     learned: MaterialSource['learned'] | undefined,
     owner: MaterialOwner,
   ): Promise<MaterialSource> {
-    const e = await this.require(id);
-    const src: MaterialSource = { ...e.src, owner };
-    if (learned === undefined) delete src.learned;
-    else src.learned = learned;
-    delete src.classify;
-    await this.write(e.dir, src);
-    await this.copyText(e.dir, src);
+    const src = await this.update(id, (current) => {
+      if (current.removed !== undefined) throw new MaterialError('这份资料已删除');
+      if (current.status !== '处理中' || current.classify === undefined) {
+        throw new MaterialError('这份资料的分类已经确认或处理已结束');
+      }
+      const next: MaterialSource = {
+        ...current,
+        owner: current.ownerChosen ? current.owner : owner,
+      };
+      if (learned === undefined) delete next.learned;
+      else next.learned = learned;
+      delete next.classify;
+      return next;
+    });
+    await this.copyText(this.dirOf(id), src);
     return src;
   }
 
   /** 改归属（学习者 / 某几个项目）；写 source.json，文件不挪。 */
   async setOwner(id: string, owner: MaterialOwner): Promise<MaterialSource> {
-    const e = await this.require(id);
-    const src = { ...e.src, owner };
-    await this.write(e.dir, src);
-    return src;
+    return this.update(id, (current) => {
+      if (current.removed !== undefined) throw new MaterialError('这份资料已删除');
+      return { ...current, owner, ownerChosen: true };
+    });
   }
 
   /** 改“学过的”标记（改判资料 / 学过的时用）。 */
@@ -241,30 +251,35 @@ export class Materials {
     id: string,
     learned: MaterialSource['learned'] | undefined,
   ): Promise<MaterialSource> {
-    const e = await this.require(id);
-    const src: MaterialSource = { ...e.src };
-    if (learned === undefined) delete src.learned;
-    else src.learned = learned;
-    await this.write(e.dir, src);
-    return src;
+    return this.update(id, (current) => {
+      if (current.removed !== undefined) throw new MaterialError('这份资料已删除');
+      if (current.status === '处理中') throw new MaterialError('这份还在处理，完成后可以改分类');
+      const next = { ...current };
+      if (learned === undefined) delete next.learned;
+      else next.learned = learned;
+      // 明确改判后，失败重试也不再让自动分流把分类改回去。
+      delete next.classify;
+      return next;
+    });
   }
 
   /** 学习者删了：只在 source.json 标上，文件留着（已有引用照旧能定位）。 */
   async remove(id: string): Promise<void> {
-    const e = await this.require(id);
-    if (e.src.removed !== undefined) return;
-    await this.write(e.dir, { ...e.src, removed: { at: new Date().toISOString() } });
+    await this.update(id, (current) => ({
+      ...current,
+      removed: current.removed ?? { at: new Date().toISOString() },
+    }));
   }
 
   /** 在后台处理；失败写进 source.json（状态“失败”带原因），不伪装可用。 */
   private run(dir: string, src: MaterialSource, req: AddMaterialRequest): void {
     const job = this.process(dir, src, req)
       .catch(async (err: unknown) => {
-        await this.write(dir, {
-          ...((await this.entry(src.id))?.src ?? src),
+        await this.update(src.id, (current) => ({
+          ...current,
           status: '失败',
           problems: [err instanceof Error ? err.message : String(err)],
-        });
+        }));
       })
       .finally(() => {
         this.pending.delete(src.id);
@@ -278,18 +293,26 @@ export class Materials {
    * 按原来的来源再处理一遍；原件里有不是纯文字的，重开一个导入会话。处理中的不重试。
    */
   async retry(id: string): Promise<MaterialSource> {
-    const e = await this.require(id);
-    if (e.src.status === '处理中') throw new MaterialError('这份还在处理，等它跑完再说');
-    const keepOriginal = LOCAL_KINDS.includes(e.src.kind);
-    for (const name of await readdir(e.dir)) {
-      if (name === SOURCE_FILE || (keepOriginal && name === ORIGINAL_DIR)) continue;
-      await rm(join(e.dir, name), { recursive: true, force: true });
-    }
-    const src: MaterialSource = { ...e.src, status: '处理中', fetchedAt: new Date().toISOString() };
-    delete src.problems;
-    delete src.converter;
-    await this.write(e.dir, src);
-    this.run(e.dir, src, { kind: src.kind, origin: src.origin, title: src.title });
+    const dir = this.dirOf(id);
+    const src = await this.update(id, async (current) => {
+      if (current.removed !== undefined) throw new MaterialError('这份资料已删除');
+      if (current.status === '处理中' || this.pending.has(id))
+        throw new MaterialError('这份还在处理，等它跑完再说');
+      const keepOriginal = LOCAL_KINDS.includes(current.kind);
+      for (const name of await readdir(dir)) {
+        if (name === SOURCE_FILE || (keepOriginal && name === ORIGINAL_DIR)) continue;
+        await rm(join(dir, name), { recursive: true, force: true });
+      }
+      const next: MaterialSource = {
+        ...current,
+        status: '处理中',
+        fetchedAt: new Date().toISOString(),
+      };
+      delete next.problems;
+      delete next.converter;
+      return next;
+    });
+    this.run(dir, src, { kind: src.kind, origin: src.origin, title: src.title });
     return src;
   }
 
@@ -297,10 +320,10 @@ export class Materials {
 
   /** 记下处理过它的导入会话。 */
   async addProcessedBy(id: string, sessionId: string): Promise<void> {
-    const e = await this.require(id);
-    const by = [...(e.src.processedBy ?? [])];
-    if (!by.includes(sessionId)) by.push(sessionId);
-    await this.write(e.dir, { ...e.src, processedBy: by });
+    await this.update(id, (current) => ({
+      ...current,
+      processedBy: [...new Set([...(current.processedBy ?? []), sessionId])],
+    }));
   }
 
   /** 哪份资料是这个导入会话处理的。 */
@@ -315,12 +338,13 @@ export class Materials {
 
   /** 导入会话交回（或没交回）：写状态与问题；正文目录重新扫。 */
   async finishImport(id: string, status: MaterialStatus, problems: string[]): Promise<void> {
-    const e = await this.require(id);
-    const src: MaterialSource = { ...e.src, status };
-    const all = [...(e.src.problems ?? []), ...problems].filter((x) => x.trim() !== '');
-    if (all.length > 0) src.problems = all;
-    else delete src.problems;
-    await this.write(e.dir, src);
+    await this.update(id, (current) => {
+      const next: MaterialSource = { ...current, status };
+      const all = [...(current.problems ?? []), ...problems].filter((x) => x.trim() !== '');
+      if (all.length > 0) next.problems = all;
+      else delete next.problems;
+      return next;
+    });
     this.loaded.delete(id);
   }
 
@@ -349,7 +373,7 @@ export class Materials {
     if (typeof r === 'string') return { problem: r };
     this.loaded.delete(id);
     const files = r.map((f) => relative(join(e.dir, BODY_DIR), f).split('\\').join('/'));
-    if (single) await this.write(e.dir, { ...e.src, converter: 'mineru' });
+    if (single) await this.update(id, (current) => ({ ...current, converter: 'mineru' }));
     return { files };
   }
 
@@ -496,6 +520,7 @@ export class Materials {
   }
 
   private invalidate(id?: string): void {
+    this.scanRevision++;
     this.scanned = undefined;
     if (id !== undefined) this.loaded.delete(id);
   }
@@ -516,6 +541,7 @@ export class Materials {
   private async scan(fresh = false): Promise<Map<string, Entry>> {
     const now = Date.now();
     if (!fresh && this.scanned && now - this.scanned.at < SCAN_TTL_MS) return this.scanned.map;
+    const revision = this.scanRevision;
     const map = new Map<string, Entry>();
     for (const id of await dirs(this.o.root)) {
       const dir = join(this.o.root, id);
@@ -536,6 +562,8 @@ export class Materials {
       }
       if (!map.has(src.id)) map.set(src.id, { id: src.id, dir, src });
     }
+    // 扫描期间写入的归属不能被旧扫描结果重新塞回缓存。
+    if (revision !== this.scanRevision) return this.scan(true);
     this.scanned = { at: now, map };
     return map;
   }
@@ -602,6 +630,28 @@ export class Materials {
     this.invalidate(src.id);
   }
 
+  /** 同一资料逐次读取最新元数据再改，后台处理只提交自己负责的字段。 */
+  private async update(
+    id: string,
+    change: (current: MaterialSource) => MaterialSource | Promise<MaterialSource>,
+  ): Promise<MaterialSource> {
+    const apply = async () => {
+      const dir = this.dirOf(id);
+      const current = JSON.parse(await readFile(join(dir, SOURCE_FILE), 'utf8')) as MaterialSource;
+      const next = await change(current);
+      await this.write(dir, next);
+      return next;
+    };
+    const previous = this.sourceWrites.get(id);
+    const writing = previous === undefined ? apply() : previous.then(apply, apply);
+    this.sourceWrites.set(id, writing);
+    try {
+      return await writing;
+    } finally {
+      if (this.sourceWrites.get(id) === writing) this.sourceWrites.delete(id);
+    }
+  }
+
   /** 新资料的 id：可读的名字，和已有的资料都不重名。 */
   private async freshId(base: string): Promise<string> {
     return freshMaterialId(base, new Set((await this.scan(true)).keys()));
@@ -612,8 +662,16 @@ export class Materials {
   private async process(dir: string, src: MaterialSource, req: AddMaterialRequest): Promise<void> {
     const body = join(dir, BODY_DIR);
     const original = join(dir, ORIGINAL_DIR);
-    const done = (rest: Partial<MaterialSource>): Promise<void> =>
-      this.write(dir, { ...src, status: '可用', ...rest });
+    const done = async (
+      rest: Partial<
+        Pick<
+          MaterialSource,
+          'status' | 'version' | 'fetchedAt' | 'converter' | 'title' | 'problems'
+        >
+      >,
+    ): Promise<void> => {
+      await this.update(src.id, (current) => ({ ...current, status: '可用', ...rest }));
+    };
     switch (src.kind) {
       case 'pdf':
       case 'subtitle':
@@ -650,7 +708,7 @@ export class Materials {
           const version = await hashFile(pdf);
           const r = await this.convertPdf(pdf, join(dir, MINERU_DIR), body);
           if (typeof r === 'string') {
-            return this.write(dir, { ...src, version, status: '失败', problems: [r] });
+            return done({ version, status: '失败', problems: [r] });
           }
           return done({ version, fetchedAt: new Date().toISOString(), converter: 'mineru' });
         }
@@ -695,42 +753,45 @@ export class Materials {
     const { all, version, skipped, others, converter } = await this.copyText(dir, src);
     const problems = skipped.length > 0 ? [`转不了，原件里留着：${skipped.join('、')}`] : [];
     if (all.length === skipped.length) {
-      return this.write(dir, {
-        ...src,
+      await this.update(src.id, (current) => ({
+        ...current,
         version,
         status: '失败',
         problems: ['没有能读的内容', ...problems],
-      });
+      }));
+      return;
     }
     // 学过的（笔记、别处的对话记录）都交导入会话写一段总结（说明.md），清单里带着，别的会话据此决定读不读原文（11-02）；
     // 上传时归哪边拿不准的也交导入会话判（W12 §1.6）
     if (others.length === 0 && src.learned === undefined && src.classify === undefined) {
-      return this.write(dir, {
-        ...src,
+      await this.update(src.id, (current) => ({
+        ...current,
         version,
         converter,
         status: '可用',
         ...(problems.length > 0 ? { problems } : {}),
-      });
+      }));
+      return;
     }
     // 交导入会话：状态保持“处理中”，会话交回后改（W11 §4）
-    await this.write(dir, {
-      ...src,
+    const updated = await this.update(src.id, (current) => ({
+      ...current,
       version,
       // 只为写总结 / 判归哪边的记 summary：被打断时文字照样能读，不算失败
       converter: others.length === 0 ? 'summary' : 'import-session',
       ...(problems.length > 0 ? { problems } : {}),
-    });
+    }));
+    if (updated.removed !== undefined) return;
     if (this.importer === undefined) {
-      const cur = (await this.entry(src.id))?.src ?? src;
-      return this.write(dir, {
-        ...cur,
+      await this.update(src.id, (current) => ({
+        ...current,
         status: '失败',
         problems: [
           ...problems,
           '要交导入会话处理（不是纯文字的文件 / 学过的要写总结），但没接上模型',
         ],
-      });
+      }));
+      return;
     }
     await this.importer(src.id, others);
   }
