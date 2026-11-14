@@ -61,6 +61,7 @@
     "review": "node scripts/review.mjs",
     "backup": "node scripts/backup.mjs",
     "screenshot": "node scripts/screenshot.mjs",
-    "context": "node scripts/context.mjs"
+    "context": "node scripts/context.mjs",
+    "drive": "tsx scripts/drive.ts"
   }
 }

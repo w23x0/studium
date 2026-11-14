@@ -64,6 +64,11 @@ export interface HubOptions {
   index: DerivedIndex;
   model: ModelAdapter;
   kinds: (kind: ConversationKind) => KindConfig;
+  /**
+   * 数据是从别处拷来的（驱动工具起的副本，见 原型/驱动.md）：这个时刻之前记下的续接凭据属于原来那份数据，
+   * 接上时一律分叉，不往原来那条模型会话里写；分出来的新凭据之后照常续接。
+   */
+  forkResumeBefore?: string;
 }
 
 type SelectedModel = ReturnType<NonNullable<ModelAdapter['selection']>>;
@@ -416,6 +421,23 @@ export class Hub {
     await Promise.all([...this.live.keys()].map((id) => this.idle(id)));
   }
 
+  /** 这些会话里还在跑或排着队的（驱动接口等全项目安静用）。 */
+  busy(ids: Iterable<string>): string[] {
+    return [...ids].filter((id) => this.isRunning(id));
+  }
+
+  /** 和这个会话同属一个项目的所有会话（含它自己；删掉的不算）。 */
+  projectSessions(sessionId: string): string[] {
+    return this.family(sessionId);
+  }
+
+  /** 正本现在有几行（打开着的直接读计数，没打开的读一遍文件）。 */
+  async lineCount(sessionId: string): Promise<number> {
+    const live = this.live.get(sessionId);
+    if (live !== undefined) return live.log.lines;
+    return (await this.records(sessionId)).length;
+  }
+
   async close(): Promise<void> {
     for (const [id, live] of this.live) {
       await this.idle(id);
@@ -749,17 +771,21 @@ export class Hub {
   private async resumeFrom(
     sessionId: string,
     selected: SelectedModel,
-  ): Promise<{ resumeToken?: string }> {
+  ): Promise<{ resumeToken?: string; fork?: true }> {
     const records = await this.records(sessionId);
     const resume = records
       .map((r) => r.record)
       .filter((r) => r.type === 'model_session')
       .at(-1);
-    return resume?.type === 'model_session' &&
-      resume.adapter === selected.adapter.name &&
-      resume.connection === selected.connection
-      ? { resumeToken: resume.token }
-      : {};
+    if (
+      resume?.type !== 'model_session' ||
+      resume.adapter !== selected.adapter.name ||
+      resume.connection !== selected.connection
+    )
+      return {};
+    const before = this.opts.forkResumeBefore;
+    const inherited = before !== undefined && Date.parse(resume.at) < Date.parse(before);
+    return { resumeToken: resume.token, ...(inherited ? { fork: true as const } : {}) };
   }
 
   /** 推一条不来自正本的事件（组件试跑）。 */

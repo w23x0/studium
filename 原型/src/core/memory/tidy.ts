@@ -55,6 +55,9 @@ export class Tidier {
   private closing = false;
   private current: ModelConversation | undefined;
 
+  /** 正在整理的那个对话（驱动接口等安静用）。 */
+  private runningFor: string | undefined;
+
   constructor(private readonly o: TidyDeps) {}
 
   /** 排一次整理（全局一次只跑一个；同一个对话已在排就不重复排，跑的时候会整理到最新）。 */
@@ -64,12 +67,20 @@ export class Tidier {
     this.chain = this.chain.then(async () => {
       this.pending.delete(loopId);
       if (this.closing) return;
+      this.runningFor = loopId;
       try {
         await this.run(loopId);
       } catch (e) {
         console.error(`记忆整理（${loopId}）失败：`, e);
+      } finally {
+        this.runningFor = undefined;
       }
     });
+  }
+
+  /** 正在整理或排着整理的对话。 */
+  busy(): string[] {
+    return [...(this.runningFor !== undefined ? [this.runningFor] : []), ...this.pending];
   }
 
   /** 关服务：停掉正在跑的那一支（没写进去的那批不算，也不记失败，下次启动重排），不再排新的。 */

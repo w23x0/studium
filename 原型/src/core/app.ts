@@ -25,6 +25,8 @@ export interface AppOptions {
   uiDir?: string;
   /** 标准学习环境的底座包所在目录（W23）。 */
   pageRuntimeDir?: string;
+  /** 数据是拷来的副本：这之前的续接凭据接上时分叉（Hub 同名项）。 */
+  forkResumeBefore?: string;
 }
 
 export interface App {
@@ -81,7 +83,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
     dataDir: dataDir.root,
   });
   const model = typeof opts.model === 'function' ? opts.model(dataDir.root) : opts.model;
-  const hub = new Hub({ dataDir, index, model, kinds: studium.kind });
+  const hub = new Hub({
+    dataDir,
+    index,
+    model,
+    kinds: studium.kind,
+    ...(opts.forkResumeBefore !== undefined ? { forkResumeBefore: opts.forkResumeBefore } : {}),
+  });
   if (model instanceof ModelSettings)
     model.onChange = () => hub.broadcast({ type: 'model_settings', sessionId: '' });
   studium.attach(hub);

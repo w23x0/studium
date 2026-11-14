@@ -1,6 +1,7 @@
 // 启动核心：npm start（先构建界面）或 npm run dev。
 // 环境变量：STUDIUM_MODEL_ADAPTER · STUDIUM_CLAUDE_MODEL · STUDIUM_CODEX_MODEL · STUDIUM_CODEX_BIN
 // · STUDIUM_PROFILES · STUDIUM_DATA · STUDIUM_PORT · STUDIUM_TOKEN · STUDIUM_PUBLIC_HOSTS
+// · STUDIUM_FORK_RESUME_BEFORE（驱动工具起副本时设：这个时刻之前的续接凭据接上时分叉，见 原型/驱动.md）
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -33,6 +34,9 @@ const app = await createApp({
   publicHosts: (process.env.STUDIUM_PUBLIC_HOSTS ?? '').split(','),
   ...(existsSync(uiDir) ? { uiDir } : {}),
   pageRuntimeDir,
+  ...(process.env.STUDIUM_FORK_RESUME_BEFORE !== undefined
+    ? { forkResumeBefore: process.env.STUDIUM_FORK_RESUME_BEFORE }
+    : {}),
 });
 console.log(`Studium 核心已启动（数据：${app.dataDir.root}）`);
 console.log(`在浏览器打开：${app.server.url}/?token=${token}`);

@@ -34,6 +34,7 @@ import { BadRequestError, type Studium } from '../studium.ts';
 import { modelRoute } from './model-routes.ts';
 import type { ModelSettings } from '../model/settings.ts';
 import { pageBase, pageFileRoute } from './page-routes.ts';
+import { driveRoute } from './drive-routes.ts';
 import { screenRoute } from './screen-routes.ts';
 import { sidebarRoute } from './sidebar-routes.ts';
 import type { SidebarStore } from '../sidebar.ts';
@@ -136,6 +137,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       return;
     if (await sidebarRoute(req, res, parts, method, { store: opts.sidebar, hub, studium })) return;
     if (await screenRoute(req, res, parts, method, studium)) return;
+    if (await driveRoute(req, res, parts, method, hub, studium)) return;
     // 标准学习环境的页面地址前缀（W23）：界面拿去开小窗
     if (
       method === 'GET' &&
@@ -284,7 +286,11 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     }
     if (id !== undefined && parts.length === 4) {
       if (action === 'records' && method === 'GET') {
-        const records = await hub.records(id);
+        // from（可选）：只要这一行起（含）的记录（驱动工具取一轮的增量用）
+        const fromRaw = new URL(req.url ?? '/', 'http://localhost').searchParams.get('from');
+        const from = fromRaw === null || fromRaw === '' ? 1 : Number(fromRaw);
+        if (!Number.isInteger(from) || from < 1) throw new BadRequest('from 要是正整数');
+        const records = (await hub.records(id)).filter((r) => r.line >= from);
         send(res, 200, { records, running: hub.isRunning(id) } satisfies RecordsResponse);
         return;
       }
