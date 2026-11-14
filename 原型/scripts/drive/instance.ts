@@ -363,6 +363,16 @@ export async function down(inst: Instance, purge: boolean): Promise<string[]> {
   delete rest.browserPid;
   delete rest.pid;
   if (purge) {
+    // 副本里跑过 Claude 的话，SDK 按工作目录在 ~/.claude/projects/ 下存了会话文件（目录名 = 路径里非字母数字都换成 -）
+    if (inst.kind === 'own' && inst.dataDir !== undefined) {
+      const projects = join(homedir(), '.claude', 'projects');
+      const prefix = inst.dataDir.replace(/[^A-Za-z0-9]/g, '-');
+      if (existsSync(projects)) {
+        for (const d of readdirSync(projects)) {
+          if (d.startsWith(prefix)) rmSync(join(projects, d), { recursive: true, force: true });
+        }
+      }
+    }
     rmSync(instanceDir(inst.name), { recursive: true, force: true });
     said.push(inst.kind === 'own' ? '副本数据与登记已删' : '登记已删');
   } else save(rest);
