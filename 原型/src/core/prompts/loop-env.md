@@ -17,7 +17,7 @@
 **组合文字、图和交互**
 
 - 普通输出和 `.md` 支持 Markdown、公式 `$…$` / `$$…$$`、表格和图片 `![](内容/图.svg)`，出处标记可点开原文；不执行 HTML 或脚本。
-- 一份 `.html` 可穿插或并排放段落、公式、内嵌 SVG、Canvas、控件和脚本；公式自动渲染，HTML 与内嵌 SVG 共用样式和主题变量。只写内容片段，一次 `page_write` 就能显示，无需拆成前后文件或改入口。
+- 一份 `.html` 可穿插或并排放段落、公式、内嵌 SVG、Canvas、控件和脚本；公式自动渲染，正文中的出处标记可点开原文，HTML 与内嵌 SVG 共用样式和主题变量。只写内容片段，一次 `page_write` 就能显示，无需拆成前后文件或改入口。
 - 独立 `.svg` 默认作为图片显示，不执行脚本、不继承页面 CSS 变量，需自带样式。要共享样式或交互，把 SVG 内嵌在 HTML，或用 `<studium-include src="内容/图.svg"></studium-include>` 插入。
 - 文件按独立编辑、移动、复用需要划分，一份可组合多种表达。片段内相对路径从页面根目录算；复用文件用 `<studium-md src="内容/xxx.md"></studium-md>`、`<studium-include src="内容/xxx.html"></studium-include>`、`<img src>` 或 `<script type="module" src>`。
 

@@ -1171,14 +1171,15 @@ export class Studium {
   }
 
   /**
-   * 这个会话能读的资料（处理好了的）：按归属算，所属项目的 + 学习者级的（记录/资料.md「存在一处、按归属读」）；
-   * 不属于项目的会话没有。别的项目的不在范围里。
+   * 这个会话能读的资料：按归属算，所属项目的 + 学习者级的（记录/资料.md「存在一处、按归属读」）；
+   * 不属于项目的会话没有，别的项目的不在范围里。处理中的也列进来、状态照实标“处理中”（已拷好的文字照读）：
+   * 学习者刚导入、紧接着开学习，首轮就能看到这份，不用去读本机原件；失败的不列（失败不伪装可用）。
    */
   async scopeOf(sessionId: string): Promise<string[]> {
     const main = await this.projectOf(sessionId);
     if (main === undefined) return [];
     return (await this.o.materials.ofProject(main))
-      .filter((s) => s.status === '可用' || s.status === '部分可用')
+      .filter((s) => s.status === '可用' || s.status === '部分可用' || s.status === '处理中')
       .map((s) => s.id);
   }
 
@@ -2109,10 +2110,12 @@ export class Studium {
       const s = await this.o.materials.source(id);
       if (s === undefined) continue;
       const owner = s.owner.kind === 'learner' ? '学习者' : '项目';
-      const kb = Math.max(1, Math.round((await this.o.materials.bodyBytes(id)) / 1024));
+      const bytes = await this.o.materials.bodyBytes(id);
+      const size =
+        bytes === 0 ? '正文尚无内容' : `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
       const guide = (await this.o.materials.guide(id))?.replace(/\s+/g, ' ').trim();
       out.push(
-        `- ${id}｜${s.title}｜${s.kind}｜${owner}${s.learned === undefined ? '' : s.learned.channel === '对话记录' ? '·学过的（对话记录：了解学习者用，AI 讲的不作讲解依据）' : `·学过的（${s.learned.channel}）`}｜版本 ${s.version || '—'}｜${s.fetchedAt.slice(0, 10)}｜${s.status}${s.problems !== undefined ? `｜有问题：${s.problems.join('；')}` : ''}｜${String(kb)} KB${guide !== undefined && guide !== '' ? `｜说明：${guide.length > 300 ? `${guide.slice(0, 300)}…` : guide}` : ''}`,
+        `- ${id}｜${s.title}｜${s.kind}｜${owner}${s.learned === undefined ? '' : s.learned.channel === '对话记录' ? '·学过的（对话记录：了解学习者用，AI 讲的不作讲解依据）' : `·学过的（${s.learned.channel}）`}｜版本 ${s.version || '—'}｜${s.fetchedAt.slice(0, 10)}｜${s.status}${s.status === '处理中' ? '（正文可能尚未齐全）' : ''}${s.classify !== undefined ? '｜类别与归属待判' : ''}${s.problems !== undefined ? `｜有问题：${s.problems.join('；')}` : ''}｜${size}${guide !== undefined && guide !== '' ? `｜说明：${guide.length > 300 ? `${guide.slice(0, 300)}…` : guide}` : ''}`,
       );
     }
     return out;

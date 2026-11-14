@@ -448,9 +448,11 @@ export class Materials {
     return searchSets(sets, query, opt);
   }
 
-  /** 正文目录（沙盒只读区挂这个；导入会话的工作区）。 */
+  /** 正文目录（沙盒只读区挂这个；导入会话的工作区）。确保目录在：处理中的资料也可能已挂进沙盒。 */
   async bodyDir(id: string): Promise<string> {
-    return join((await this.require(id)).dir, BODY_DIR);
+    const dir = join((await this.require(id)).dir, BODY_DIR);
+    await mkdir(dir, { recursive: true });
+    return dir;
   }
 
   /** 正文有多大（字节，含子目录；仓库不算 .git）：清单里给模型看大小，好决定整份读还是搜。 */

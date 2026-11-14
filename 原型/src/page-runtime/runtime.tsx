@@ -1,7 +1,7 @@
 // 标准学习环境的底座（W23，`docs/设计/会话/学习对话.md` §11.2–§11.4；`工单/W23-可编辑的标准学习环境.md` §5）。
 // 核心送 index.html 时把这个包插在最前面，先于学习对话写的任何东西执行；学习对话改不了它。它管：
 // · <studium-md src>：Markdown + 公式（同界面一套：GFM、中日韩标点旁的加粗、KaTeX），资料出处画成小标签
-// · <studium-include src>：插一段 HTML / SVG（里面的脚本照常执行）
+// · <studium-include src>：插一段 HTML / SVG（里面的脚本照常执行），HTML 正文里的资料出处画成小标签
 // · window.studium：send / setState（学习者在页面上的操作，组件自己写明才递）、math（KaTeX 渲染一块）
 // · 报错递给界面；学习者选中的文字递给界面（收进输入框）；颜色跟界面的浅色 / 深色，换了不重载
 // · 按改动局部刷新（界面递来 apply）：.md 只重画用到它的地方、样式表换掉、include 与图片只换那一处；入口、脚本、数据整页重载
@@ -477,6 +477,47 @@ class StudiumMd extends HTMLElement {
 
 // ───────────── <studium-include> ─────────────
 
+/** HTML 正文用和 Markdown 相同的出处格式；只改文字节点，不改代码、公式或其他组件的内容。 */
+function renderHtmlCites(root: HTMLElement): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      const excluded = parent?.closest(
+        'script, style, textarea, pre, code, a, button, svg, math, .katex, studium-md, studium-flow',
+      );
+      return parent === null || (excluded != null && root.contains(excluded))
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    nodes.push(node as Text);
+  }
+  for (const node of nodes) {
+    const raw = node.data;
+    const cites = parseCitations(raw);
+    if (cites.length === 0) continue;
+    const content = document.createDocumentFragment();
+    let last = 0;
+    for (const c of cites) {
+      content.append(raw.slice(last, c.start));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'studium-cite';
+      button.textContent = `${c.material} · ${c.file}`;
+      button.title = `${c.material} · ${c.file} L${String(c.from)}${c.to !== c.from ? `–${String(c.to)}` : ''}`;
+      button.addEventListener('click', () => {
+        post({ kind: 'cite', material: c.material, file: c.file, from: c.from, to: c.to });
+      });
+      content.append(button);
+      last = c.end;
+    }
+    content.append(raw.slice(last));
+    node.replaceWith(content);
+  }
+}
+
 class StudiumInclude extends HTMLElement {
   /** 已经为哪个文件放过内容：只挪位置（重新接上页面）不重放，里面交互的状态留着。 */
   private incLoaded: string | undefined;
@@ -527,6 +568,7 @@ class StudiumInclude extends HTMLElement {
       old.replaceWith(s);
     }
     window.studium.math(this);
+    renderHtmlCites(this);
   }
 }
 
