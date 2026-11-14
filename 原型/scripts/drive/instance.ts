@@ -234,6 +234,13 @@ async function applyCuts(data: string, cuts: Map<string, number>, drops: string[
     const text = await readFile(file, 'utf8');
     const lines = text.split('\n').filter((l, i, a) => i < a.length - 1 || l !== '');
     if (keep >= lines.length) continue;
+    // 产品正本的行号不是模型内核的历史断点。现有续接凭据会加载原文件的全部后续，
+    // 即使 fork 也一样；未实现各内核的准确映射前拒绝伪造回退基线。
+    if (lines.some((line) => (JSON.parse(line) as { type?: string }).type === 'model_session')) {
+      throw new DriveError(
+        '--cut 暂不支持已有模型历史的会话：只裁产品日志仍会续接未裁的 SDK/Pi 历史。请用完整副本或从空项目重放原输入。',
+      );
+    }
     const kept = lines.slice(0, keep);
     const lastAt = (JSON.parse(kept.at(-1) ?? '{}') as { at?: string }).at;
     await truncate(file, Buffer.byteLength(kept.map((l) => `${l}\n`).join('')));

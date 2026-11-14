@@ -50,10 +50,11 @@
 
 每个会话一个 `var/sessions/<会话 id>.jsonl`，一行一条；行号就是引用地址（`cited`、`cross_note` 的出处靠它），所以只追加、不改写、不挪动。类型以 `src/shared/records.ts` 为准，容易弄错的：
 
+- `thread_message.relayThrough` 记录程序转交原文截至哪行；`program_fact.deferred` 存停着的串也要收到的说明变更，由下一轮 `turn_context.deferredLines` 标记投递；`relayLines` 标记本轮转交，只有正常完成后追加的 `deliveredContext` 回执才算送达，失败/停止后下一轮按原身份重投。
 - `thread_message.attached`：程序附给模型、不算对话原文的内容（开场的短目录、记忆总索引与本项目最近经历、现在；W22 前的还有跨次记录、上次学习的整份原文），发给模型时排在学习者这次的话前面（试验中）；渲染原文、给别的对话看时都不带。没有 `attached` 的旧行，附的内容拼在 text 末尾，渲染时去掉。
-- `turn_context`：这一轮输入前附上的事，有才记（停止 / 删讨论串、主对话新接上时的“现在几点 + 最近的消息”、攒着的组件操作）；`forLine` 指那轮输入。
+- `turn_context`：这一轮输入前附上的事，有才记（停止 / 删讨论串、主对话每轮的当前项目说明与讨论串状态、新接上时的最近消息、攒着的组件操作）；`forLine` 指那轮输入。
 - `turn_failed`：服务交回的报错记在 `notice`，不记成 `assistant_message`。
-- `context_opened` = 当时实际给的系统提示词与工具；`context_used` = 每轮跑完时上下文多大、输出多少；`model_raw` = 适配层的原始消息（含思考概要）；`model_session` = 续接凭据。
+- `context_opened` = 核心请求适配器采用的提示与工具，不证明内核实际生效；Claude 的请求选项与初始化回执分别记 `model_raw.claude_context_request` / `claude_sdk_init`；`context_used` = 每轮跑完时上下文多大、输出多少；`model_raw` = 适配层的原始消息（含思考概要）；`model_session` = 续接凭据。
 - `message_tidied`（试验中）：学习对话对学习者一行话的整理，原话不动，同一行以后写的为准。`cross_note`：旧数据（W22 起不再写），编号 `会话 id:L行号`，用 `replaces` 指被替换、撤回的。
 - `session_opened.page = 'env'` 是现行学习页（W23）：页面文件由 `page_change`（`by: start | model`，改了哪些路径、各自的内容指纹，`null` = 删了）按行号重放，`pageFiles(records, 行号)` 就是那一刻的页面文件；页面上的表（W25，试验中）由 `pageFlow(records)` 算，先后是“插在谁后面”而不是行号：学习者的话（`L<行号>`；选中表里恰好一项说的插在那一项后面，否则在最后）、`assistant_message`（页面上叫 `对话/<行号>.md`，从他那句话后面一项接一项；被 `page_change` 改过才另存成文件、删了就不显示）、`page_change.place`（有 `after` 插在那一项后面，没有接在这一轮当前写到的地方）/ `unplace` 放进或拿出的项；`'stream'` 是 W12–W22 的竖流、没有的是更早的，都只读。
 - 程序还读的旧类型只有：`loop_ended`（算已结束）、`subagent_result` 与 `user_message.replyTo`（旧学习原文里有）、`project_goal`。
@@ -72,7 +73,7 @@
 
 ## 真模型
 
-- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。
+- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的（custom / snapshot:false，重启续接与整理分叉采用当前版本；前缀变更可能影响缓存及旧思考，消息历史保留）；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。
 - Codex / GPT：见 `Codex接入.md`。设置里选内核，首次默认 Claude。
 - pi（试验中）：接 Claude / Codex 之外的模型（DeepSeek、GPT API 等），用 `@earendil-works/pi-coding-agent` 的开发包。模型写作 `服务商/模型 id`；Key 与默认模型读 pi 自己的配置（`~/.pi/agent/`，终端里 `pi` → `/login`）；`anthropic`、`openai-codex` 两家不列（订阅只在官方客户端用）。不套沙盒：通用工具直接在工作区跑，命令的环境去掉密钥；不读 AGENTS.md、技能、扩展，系统提示用我们自己的（pi 会在末尾加一段 `<cwd>`）。联网靠 `STUDIUM_PI_MCP` 指的 MCP 配置（实际取工具时才读取，格式同 mcpServers，可多一项 `tools` 按远端原名只开几个工具；注册时按服务隔离名称、支持分页）。运行时提示补充无沙盒的实际边界与联网工具是否可用，实际系统提示与工具另记 `model_raw.pi_context`；过程记录和上下文导出识别 pi 的消息。会话文件在 `<数据>/pi/sessions/`，续接前检查历史，缺失或为空则报错；临时分支只在内存里运行，不回写原文件。
 

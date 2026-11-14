@@ -1,7 +1,7 @@
 // 把一个会话的模型上下文按发生顺序导出成一个网页：系统提示词 → 工具 → 每条输入（程序拼的 / 学习者的，
 // 照模型实际收到的样子拼回）→ 模型每一步（思考、话、工具调用）→ 工具返回；程序侧的事（模型看不到的）灰色标出。
 // 用法：npm run context -- <会话 id 或前缀> [输出文件]
-// 默认输出到 <数据>/导出/上下文/<会话 id>.html。11-03 起开会话时会记 `context_opened`（当时实际给的系统提示词）；
+// 默认输出到 <数据>/导出/上下文/<会话 id>.html。11-03 起开会话时会记 `context_opened`（当时核心请求采用的系统提示词）；
 // 更早的会话没有它，系统提示词按会话开始时 git 里已提交的提示词文件补，页面上标“补的”。
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -112,7 +112,9 @@ const reconstructed = () => {
 
 // ── 每条输入前附上的事（turn_context.forLine 指那条输入） ──
 const prefaceFor = new Map();
-for (const { r } of records) if (r.type === 'turn_context') prefaceFor.set(r.forLine, r.text);
+for (const { r } of records)
+  if (r.type === 'turn_context' && r.deliveredContext === undefined)
+    prefaceFor.set(r.forLine, r.text);
 
 const children = files
   .filter((f) => f !== hits[0])
@@ -165,7 +167,7 @@ for (const { line, r } of records) {
     case 'context_opened':
       block(
         'system',
-        '系统提示词与工具（开模型会话时实际给的）',
+        '系统提示词与工具（核心请求；不证明内核实际生效）',
         r.at,
         line,
         `${body(r.systemPrompt, '系统提示词')}<p><b>内置工具</b>：${esc(r.builtins.join('、') || '无')}</p>` +
@@ -183,6 +185,10 @@ for (const { line, r } of records) {
     case 'program_fact':
     case 'user_message': {
       const program = r.type === 'program_fact';
+      if (program && r.deferred === true) {
+        event(r.at, line, '程序事实已存，延后到下一轮输入投递（见对应 turn_context）');
+        break;
+      }
       const preface = prefaceFor.get(line);
       // W12 起每条前还写谁说的、距学习者上次说话多久（导出这里只重写行号、时间、谁）
       const text = `[第 ${line} 行 · ${localMinute(r.at)} · ${program ? '程序' : '学习者'}] ${quotesPrefix(r.quotes)}${r.text}`;
@@ -203,12 +209,17 @@ for (const { line, r } of records) {
         (c) =>
           `<cited author="learner" session="${c.session}" line="${c.line}" at="${localMinute(c.at)}">\n${c.text}\n</cited>`,
       );
+      const parts =
+        r.relayThrough !== undefined
+          ? [
+              ...(r.attached ? [`\n（程序附）${r.attached}\n`] : []),
+              ...cited,
+              `（传话说明）${r.text}`,
+            ]
+          : [r.text, ...(r.attached ? [`\n（程序附）${r.attached}\n`] : []), ...cited];
       const text = [
         `[第 ${line} 行 · ${localMinute(r.at)} · ${r.from} ${r.reply ? '回话' : '发来'}]`,
-        r.text,
-        ...cited,
-        // W14 §1.2：程序附给模型、不算对话原文的内容，接在最后（与 hub.ts message() 一致）
-        ...(r.attached ? [`\n（程序附）${r.attached}`] : []),
+        ...parts,
       ].join('\n');
       block(
         'input program',
@@ -238,6 +249,18 @@ for (const { line, r } of records) {
       break;
     case 'model_raw': {
       let p = r.payload ?? {};
+      if (p.type === 'claude_context_request' || p.type === 'claude_sdk_init') {
+        block(
+          'system',
+          p.type === 'claude_context_request'
+            ? 'Claude 请求配置（不是服务端提示全文证明）'
+            : 'Claude SDK 初始化回执',
+          r.at,
+          line,
+          body(JSON.stringify(p, null, 2), '原始记录'),
+        );
+        break;
+      }
       if (r.adapter === 'pi') {
         if (p.type === 'pi_context') {
           block(

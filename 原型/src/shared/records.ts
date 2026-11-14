@@ -55,6 +55,8 @@ export interface AssistantMessage {
 
 /** 程序追加给模型的事实（一次学习结束了等）；不是学习者说的话。 */
 export interface ProgramFact {
+  /** 存下但不唤醒；下一轮由程序附上。 */
+  deferred?: true;
   type: 'program_fact';
   at: string;
   text: string;
@@ -106,10 +108,11 @@ export interface ModelSession {
 }
 
 /**
- * 打开模型侧会话时实际给的系统提示词与我们的工具（11-03：导出上下文时要看到当时的版本，提示词文件会改）；
+ * 核心请求适配器采用的系统提示词与我们的工具（不证明 SDK 实际生效）（11-03：导出上下文时要看到当时的版本，提示词文件会改）；
  * 和上一条一样就不再记。内置工具（读写、命令、联网）的定义在 SDK 里，只记名字。
  */
 export interface ContextOpened {
+  evidence?: 'requested';
   type: 'context_opened';
   at: string;
   systemPrompt: string;
@@ -180,6 +183,12 @@ export interface ProjectGoal {
 
 /** 本轮附在输入前的当前事实（主对话每轮从记录给），可回查。 */
 export interface TurnContext {
+  /** 空 text 的投递回执：该轮正常完成后才确认对应上下文，失败/中断可重试。 */
+  deliveredContext?: number;
+  /** 本轮附上的延后事实行号；重启后也不重复投递。 */
+  deferredLines?: number[];
+  /** 本轮新收或重投的程序转交；只在正常完成回执后算送达。 */
+  relayLines?: number[];
   type: 'turn_context';
   at: string;
   /** 这条事实是附在哪条输入前的（主对话里那条输入的行号）。 */
@@ -320,6 +329,8 @@ export type LogRecord =
  * cited = 附上的学习者原话（程序照抄，标成学习者的原话）；reply = 这是对方回它先前发去的话（再回就不转回去）。
  */
 export interface ThreadMessage {
+  /** 程序已附的来源主对话原文截至哪行。 */
+  relayThrough?: number;
   type: 'thread_message';
   at: string;
   /** 发话的会话 id。 */
@@ -329,7 +340,7 @@ export interface ThreadMessage {
   reply?: true;
   /**
    * 程序附给模型、不算对话原文的内容（W14 §1.2：开场的沙盒说明、现在；W22 起是记忆的总索引与最近的经历条目，之前是项目说明、跨次记录、上次学习的原文）。
-   * 发给模型时接在 text 和 cited 后面；对话原文（renderTranscript）、给人和别的对话看的地方都不带，免得一层套一层。
+   * 新转交先附背景原文与事实、再给本轮原话与传话说明；对话原文（renderTranscript）、给人和别的对话看的地方都不带，免得一层套一层。
    * 旧记录没有这一项，程序附的小段在 text 里，照旧。
    */
   attached?: string;

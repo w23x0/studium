@@ -74,6 +74,7 @@ export interface HubOptions {
 type SelectedModel = ReturnType<NonNullable<ModelAdapter['selection']>>;
 
 interface Live {
+  inputLine?: number;
   selection?: SelectedModel;
   log: SessionLog;
   kind: ConversationKind;
@@ -96,6 +97,7 @@ interface Live {
 
 /** 别的会话发来一句话（W12 §3.1）。 */
 export interface PeerMessage {
+  relayThrough?: number;
   /** 发话的会话 id。 */
   from: string;
   text: string;
@@ -307,29 +309,39 @@ export class Hub {
       at: this.iso(),
       from: m.from,
       text: m.text,
+      ...(m.relayThrough !== undefined ? { relayThrough: m.relayThrough } : {}),
       ...(m.cited !== undefined && m.cited.length > 0 ? { cited: m.cited } : {}),
       ...(m.reply === true ? { reply: true as const } : {}),
       ...(m.attached !== undefined && m.attached !== '' ? { attached: m.attached } : {}),
     });
     const who = `${this.labelOf(m.from)}${m.reply === true ? '回话' : '发来'}（${m.from}；学习者看不到这条）`;
-    const cited = (m.cited ?? []).map(
-      (c) =>
-        `<cited author="learner" session="${this.labelOf(c.session)}" line="${String(c.line)}" at="${localMinute(c.at)}">\n${c.text}\n</cited>`,
-    );
     const timeline = this.opts.kinds(live.kind).timeline === true;
     const input: TurnInput = {
       role: 'peer',
       ...(timeline ? { plain: true } : {}),
-      text: [
-        await this.head(to, line, who),
-        m.text,
-        // 按时间：以前的记录在前，学习者这次的话在最后（#104 试验）
-        ...(m.attached !== undefined && m.attached !== '' ? [`\n（程序附）${m.attached}\n`] : []),
-        ...cited,
-      ].join('\n'),
+      text: [await this.head(to, line, who), this.peerBody(m)].join('\n'),
     };
     void this.enqueue(to, live, { input, line, ...(m.reply === true ? {} : { replyTo: m.from }) });
     return line;
+  }
+
+  /** 新输入与失败后的重投共用原正文，保留附文、引文的身份，不生成学习者新话。 */
+  private peerBody(m: PeerMessage): string {
+    const attached = m.attached ? [`\n（程序附）${m.attached}\n`] : [];
+    const cited = (m.cited ?? []).map(
+      (c) =>
+        `<cited author="learner" session="${this.labelOf(c.session)}" line="${String(c.line)}" at="${localMinute(c.at)}">\n${c.text}\n</cited>`,
+    );
+    return (
+      m.relayThrough !== undefined
+        ? [...attached, ...cited, `（${this.labelOf(m.from)}的传话说明）${m.text}`]
+        : [m.text, ...attached, ...cited]
+    ).join('\n');
+  }
+
+  /** 当前正在处理的输入边界，避免把排队中的新话提前转走。 */
+  currentInputLine(sessionId: string): number | undefined {
+    return this.live.get(sessionId)?.inputLine;
   }
 
   /** 会话怎么称呼：主对话 / 「标题」（种类）。 */
@@ -493,6 +505,7 @@ export class Hub {
     inputLine: number,
   ): Promise<void> {
     const cfg = this.opts.kinds(live.kind);
+    live.inputLine = inputLine;
     try {
       const selected = this.selectedModel(sessionId, live.kind);
       if (live.selection?.key !== selected.key) {
@@ -511,23 +524,81 @@ export class Hub {
         : '';
       live.conversation ??= await this.openConversation(sessionId, live.kind, cfg, selected);
       // 上一轮之后发生、要接在上下文后面的事（学习者停止了生成、删了讨论串，W12 §4.3 §4.4）+ 各会话自己的当前事实
+      const recs = await this.records(sessionId);
+      const acknowledged = new Set(
+        recs.flatMap(({ record: r }) =>
+          r.type === 'turn_context' && r.deliveredContext !== undefined ? [r.deliveredContext] : [],
+        ),
+      );
+      const deliveredFacts = new Set(
+        recs.flatMap(({ line, record: r }) =>
+          r.type === 'turn_context' && acknowledged.has(line) ? (r.deferredLines ?? []) : [],
+        ),
+      );
+      const pending = recs.filter(
+        ({ line, record: r }) =>
+          r.type === 'program_fact' && r.deferred === true && !deliveredFacts.has(line),
+      );
+      const deliveredRelays = new Set(
+        recs.flatMap(({ line, record: r }) =>
+          r.type === 'turn_context' && acknowledged.has(line) ? (r.relayLines ?? []) : [],
+        ),
+      );
+      const relays = recs.filter(
+        ({ line, record: r }) =>
+          line <= inputLine &&
+          r.type === 'thread_message' &&
+          r.relayThrough !== undefined &&
+          !this.opts.index.isDeleted(r.from) &&
+          !deliveredRelays.has(line),
+      );
+      const replay = relays.flatMap(({ line, record: r }) =>
+        line < inputLine && r.type === 'thread_message'
+          ? [
+              `[程序重投：原 L${String(line)} · ${localMinute(r.at)} · ${this.labelOf(r.from)}的转交，上次未正常完成；这是原消息，不是学习者的新话。若此前已处理一部分，以当前页面与原文核对。]\n${this.peerBody(r)}`,
+            ]
+          : [],
+      );
       const text = [
+        ...replay,
+        ...pending.map(({ line, record: r }) =>
+          r.type === 'program_fact' ? `[程序事实 L${String(line)}] ${r.text}` : '',
+        ),
         await this.notesBefore(sessionId, inputLine),
         switched,
         (await cfg.preface?.(sessionId, inputLine, fresh && switched === '')) ?? '',
       ]
         .filter((x) => x !== '')
         .join('\n');
-      if (text !== '') {
-        await this.append(sessionId, {
+      let contextLine: number | undefined;
+      if (text !== '' || relays.length > 0) {
+        contextLine = await this.append(sessionId, {
           type: 'turn_context',
           at: this.iso(),
           forLine: inputLine,
+          ...(pending.length > 0 ? { deferredLines: pending.map((r) => r.line) } : {}),
+          ...(relays.length > 0 ? { relayLines: relays.map((r) => r.line) } : {}),
           text,
         });
         delivered = { ...input, preface: text };
       }
       await this.consume(sessionId, live, live.conversation.send(delivered));
+      if (
+        contextLine !== undefined &&
+        live.stopping !== true &&
+        !(await this.records(sessionId)).some(
+          ({ line, record: r }) =>
+            line > contextLine && (r.type === 'turn_failed' || r.type === 'turn_stopped'),
+        )
+      ) {
+        await this.append(sessionId, {
+          type: 'turn_context',
+          at: this.iso(),
+          forLine: inputLine,
+          text: '',
+          deliveredContext: contextLine,
+        });
+      }
     } catch (err) {
       // 模型侧对话可能已坏：丢掉，下一轮按正本里的续接凭据重开
       await live.conversation?.close();
@@ -537,6 +608,8 @@ export class Hub {
       const reason = err instanceof Error ? err.message : String(err);
       console.error(`会话 ${sessionId} 本轮失败：`, err);
       await this.append(sessionId, { type: 'turn_failed', at: this.iso(), reason });
+    } finally {
+      delete live.inputLine;
     }
   }
 
@@ -550,9 +623,9 @@ export class Hub {
     for (const { line, record: r } of recs) {
       if (line >= inputLine) break;
       if (
-        r.type === 'turn_context' ||
+        (r.type === 'turn_context' && r.deliveredContext === undefined) ||
         r.type === 'user_message' ||
-        r.type === 'program_fact' ||
+        (r.type === 'program_fact' && r.deferred !== true) ||
         r.type === 'thread_message'
       ) {
         from = line;
@@ -715,6 +788,7 @@ export class Hub {
     const tools = await cfg.tools(sessionId);
     await this.recordContext(sessionId, {
       type: 'context_opened',
+      evidence: 'requested',
       at: this.iso(),
       systemPrompt,
       tools: tools.map((t) => ({ name: t.name, description: t.description })),

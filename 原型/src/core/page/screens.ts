@@ -206,7 +206,11 @@ export class Screens {
    */
   async preface(loopId: string): Promise<string> {
     const records = await this.hub.records(loopId);
-    const lastCtx = records.filter((r) => r.record.type === 'turn_context').at(-1)?.line ?? 0;
+    // 轮末回执只确认投递，不消费这一轮期间新来的页面事件。
+    const lastCtx =
+      records
+        .filter(({ record: r }) => r.type === 'turn_context' && r.deliveredContext === undefined)
+        .at(-1)?.line ?? 0;
     const since = records.filter((r) => r.line > lastCtx);
     const lastState = new Map<string, number>();
     for (const { line, record: r } of since) {

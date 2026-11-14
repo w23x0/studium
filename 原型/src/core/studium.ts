@@ -243,7 +243,7 @@ export class Studium {
 
   kind = (kind: ConversationKind): KindConfig => ({
     systemPrompt: this.o.prompts[kind],
-    // 主对话每轮只附时间类的事实（W12 §3.2：方向、讨论串、学过的不再每轮附，要用自己读）
+    // 主对话每轮收到当前项目说明与讨论串状态。
     ...(kind === 'main'
       ? {
           preface: (sessionId: string, inputLine: number, fresh: boolean) =>
@@ -258,7 +258,7 @@ export class Studium {
           sandbox: (sessionId: string) => this.sandboxes.forLoop(sessionId),
           beforeTurn: (sessionId: string) => this.sandboxes.refreshLoop(sessionId),
           // 上一轮之后攒着的（学习者在组件上的操作、组件报错），按时间接在这一轮前面
-          preface: (sessionId: string) => this.screens.preface(sessionId),
+          preface: (sessionId: string) => this.loopPreface(sessionId),
           timeline: true,
         }
       : {}),
@@ -657,9 +657,7 @@ export class Studium {
       for await (const e of conv.send({
         role: 'program',
         text: ask,
-        ...(resume === undefined
-          ? { preface: await this.mainPreface(target, Number.POSITIVE_INFINITY, true) }
-          : {}),
+        preface: await this.mainPreface(target, Number.POSITIVE_INFINITY, resume === undefined),
       })) {
         if (e.kind === 'assistant_text') texts.push(e.text);
         if (e.kind === 'turn_error') throw new Error(e.notice ?? e.reason);
@@ -911,7 +909,7 @@ export class Studium {
     return { text: history.at(-1)?.text ?? '', history, limit: INSTRUCTIONS_LIMIT };
   }
 
-  /** 改项目说明（学习者在项目页改，或主对话代写）：存一版，从下一个开场起生效。 */
+  /** 改项目说明：存一版，把新旧全文交主对话路由。 */
   async setInstructions(
     mainId: string,
     text: string,
@@ -925,15 +923,28 @@ export class Studium {
         `项目说明最多 ${String(INSTRUCTIONS_LIMIT)} 字，现在是 ${String(t.length)} 字；删掉一些再存`,
       );
     }
-    if (t === (await this.instructions(mainId)).text) return this.instructions(mainId);
-    await this.hub.record(mainId, {
+    const previous = await this.instructions(mainId);
+    if (t === previous.text) return previous;
+    const revision = await this.hub.record(mainId, {
       type: 'project_instructions',
       at: this.iso(),
       text: t,
       by,
       ...(forLine !== undefined ? { forLine } : {}),
     });
+    await this.hub.send(mainId, {
+      role: 'program',
+      text: `${this.instructionsChange(revision, previous.text, t)}\n判断这次改动与哪些未删除的学习讨论串有关，用 forward_instructions 原样转交；停着的也可投递，不替学习对话作学习判断。无关的不转。`,
+    });
     return this.instructions(mainId);
+  }
+
+  private instructionsChange(revision: number, before: string, after: string): string {
+    return `项目说明变更（主对话 L${String(revision)}）\n── 改前全文 ──\n${before || '（空）'}\n── 改后全文 ──\n${after || '（空）'}`;
+  }
+
+  private async instructionsBlock(mainId: string): Promise<string> {
+    return `当前项目说明（学习者的长期要求；与当场的话冲突时以当场为准）\n${(await this.instructions(mainId)).text || '（空）'}`;
   }
 
   /** 本项目最近一次学习（不含本次、没删的）的最后活动时间；开场写“距上次学习多久”用。 */
@@ -1059,6 +1070,27 @@ export class Studium {
       title: s.title,
       lastAt: s.lastAt ?? s.openedAt,
     };
+  }
+
+  /** 老学习串升级后首次接上也补项目说明正文；后续变更按主对话路由投递。 */
+  private async loopPreface(sessionId: string): Promise<string> {
+    const records = await this.hub.records(sessionId);
+    const acknowledged = new Set(
+      records.flatMap(({ record: r }) =>
+        r.type === 'turn_context' && r.deliveredContext !== undefined ? [r.deliveredContext] : [],
+      ),
+    );
+    const delivered = records.some(
+      ({ line, record: r }) =>
+        r.type === 'turn_context' && acknowledged.has(line) && r.text.includes('当前项目说明（'),
+    );
+    const parent = (await this.hub.opened(sessionId)).parent;
+    return [
+      ...(!delivered && parent !== undefined ? [await this.instructionsBlock(parent)] : []),
+      await this.screens.preface(sessionId),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：按这次学习用的学习页接“页面”那一段。 */
@@ -1375,18 +1407,63 @@ export class Studium {
     };
   }
 
-  /**
-   * 主对话每轮附上的事实（W12 §3.2，照 Claude 的 wake）：只有时间类的（现在几点；每条输入前已带距学习者上次说话多久），
-   * 方向、讨论串清单、学过的记录要用自己读。只有新开模型对话（没有可续接的）时才从记录补上最近的消息。
-   */
+  /** 每轮当前事实；只有全新上下文才补最近对话。 */
   private async mainPreface(mainId: string, inputLine: number, fresh: boolean): Promise<string> {
-    if (!fresh) return '';
-    const records = await this.hub.records(mainId);
     return [
       `现在：${localMinute(this.iso())}`,
-      `── 前面说过的（新接上下文，补最近完整消息；更早原文用 read_thread，thread = ${mainId}，可指定行号；讨论串清单用 list_threads）──`,
-      this.recentMessages(records, inputLine, 30, 6000) || '（还没有）',
-    ].join('\n');
+      await this.instructionsBlock(mainId),
+      `讨论串当前状态：\n${(await this.listThreadsTool(mainId).run({})).text}`,
+      ...(fresh
+        ? [
+            `── 前面说过的（新接上下文；更早原文用 read_thread，thread = ${mainId}）──`,
+            this.recentMessages(await this.hub.records(mainId), inputLine, 30, 6000) ||
+              '（还没有）',
+          ]
+        : []),
+    ].join('\n\n');
+  }
+
+  /** 转交不由模型筛原话：首次给完整主对话原文，此后补该串尚未收到的部分。 */
+  private async relay(
+    mainId: string,
+    target?: string,
+  ): Promise<{
+    attached: string;
+    cited: { session: string; line: number; at: string; text: string }[];
+    relayThrough: number;
+  }> {
+    const through = this.hub.currentInputLine(mainId);
+    if (through === undefined) throw new Error('转交必须在主对话正在处理的轮次里进行');
+    const previous =
+      target === undefined
+        ? 0
+        : Math.max(
+            0,
+            ...(await this.hub.records(target)).flatMap(({ record: r }) =>
+              r.type === 'thread_message' && r.from === mainId ? [r.relayThrough ?? 0] : [],
+            ),
+          );
+    const records = (await this.hub.records(mainId)).filter(
+      ({ line, record: r }) =>
+        line > previous &&
+        line <= through &&
+        (r.type !== 'thread_message' || !this.hub.isDeleted(r.from)),
+    );
+    return {
+      relayThrough: through,
+      cited: records.flatMap(({ line, record: r }) =>
+        r.type === 'user_message' && line === through
+          ? [{ session: mainId, line, at: r.at, text: r.text }]
+          : [],
+      ),
+      attached: `主对话原文（程序原样附 L${String(previous + 1)}–L${String(through)}；各条身份依原文，旧话不是新的要求，主对话的理解不是学习者事实）：\n${
+        renderTranscript(
+          records.filter(({ line, record: r }) => !(r.type === 'user_message' && line === through)),
+          (id) => this.hub.labelOf(id),
+          '主对话',
+        ) || '（此前没有新增原文）'
+      }\n本轮学习者原话（如有）在下面独立附上。`,
+    };
   }
 
   /** 新接主对话时补最近消息，按整条取舍，不截掉句尾的条件或纠正；更早原文可用 read_thread 读。 */
@@ -1424,20 +1501,16 @@ export class Studium {
       {
         name: 'start_thread',
         description:
-          '开一个讨论串（学习对话），把一件事交给它：讲解、练习、读资料一起学，也聊学这个能做什么、往哪走；能联网查。instructions 是给它的交代：只写它需要、自己读不到的项目背景；学习者的话有两种读法时写一句你的理解；不替它定学什么、不加学习者没要求的要求。学习者的原话用 learner_lines 指行号，程序照抄附上。“开始”“继续”这类话不要只引最后一句；把这次要开始的事，以及仍有效的范围、顺序、深度或方法要求对应的学习者原话一起指上。',
+          '学习者要开始一件学习时开讨论串。程序自动附完整主对话原文及项目说明，不用筛选或改写学习者的话；reason 只说明为什么转交，不补学习、认知或范围判断。',
         input: {
           title: z.string().describe('几个字，动词开头，学习者在列表里凭它找回来'),
-          instructions: z.string(),
-          learner_lines: z
-            .array(z.number().int())
-            .min(1)
-            .describe('学习者在主对话里那几句话的行号'),
+          reason: z.string().describe('一句转交理由，不是教学交代'),
         },
         run: async (a) => {
           const title = (a.title as string).trim();
           if (title === '') return err('title 不能是空的');
-          const cited = await this.citeMain(mainId, a.learner_lines as number[]);
-          if (typeof cited === 'string') return err(cited);
+          const relay = await this.relay(mainId);
+          const { cited } = relay;
           const s = await this.hub.createSession('loop', {
             title,
             parent: mainId,
@@ -1456,13 +1529,15 @@ export class Studium {
           // 程序附上它自己一开始就该知道的：只读区有什么、记忆的总索引与最近的经历条目（W22，取代跨次记录与
           // 上次整份原文）、现在；都放 attached，不进这次的对话原文（W14 §1.2）
           const attached = [
+            relay.attached,
             describeSandbox(await this.sandboxes.forLoop(s.sessionId)),
             await this.memoryOpening(mainId, s.sessionId),
             this.openingNow(this.lastLearningAt(mainId, s.sessionId)),
           ].join('\n\n');
           await this.hub.message(s.sessionId, {
             from: mainId,
-            text: (a.instructions as string).trim(),
+            text: (a.reason as string).trim(),
+            relayThrough: relay.relayThrough,
             cited,
             reply: true,
             attached,
@@ -1475,27 +1550,68 @@ export class Studium {
       {
         name: 'message_thread',
         description:
-          '给一个已有的讨论串发话：学习者在主对话里说的是那边的事（接着那边谈、补一句要求），或那边的事你有项目背景要补。发出去马上返回；那边正在跑就等它这一轮跑完再收到，它回的话会作为一条消息送回这里。学习者的原话用 learner_lines 指行号，程序照抄附上；text 只写你要补的，不加学习者没要求的要求。已结束的会重新打开。',
+          '学习者明确指向已有讨论串时传话。程序原样附上该串尚未收到的主对话原文；reason 只说为什么转交，不解释学习者的意思、不补学习判断。已结束的会重新打开。项目说明变更用 forward_instructions。',
         input: {
           thread: z.string().describe('讨论串的会话 id'),
-          text: z.string(),
-          learner_lines: z.array(z.number().int()).optional(),
+          reason: z.string().describe('一句转交理由'),
         },
         run: async (a) => {
           const t = await this.threadOf(mainId, a.thread as string, true);
           if (typeof t === 'string') return err(t);
-          const cited = await this.citeMain(
-            mainId,
-            (a.learner_lines as number[] | undefined) ?? [],
-          );
-          if (typeof cited === 'string') return err(cited);
+          const relay = await this.relay(mainId, t.sessionId);
           await this.reopenIfEnded(t, 'main', '主对话发话');
           await this.hub.message(t.sessionId, {
             from: mainId,
-            text: (a.text as string).trim(),
-            cited,
+            text: (a.reason as string).trim(),
+            ...relay,
           });
           return ok('已发出。');
+        },
+      },
+      {
+        name: 'forward_instructions',
+        description:
+          '把指定版本项目说明的改前、改后全文原样给相关学习串。只判断收件串，程序取正文；不唤醒停着的串，下次接上时收到。',
+        input: {
+          revision: z
+            .number()
+            .int()
+            .describe('主对话 project_instructions 的行号，来自程序变更通知，不是第几版'),
+          threads: z.array(z.string()).min(1),
+        },
+        run: async (a) => {
+          const history = (await this.instructions(mainId)).history;
+          const i = history.findIndex((r) => r.line === a.revision);
+          const change = history[i];
+          if (change === undefined) return err('revision 不是项目说明版本行号');
+          const targets = [];
+          for (const id of new Set(a.threads as string[])) {
+            const target = await this.threadOf(mainId, id, true);
+            if (typeof target === 'string') return err(target);
+            targets.push(target);
+          }
+          for (const target of targets) {
+            const text = this.instructionsChange(
+              change.line,
+              history[i - 1]?.text ?? '',
+              change.text,
+            );
+            // 留在正本，忙着或停着都不额外开教学轮；下一轮统一附上。
+            if (
+              !(await this.hub.records(target.sessionId)).some(
+                ({ record: r }) =>
+                  r.type === 'program_fact' && r.deferred === true && r.text === text,
+              )
+            ) {
+              await this.hub.record(target.sessionId, {
+                type: 'program_fact',
+                at: this.iso(),
+                text,
+                deferred: true,
+              });
+            }
+          }
+          return ok('已原样投递；各串下一轮收到，不会自动开始学习。');
         },
       },
       this.readThreadTool(mainId),
@@ -1741,7 +1857,7 @@ export class Studium {
           .sort((x, y) => (y.lastAt ?? y.openedAt).localeCompare(x.lastAt ?? x.openedAt))
           .map(
             (s) =>
-              `- ${s.sessionId}（${CONVERSATION_KIND_LABELS[s.kind]}）「${s.title}」${label[threadGroup(s)]} · 最后活动 ${localMinute(s.lastAt ?? s.openedAt)}${s.sessionId === selfId ? '（就是你）' : ''}`,
+              `- ${s.sessionId}（${CONVERSATION_KIND_LABELS[s.kind]}）「${s.title}」${this.hub.isRunning(s.sessionId) ? '进行中' : threadGroup(s) === 'ended' ? label.ended : '等学习者'} · 最后活动 ${localMinute(s.lastAt ?? s.openedAt)}${s.sessionId === selfId ? '（就是你）' : ''}`,
           );
         return ok(rows.join('\n') || '还没有讨论串');
       },
@@ -1809,14 +1925,6 @@ export class Studium {
     }
     if (live && opened.page !== 'env') return OLD_LOOP;
     return opened;
-  }
-
-  /** 主对话里学习者那几行原话（程序照抄）；有一行不是学习者的话就回原因。 */
-  private async citeMain(
-    mainId: string,
-    lines: number[],
-  ): Promise<{ session: string; line: number; at: string; text: string }[] | string> {
-    return this.citeLearner(mainId, lines);
   }
 
   private async citeLearner(

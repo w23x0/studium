@@ -104,7 +104,8 @@ export function sdkOptionsFor(spec: ConversationSpec, o: ClaudeAgentSdkOptions):
   // 联网只放搜索与网页抓取两个内置工具（W12 §2：学习对话可与沙盒同时有）
   const webTools = spec.webSearch === true ? ['WebSearch', 'WebFetch'] : [];
   return {
-    systemPrompt: spec.systemPrompt,
+    // 续接与整理分叉都采用本次提示；保留消息历史，但前缀变更可能失去缓存和旧思考块。
+    systemPrompt: { type: 'custom', prompt: spec.systemPrompt, snapshot: false },
     tools: [...builtins, ...webTools],
     settingSources: [],
     mcpServers: { [SERVER]: server },
@@ -647,11 +648,24 @@ class SdkConversation implements ModelConversation {
   }
 
   async *send(input: TurnInput): AsyncGenerator<ModelEvent> {
+    const opening = this.output === undefined;
     this.start();
     // 模型自己起的那一轮还没跑完：等它收尾再发（核心那边会把它当一轮接着记）
     while (this.current !== undefined) await this.current.ended();
     const turn = new Channel();
     this.current = turn;
+    if (opening)
+      turn.push({
+        kind: 'raw',
+        payload: {
+          type: 'claude_context_request',
+          systemPrompt: this.spec.systemPrompt,
+          snapshot: false,
+          resume: this.spec.resumeToken,
+          fork: this.spec.fork === true,
+          evidence: 'sdk_options_not_server_prompt',
+        },
+      });
     this.push(input);
     yield* turn;
   }
@@ -733,7 +747,10 @@ class SdkConversation implements ModelConversation {
     }
     if (msg.type === 'system') {
       const m = msg as { subtype: string; model?: string } & Record<string, unknown>;
-      if (m.subtype === 'init' && typeof m.model === 'string') this.model(m.model, out);
+      if (m.subtype === 'init') {
+        out.push({ kind: 'raw', payload: { type: 'claude_sdk_init', message: msg } });
+        if (typeof m.model === 'string') this.model(m.model, out);
+      }
       return out;
     }
     // 服务报错时 SDK 造的那条助手消息（model 是 "<synthetic>"）不是实际执行的模型
