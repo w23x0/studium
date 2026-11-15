@@ -5,7 +5,7 @@
 // （src/shared/page-env.ts 的 pageFlow）。
 // · 新建的内容文件默认接在这一轮当前写到的地方；after 插在 / 挪到某一项后面；place 挪过来或拿出表。
 // · 学习对话直接写的每段话是 `对话/<行号>.md`，没改过时内容取正本里那条，改它才另存成页面文件；学习者的话叫 L<行号>，
-//   能挪、能从页面上拿掉（page_delete），不能改。
+//   能挪、能从页面上拿掉并按原名放回，不能改。
 // · page_read 不给 path：按页面顺序列出每一项、分成了哪几段；改了 index.html 的结果里也带这份顺序。
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, sep } from 'node:path';
@@ -24,6 +24,7 @@ import {
   pageExt,
   pageFiles,
   pageFlow,
+  pageMessage,
   sayLine,
   sayText,
   type PageFlow,
@@ -53,7 +54,7 @@ const PLACE = z
   .boolean()
   .optional()
   .describe(
-    'true = 挪到这一轮当前写到的地方；false = 拿出页面上的表，由别的文件引用才显示；不给 = 新建的内容文件接在这一轮当前写到的地方，已有的位置不动',
+    'true = 挪到这一轮当前写到的地方，隐藏的消息也可按原名放回；false = 拿出页面上的表，保留内容（内容文件仍可由别的文件引用显示）；不给 = 新建的内容文件接在这一轮当前写到的地方，已有的位置不动',
   );
 
 const AFTER = z
@@ -66,7 +67,7 @@ const AFTER = z
 export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
   const records = (): Promise<NumberedRecord[]> => o.hub().records(loopId);
   const text = async (hash: string) => (await o.store.file(loopId, hash)).toString('utf8');
-  /** 一个文字文件现在的原文：页面文件，或还照原样显示着的一段直接写的话；都不是返回 undefined。 */
+  /** 一个文字文件现在的内容：页面文件，或未改过的模型话（含隐藏的）；都不是返回 undefined。 */
   const current = async (
     recs: NumberedRecord[],
     files: Files,
@@ -79,7 +80,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
   /**
    * 把算好的新内容记成一次改动；返回给模型的结果（已生效 + 放在哪 + 引用提醒 + 浏览器报错）。
    * after：touched 里能放上表的都插到那一项后面；place：true = 挪到这一轮当前写到的地方，false = 拿出表；都不给 = 新建的、
-   * 能显示的、还没有别的文件引用的接在这一轮当前写到的地方，别的不动。hide：从表里拿掉的项（学习者的话）。
+   * 能显示的、还没有别的文件引用的接在这一轮当前写到的地方，别的不动。hide：从表里拿掉的消息。
    */
   const commit = async (
     recs: NumberedRecord[],
@@ -114,14 +115,13 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
       sayLine(path) === undefined &&
       !isLearnerName(path) &&
       flowShape(path) !== undefined;
-    const movable = (path: string) =>
-      fileItem(path) || ((sayLine(path) !== undefined || isLearnerName(path)) && names.has(path));
+    const movable = (path: string) => fileItem(path) || pageMessage(recs, path) !== undefined;
     const place: string[] = [];
     const unplace: string[] = [...(opts.hide ?? [])];
     const cannot: string[] = [];
     const kept: string[] = [];
     const touched = new Set([
-      ...files.flatMap((f) => (f.hash !== null ? [f.path] : [])),
+      ...changes.flatMap((c) => (c.bytes !== null ? [c.path] : [])),
       ...(opts.touch ?? []),
     ]);
     for (const path of touched) {
@@ -129,7 +129,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         if (movable(path)) place.push(path);
         else if (path !== PAGE_ENTRY) cannot.push(path);
       } else if (opts.place === false) {
-        if (fileItem(path) && names.has(path)) unplace.push(path);
+        if (names.has(path)) unplace.push(path);
       } else if (fileItem(path) && !before.has(path)) {
         // 新建的内容文件默认放进表；别的文件真的引用了它（由那里显示）才不放，并在结果里说明，不悄悄不显示
         const by = referencedBy(texts, path);
@@ -166,10 +166,12 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
           : `${place.join('、')} 接在这一轮当前写到的地方（${flow.tail ?? '页面开头'} 后面）。`,
       );
     }
-    const hidden = unplace.filter((p) => isLearnerName(p));
-    const taken = unplace.filter((p) => !isLearnerName(p));
+    const hidden = unplace.filter((p) => pageMessage(recs, p) !== undefined);
+    const taken = unplace.filter((p) => !hidden.includes(p));
     if (hidden.length > 0) {
-      notes.push(`${hidden.join('、')} 不再显示在他的页面上（对话原文里还在）。`);
+      notes.push(
+        `${hidden.join('、')} 已拿出表，内容与对话原文保留；给原名和 place: true / after 可放回。`,
+      );
     }
     if (taken.length > 0) {
       notes.push(
@@ -305,7 +307,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     {
       name: PAGE_TOOLS.write,
       description:
-        '新建或整份换掉页面上的一个文件：给 content（全文），或给 from 把工作区 / 只读/ 里现成的文件拷上来（用脚本画的图、以前学习的页面文件，不用把内容再写一遍；图片只能这样放）。改一处用 page_edit，不用整份重写。新建的 .md、.html、.svg、图片默认接在这一轮当前写到的地方；给 after 就插在那一项后面；已经被别的文件引用的、脚本和数据不放进表。只给 path 和 after / place：不改内容，只挪位置（path 也可以是 对话/<行号>.md 或学习者的话 L<行号>）。',
+        '新建或整份换掉页面上的一个文件：给 content（全文），或给 from 把工作区 / 只读/ 里现成的文件拷上来（用脚本画的图、以前学习的页面文件，不用把内容再写一遍；图片只能这样放）。改一处用 page_edit，不用整份重写。新建的 .md、.html、.svg、图片默认接在这一轮当前写到的地方；给 after 就插在那一项后面；已经被别的文件引用的、脚本和数据不放进表。只给 path 和 after / place：不改内容，只挪位置或隐藏（path 也可以是 对话/<行号>.md 或学习者的话 L<行号>）；隐藏的消息用原名和 after / place: true 放回，沿用隐藏前的有效展示内容。',
       input: {
         path: z
           .string()
@@ -330,19 +332,20 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         const recs = await records();
         const where = afterOf(recs, a.after, place);
         if (typeof where === 'object') return err(where.error);
+        const at = where !== undefined ? { after: where } : place !== undefined ? { place } : {};
         if (isLearnerName(rawPath)) {
           if (hasContent || from !== undefined) return err('学习者的话不能改，只能挪或拿掉。');
-          if (!pageFlow(recs).items.some((it) => it.name === rawPath)) {
-            return err(`页面上没有 ${rawPath} 这一项。`);
+          if (pageMessage(recs, rawPath)?.kind !== 'learner') {
+            return err(`没有 ${rawPath} 这句学习者的话。`);
           }
-          if (where === undefined && place !== true)
-            return err('只挪位置就给 after 或 place: true。');
+          if (where === undefined && place === undefined)
+            return err('只挪位置或隐藏就给 after 或 place。');
           if (where === rawPath) return err('after 不能是它自己。');
           return commit(
             recs,
             [],
-            { touch: [rawPath], ...(where !== undefined ? { after: where } : { place: true }) },
-            `已挪 ${rawPath}。`,
+            { touch: [rawPath], ...at },
+            place === false ? `${rawPath} 的内容没动。` : `已挪 ${rawPath}。`,
           );
         }
         const path = checkPagePath(rawPath);
@@ -350,9 +353,8 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         if (where === path) return err('after 不能是它自己。');
         const binary = PAGE_TYPES[pageExt(path)]?.binary === true;
         const before = pageFiles(recs);
-        const at = where !== undefined ? { after: where } : place !== undefined ? { place } : {};
         const say = sayLine(path);
-        if (say !== undefined && !before.has(path) && sayText(recs, path) === undefined) {
+        if (say !== undefined && pageMessage(recs, path)?.kind !== 'say') {
           return err(
             `${PAGE_SAY_DIR}/ 下只有你直接写过的话（程序按行号起名），没有 ${path}；自己的内容放 内容/ 等别处。`,
           );
@@ -473,7 +475,7 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     },
     {
       name: PAGE_TOOLS.remove,
-      description: `删掉页面上的一个文件（${PAGE_ENTRY} 不能删）；删 对话/<行号>.md 是那段直接写的话不再显示，删 L<行号> 是学习者那句话不再显示在页面上（对话原文都不动）。只是暂时不想让学习者看到某份内容，用 page_write 给 place: false 拿出表就行，文件可以留着以后再用。`,
+      description: `删掉页面上的一个文件（${PAGE_ENTRY} 不能删）；对话/<行号>.md 和学习者的话 L<行号> 只拿出表，保留当前展示内容与对话原文，可用 page_write 给原名和 after / place: true 放回。内容文件若只想拿出表并保留，用 page_write 给 place: false。`,
       input: { path: z.string().describe('页面文件的路径，或学习者那句话的名字 L<行号>') },
       run: async (a) => {
         await o.assertOpen(loopId);
@@ -489,6 +491,12 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
         if (typeof path !== 'string') return err(path.error);
         if (path === PAGE_ENTRY) return err(`${PAGE_ENTRY} 是入口，不能删；要清空就改它。`);
         const recs = await records();
+        if (sayLine(path) !== undefined) {
+          if (!pageFlow(recs).items.some((it) => it.kind === 'say' && it.name === path)) {
+            return err(`页面上没有 ${path} 这一项。`);
+          }
+          return commit(recs, [], { hide: [path] }, `已从页面上拿掉 ${path}。`);
+        }
         if (!pageFiles(recs).has(path) && sayText(recs, path) === undefined) {
           return err(`页面上没有 ${path}。`);
         }

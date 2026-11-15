@@ -67,15 +67,19 @@ export interface PageFileAt {
   line: number;
 }
 
-/** 按行号放一遍：until 之前（不含）页面上有哪些文件、各是哪份内容。 */
+/** 按行号放一遍：until 之前（不含）有哪些页面文件、各是哪份内容；隐藏的模型话保留最后有效的展示版本。 */
 export function pageFiles(records: NumberedRecord[], until = Infinity): Map<string, PageFileAt> {
   const files = new Map<string, PageFileAt>();
+  const messages = new Set<string>();
   for (const { line, record: r } of records) {
     if (line >= until) break;
+    if (r.type === 'assistant_message' && r.text.trim() !== '') messages.add(sayPath(line));
     if (r.type !== 'page_change') continue;
     for (const f of r.files) {
-      if (f.hash === null) files.delete(f.path);
-      else files.set(f.path, { hash: f.hash, line });
+      // 旧 page_delete 把模型话记成文件删除，含义仍是隐藏；编辑过的内容不能因此退回最初的原话。
+      if (f.hash === null) {
+        if (!messages.has(f.path)) files.delete(f.path);
+      } else files.set(f.path, { hash: f.hash, line });
     }
   }
   return files;
@@ -203,6 +207,18 @@ function quoteLine(q: MessageQuote): string {
  * W23 开的旧对话没有 place / after，就是他的话和直接写的话按先后一项接一项。
  */
 export function pageFlow(records: NumberedRecord[]): PageFlow {
+  return replayPage(records).flow;
+}
+
+/** 消息的身份与有效展示内容独立于可见性；隐藏后仍可按原名读取、挪回，学习者话仍不可改。 */
+export function pageMessage(records: NumberedRecord[], name: string): PageFlowItem | undefined {
+  return replayPage(records).messages.get(name);
+}
+
+function replayPage(records: NumberedRecord[]): {
+  flow: PageFlow;
+  messages: Map<string, PageFlowItem>;
+} {
   const tidied = new Map<number, string>();
   for (const { record: r } of records) if (r.type === 'message_tidied') tidied.set(r.line, r.text);
   const order: string[] = [];
@@ -372,7 +388,8 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
       }
       case 'page_change': {
         for (const f of r.files) {
-          state.set(f.path, f.hash);
+          // 兼容旧记录：模型话的删除只影响可见性，保留此前改过的展示内容。
+          if (f.hash !== null || items.get(f.path)?.kind !== 'say') state.set(f.path, f.hash);
           if (f.hash === null) remove(f.path, r.by === 'model');
         }
         let after = r.after !== undefined && order.includes(r.after) ? r.after : undefined;
@@ -405,15 +422,16 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
         break;
     }
   }
+  const messages = new Map<string, PageFlowItem>();
+  for (const [name, it] of items) {
+    if (it.kind === 'say')
+      messages.set(name, { ...it, file: typeof state.get(it.path) === 'string' });
+    else if (it.kind === 'learner') messages.set(name, it);
+  }
   const out = order.flatMap((name): PageFlowItem[] => {
-    const it = items.get(name);
+    const it = messages.get(name) ?? items.get(name);
     if (it === undefined) return [];
     const mark = reply.has(name) ? { reply: true as const } : {};
-    if (it.kind === 'say') {
-      const st = state.get(it.path);
-      if (st === null) return [];
-      return [{ ...it, file: typeof st === 'string', ...mark }];
-    }
     if (it.kind === 'file' && typeof state.get(it.path) !== 'string') return [];
     return [{ ...it, ...mark }];
   });
@@ -431,15 +449,18 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
         ],
   );
   return {
-    items: out,
-    ...(end !== undefined ? { tail: end } : {}),
-    ...(left.length > 0 ? { gone: left } : {}),
+    flow: {
+      items: out,
+      ...(end !== undefined ? { tail: end } : {}),
+      ...(left.length > 0 ? { gone: left } : {}),
+    },
+    messages,
   };
 }
 
-/** 是学习对话直接写的话、页面上还照原样显示着（没另存、没删）：返回那段话；不是返回 undefined。 */
+/** 学习对话直接写的话，未另存展示版本时返回原话（隐藏后也可读）；已改过的由 pageFiles 读取。 */
 export function sayText(records: NumberedRecord[], path: string): string | undefined {
-  const it = pageFlow(records).items.find((x) => x.kind === 'say' && x.path === path);
+  const it = pageMessage(records, path);
   return it?.kind === 'say' && !it.file ? it.text : undefined;
 }
 
