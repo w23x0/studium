@@ -7,6 +7,7 @@ import type {
   PageTrialResult,
 } from '../../shared/screen.ts';
 import { localMinute } from '../../shared/time.ts';
+import { pageFlow } from '../../shared/page-env.ts';
 import type { Hub } from '../hub.ts';
 import type { PageStore } from './store.ts';
 
@@ -216,7 +217,7 @@ export class Screens {
     for (const { line, record: r } of since) {
       if (r.type === 'component_action' && r.state === true) lastState.set(r.component, line);
     }
-    return since
+    const events = since
       .flatMap(({ line, record: r }) => {
         const head = `[第 ${String(line)} 行 · ${localMinute(r.at)}]`;
         if (r.type === 'component_action' && r.state === true) {
@@ -232,6 +233,18 @@ export class Screens {
         }
         return [];
       })
+      .join('\n');
+    // 从与界面相同的重放结果给当前顺序，不推测 SDK 的续接、失败或压缩后还保留了哪份增量。
+    // 这里只发名字和落点，不重发正文，也不包含浏览器视野或动作建议。
+    const env = records.some(({ record: r }) => r.type === 'session_opened' && r.page === 'env');
+    if (!env) return events;
+    const flow = pageFlow(records);
+    return [
+      `当前页面顺序表（仅项名，按先后）：${JSON.stringify(flow.items.map((it) => it.name))}`,
+      `当前默认接续位置：${flow.tail === undefined ? '页面开头' : `${JSON.stringify(flow.tail)} 后`}。`,
+      events,
+    ]
+      .filter(Boolean)
       .join('\n');
   }
 }

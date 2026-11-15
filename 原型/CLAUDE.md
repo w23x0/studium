@@ -32,7 +32,7 @@
 - `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；每轮比较当前沙盒权限，资料范围变化时自动续接重建连接；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
 - `src/core/studium.ts`：各会话的系统提示与工具：主对话管讨论串的一套（开、发话、读、列、改名、结束 / 重开、改自己上一条、表情）；`read_thread` 统一读消息、改话、操作与页面编辑，也可按页面路径/历史行号读文件全文；讨论串之间互读互发、`close_thread` / `endThread`、学习对话的 `tidy_message` 与页面工具、导入会话的判归与 mineru；删除讨论串、停止、改最后一句。
 - `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`、`pi.ts`（联网工具 `pi-web.ts`）；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
-- `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在这一轮当前写到的地方、`after` 插在 / 挪到某一项后面、`place` 挪过来或拿出表、直接写的话是 `对话/<行号>.md`、学习者的话 `L<行号>` 能挪能拿掉）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的事；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
+- `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在这一轮当前写到的地方、`after` 插在 / 挪到某一项后面、`place` 挪过来或拿出表、直接写的话是 `对话/<行号>.md`、学习者的话 `L<行号>` 能挪能拿掉）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的当前项名顺序与默认接续位置（只发名字，不发正文）及组件事件；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
 - `src/core/http/page-routes.ts`：页面文件送给浏览器（`/page/<学习 id>/<钥>/<now | at-行号>/<路径>`，钥由口令算；`index.html` 插底座、带内容安全策略）。
 - `src/page-runtime/`：标准学习环境的底座（`<studium-md>` `<studium-include>`、页面上的表 `<studium-flow from>`（他的话、它直接写的话、放进表的内容文件按表的先后画，`from` 按项的名字分段）、`window.studium`、报错、选中引用、按改动局部刷新、改动标记与对比）；`vite.runtime.config.ts` 打成 `dist/page-runtime/runtime.js`，核心经 `/page-lib/runtime.js` 送。
 - `src/core/sandbox.ts`：沙盒。学习对话 = 工作区（它自己的草稿）+ 只读区（每轮刷新，摆法见 `RO`：说明、本次对话、学过的记录、主对话、记忆（链接到 `<数据>/memory/当前/`）、项目说明、资料目录；旧数据有才放谈方向、方向、旧跨次记录）；导入会话 = 只读原件 + 可写正文、不联网；`denyRead` 挡存密钥的位置。
@@ -56,7 +56,7 @@
 
 - `thread_message.relayThrough` 记录程序转交原文截至哪行；`program_fact.deferred` 存停着的串也要收到的说明变更，由下一轮 `turn_context.deferredLines` 标记投递；`relayLines` 标记本轮转交，只有正常完成后追加的 `deliveredContext` 回执才算送达，失败/停止后下一轮按原身份重投。
 - `thread_message.attached`：程序附给模型、不算对话原文的内容（开场的短目录、记忆总索引与本项目最近经历、现在；W22 前的还有跨次记录、上次学习的整份原文），发给模型时排在学习者这次的话前面（试验中）；渲染原文、给别的对话看时都不带。没有 `attached` 的旧行，附的内容拼在 text 末尾，渲染时去掉。
-- `turn_context`：这一轮输入前附上的事，有才记（停止 / 删讨论串、主对话每轮的当前项目说明与讨论串状态、新接上时的最近消息、攒着的组件操作）；`forLine` 指那轮输入。
+- `turn_context`：这一轮输入前附上的事，有才记（停止 / 删讨论串、主对话每轮的当前项目说明与讨论串状态、新接上时的最近消息、学习页当前项名顺序与默认接续位置、攒着的组件操作）；`forLine` 指那轮输入。
 - `turn_failed`：服务交回的报错记在 `notice`，不记成 `assistant_message`。
 - `context_opened` = 核心请求适配器采用的提示与工具，不证明内核实际生效；Claude 的请求选项与初始化回执分别记 `model_raw.claude_context_request` / `claude_sdk_init`；`context_used` = 每轮跑完时上下文多大、输出多少；`model_raw` = 适配层的原始消息（含思考概要）；`model_session` = 续接凭据。
 - `message_tidied`（试验中）：学习对话对学习者一行话的整理，原话不动，同一行以后写的为准。`cross_note`：旧数据（W22 起不再写），编号 `会话 id:L行号`，用 `replaces` 指被替换、撤回的。

@@ -318,7 +318,7 @@ function PageFrame(props: {
 
   // 正本里新来的页面改动：叫小窗局部刷新，并告诉核心收到了（页面工具在等）。打开页面前已有的不算
   const seen = useRef<number | undefined>(undefined);
-  const waiting = useRef<number[]>([]);
+  const waiting = useRef<{ line: number; paths: string[] }[]>([]);
   useEffect(() => {
     if (!loaded) return;
     const top = records.at(-1)?.line ?? 0;
@@ -331,8 +331,9 @@ function PageFrame(props: {
       if (line <= seen.current || r.type !== 'page_change') continue;
       lastPageLine.current = line;
       api.pageApplied(loopId, { line, received: true }).catch(onError);
-      if (ready.current) post({ kind: 'apply', line, paths: r.files.map((f) => f.path) });
-      else waiting.current.push(line);
+      const change = { line, paths: r.files.map((f) => f.path) };
+      if (ready.current) post({ kind: 'apply', ...change });
+      else waiting.current.push(change);
     }
     seen.current = Math.max(seen.current, top);
   }, [records, loaded, loopId, post, onError]);
@@ -384,10 +385,8 @@ function PageFrame(props: {
           post({ kind: 'marks', marks: l.marks });
           post({ kind: 'draft', text: l.draft, running: l.running });
           postReveal();
-          // 加载期间来的改动：重新加载的已是最新，直接算应用过
-          for (const line of waiting.current) {
-            api.pageApplied(loopId, { line, errors: [] }).catch(onError);
-          }
+          // 加载请求可能早于这些改动；就绪后真正补应用，由小窗交回结果，不能直接报成功。
+          for (const change of waiting.current) post({ kind: 'apply', ...change });
           waiting.current = [];
           break;
         }

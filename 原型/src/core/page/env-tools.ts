@@ -198,8 +198,8 @@ export function envTools(o: EnvToolDeps, loopId: string): ToolSpec[] {
     }
     const applied = await o.applies.wait(loopId, line);
     const browser =
-      applied === undefined
-        ? '学习者这会儿没开着这一页，浏览器里还没跑过；他打开时就是改后的样子。'
+      'timeout' in applied
+        ? `${applied.timeout === 'received' ? `等待 ${String(applied.waitMs / 1000)} 秒未收到浏览器确认` : `浏览器已确认收到改动，但随后 ${String(applied.waitMs / 1000)} 秒内未交回应用结果`}；改动已保存，浏览器是否已显示尚未确认。这不代表学习者不在看。`
         : applied.errors.length > 0
           ? `学习者的浏览器里应用后报错（改动已生效，页面就是这样）：\n${applied.errors.map((e) => `- ${e}`).join('\n')}`
           : '学习者的页面已更新。';

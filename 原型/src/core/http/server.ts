@@ -522,7 +522,13 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     });
     res.write(': ok\n\n');
     sseClients.add(res);
-    res.on('close', () => sseClients.delete(res));
+    // 注释帧保活，不产生业务事件；避免代理把没有新消息的连接当作空闲连接切断。
+    const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 15_000);
+    heartbeat.unref();
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
   }
 
   const unsubscribe = opts.hub.subscribe((e) => {
