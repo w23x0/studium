@@ -565,22 +565,26 @@ class Channel implements AsyncIterable<ModelEvent> {
   }
 }
 
+/** 输入队列只属于这一次 SDK 连接；重建时不能让旧进程再消费新一轮的输入。 */
+interface SdkConnection {
+  input: AsyncQueue<SDKUserMessage>;
+  output: AsyncIterator<SDKMessage>;
+  query: Query;
+}
+
 /**
  * 一份 SDK 对话。SDK 的输出是一条连续的流：send() 那一轮的事交给 send()；不在哪一轮里的事（续接凭据、模型名、
  * 用量）与框架自己接着跑的一轮经 listen() 交给核心。一次只交一条输入（W12 §3.1 起不再中途插话）。
  */
 class SdkConversation implements ModelConversation {
-  private readonly input = new AsyncQueue<SDKUserMessage>();
-  private output: AsyncIterator<SDKMessage> | undefined;
-  private close_: (() => void) | undefined;
+  private connection: SdkConnection | undefined;
+  private closed = false;
   private sessionId: string | undefined;
   private reportedModel: string | undefined;
   /** 正在跑的那一轮（send() 的或模型自己起的）；没有 = 主模型空着。 */
   private current: Channel | undefined;
-  /** SDK 的 query（中断、问额度用）。 */
-  private query_: Query | undefined;
   /** 学习者点了停止：这一轮的结果按停下收尾。 */
-  private stopping = false;
+  private stopping: Channel | undefined;
   /** 本轮主模型每次回话的用量（按 message id；同一次回话会拆成几条 SDK 消息）。 */
   private readonly usage = new Map<string, { context: number; output: number }>();
   /** 见过、还没配上结果的工具调用（按 tool_use id）；沙盒动作由它配对。 */
@@ -599,8 +603,8 @@ class SdkConversation implements ModelConversation {
 
   /** 问一次订阅额度（W14 §3 来源一）；进程还没起 = undefined。 */
   async askUsage(): Promise<UsageAnswer | undefined> {
-    if (this.query_ === undefined) return undefined;
-    return this.query_.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+    if (this.connection === undefined) return undefined;
+    return this.connection.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
       skipBehaviors: true,
     });
   }
@@ -609,24 +613,40 @@ class SdkConversation implements ModelConversation {
     this.handlers = handlers;
   }
 
-  private start(): void {
-    if (this.output !== undefined) return;
-    const q = query({
-      prompt: this.input,
-      options: sdkOptionsFor(this.spec, this.options),
-    });
-    this.query_ = q;
-    this.owner.live.add(this);
-    this.close_ = () => {
-      q.close();
+  private start(): SdkConnection {
+    if (this.connection !== undefined) return this.connection;
+    const spec = {
+      ...this.spec,
+      ...(this.sessionId !== undefined ? { resumeToken: this.sessionId } : {}),
+      // 第一次分叉拿到新凭据后，恢复应接自己的分支，不能回原凭据重新分叉。
+      fork: this.spec.fork === true && this.sessionId === this.spec.resumeToken,
     };
-    this.output = q[Symbol.asyncIterator]();
-    void this.pump(this.output);
+    const input = new AsyncQueue<SDKUserMessage>();
+    const q = query({
+      prompt: input,
+      options: sdkOptionsFor(spec, this.options),
+    });
+    const connection = { input, output: q[Symbol.asyncIterator](), query: q };
+    this.connection = connection;
+    this.owner.live.add(this);
+    this.current?.push({
+      kind: 'raw',
+      payload: {
+        type: 'claude_context_request',
+        systemPrompt: spec.systemPrompt,
+        snapshot: false,
+        resume: spec.resumeToken,
+        fork: spec.fork,
+        evidence: 'sdk_options_not_server_prompt',
+      },
+    });
+    void this.pump(connection);
+    return connection;
   }
 
-  private push(input: TurnInput): void {
+  private push(connection: SdkConnection, input: TurnInput): void {
     const uuid = randomUUID();
-    this.input.push({
+    connection.input.push({
       type: 'user',
       message: {
         role: 'user',
@@ -651,54 +671,80 @@ class SdkConversation implements ModelConversation {
    * 同一个对话之后接着用。
    */
   async interrupt(): Promise<void> {
-    if (this.current === undefined || this.query_ === undefined) return;
-    this.stopping = true;
-    await this.query_.interrupt();
+    const connection = this.connection;
+    const turn = this.current;
+    if (turn === undefined || connection === undefined) return;
+    this.stopping = turn;
+    try {
+      await connection.query.interrupt();
+    } catch (e) {
+      // 已收尾或已换连接的中断失败不再影响下一轮；关闭旧连接也会让待答的中断请求失败。
+      if (this.connection !== connection || this.current !== turn) return;
+      console.error('Agent SDK 中断失败，关闭本次连接：', e);
+      this.disconnect(connection, { kind: 'turn_end' });
+    }
   }
 
   async *send(input: TurnInput): AsyncGenerator<ModelEvent> {
-    const opening = this.output === undefined;
-    this.start();
     // 模型自己起的那一轮还没跑完：等它收尾再发（核心那边会把它当一轮接着记）
     while (this.current !== undefined) await this.current.ended();
+    if (this.closed) throw new Error('Agent SDK 对话已关闭');
     const turn = new Channel();
     this.current = turn;
-    if (opening)
-      turn.push({
-        kind: 'raw',
-        payload: {
-          type: 'claude_context_request',
-          systemPrompt: this.spec.systemPrompt,
-          snapshot: false,
-          resume: this.spec.resumeToken,
-          fork: this.spec.fork === true,
-          evidence: 'sdk_options_not_server_prompt',
-        },
-      });
-    this.push(input);
-    yield* turn;
+    try {
+      // 等待上一轮时连接可能死亡，所以在等待后检查，并用最新凭据重建。
+      const connection = this.start();
+      this.push(connection, input);
+      yield* turn;
+    } finally {
+      // 消费方提前退出（例如记正本失败）也要收掉 SDK，不能留下无人接收的一轮。
+      if (this.current === turn) {
+        const last: ModelEvent = { kind: 'turn_error', reason: 'Agent SDK 本轮输出未读完' };
+        if (this.connection !== undefined) this.disconnect(this.connection, last);
+        else this.finishTurn(last);
+      }
+    }
   }
 
   /** 一直读 SDK 的输出，分给正在跑的那一轮，或经 listen() 交给核心。 */
-  private async pump(output: AsyncIterator<SDKMessage>): Promise<void> {
-    for (;;) {
-      let next: IteratorResult<SDKMessage>;
-      try {
-        next = await output.next();
-      } catch (e) {
-        this.owner.live.delete(this);
-        this.finishTurn({
-          kind: 'turn_error',
-          reason: `Agent SDK 出错：${e instanceof Error ? e.message : String(e)}`,
-        });
-        return;
+  private async pump(connection: SdkConnection): Promise<void> {
+    try {
+      for (;;) {
+        const next = await connection.output.next();
+        // close() 后旧流仍可能有已排好的消息；不能把它们交给后来的一轮。
+        if (this.connection !== connection) return;
+        if (next.done === true) {
+          this.disconnect(connection, { kind: 'turn_error', reason: 'Agent SDK 提前结束了对话' });
+          return;
+        }
+        for (const ev of this.eventsOf(next.value)) {
+          if (this.connection !== connection) return;
+          this.route(ev);
+        }
       }
-      if (next.done === true) {
-        this.owner.live.delete(this);
-        this.finishTurn({ kind: 'turn_error', reason: 'Agent SDK 提前结束了对话' });
-        return;
-      }
-      for (const ev of this.eventsOf(next.value)) this.route(ev);
+    } catch (e) {
+      this.disconnect(connection, {
+        kind: 'turn_error',
+        reason: `Agent SDK 出错：${e instanceof Error ? e.message : String(e)}`,
+      });
+    }
+  }
+
+  /** 只在整条输出流死亡或主动放弃连接时调用；普通 result 报错仍可在原连接上继续。 */
+  private disconnect(connection: SdkConnection, last: ModelEvent): void {
+    if (this.connection !== connection) return;
+    this.connection = undefined;
+    this.owner.live.delete(this);
+    connection.input.end(true);
+    this.usage.clear();
+    this.toolUses.clear();
+    this.apiErrors.length = 0;
+    this.finishTurn(this.stopping === this.current ? { kind: 'turn_end' } : last);
+    try {
+      connection.query.close();
+    } catch (e) {
+      // 已失效的连接不能复用；资源关闭失败留诊断，但不让本轮或下一轮一直等它。
+      console.error('关闭 Agent SDK 失效连接失败：', e);
     }
   }
 
@@ -709,8 +755,7 @@ class SdkConversation implements ModelConversation {
     if (ev.kind === 'result') {
       if (this.current === undefined) return;
       // 学习者点了停止：这一轮的结果按停下收尾，不算失败
-      const stopped = this.stopping;
-      this.stopping = false;
+      const stopped = this.stopping === this.current;
       this.finishTurn(ev.failed && !stopped ? turnError(ev) : { kind: 'turn_end' });
       return;
     }
@@ -734,6 +779,7 @@ class SdkConversation implements ModelConversation {
     if (turn === undefined) return;
     turn.push(last);
     this.current = undefined;
+    if (this.stopping === turn) this.stopping = undefined;
     turn.end();
   }
 
@@ -873,9 +919,10 @@ class SdkConversation implements ModelConversation {
   }
 
   close(): Promise<void> {
-    this.owner.live.delete(this);
-    this.input.end();
-    this.close_?.();
+    this.closed = true;
+    if (this.connection !== undefined) {
+      this.disconnect(this.connection, { kind: 'turn_error', reason: 'Agent SDK 对话已关闭' });
+    }
     return Promise.resolve();
   }
 }
@@ -932,13 +979,15 @@ class AsyncQueue<T> implements AsyncIterable<T> {
   private ended = false;
 
   push(item: T): void {
+    if (this.ended) throw new Error('不能向已结束的队列发送消息');
     const w = this.waiters.shift();
     if (w) w({ value: item, done: false });
     else this.items.push(item);
   }
 
-  end(): void {
+  end(discard = false): void {
     this.ended = true;
+    if (discard) this.items = [];
     for (const w of this.waiters.splice(0)) w({ value: undefined, done: true });
   }
 

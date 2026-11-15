@@ -27,7 +27,7 @@
 
 - `src/shared/`：正本类型 `records.ts`；核心↔界面协议 `protocol.ts` `protocol-learned.ts`；出处 `citation.ts`；标准学习环境 `page-env.ts`（按行号重放页面文件、页面上的表 `pageFlow` 与分段 `flowSections`、该标哪些改动 `pageMarks`、路径检查、小窗与界面之间的话）；旧竖流学习页从正本算 `stream-page.ts`；讨论串分组与结束没有 `threads.ts`；组件 `screen.ts`；左栏 `sidebar.ts`；时间 `time.ts`；用量类型 `usage.ts`。
 - `src/core/main.ts` 读环境变量起服务；`src/core/app.ts` 组装：数据目录锁 → 派生索引 → 知识层 → Studium + Hub → 本地服务。
-- `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
+- `src/core/hub.ts`：会话管理：一次一轮、事件推送、重启后按正本里的续接凭据接上；每轮比较当前沙盒权限，资料范围变化时自动续接重建连接；会话之间发话 `hub.message`（马上返回，对方这一轮跑完回的话送回发话方）。
 - `src/core/studium.ts`：各会话的系统提示与工具：主对话管讨论串的一套（开、发话、读、列、改名、结束 / 重开、改自己上一条、表情）；`read_thread` 统一读消息、改话、操作与页面编辑，也可按页面路径/历史行号读文件全文；讨论串之间互读互发、`close_thread` / `endThread`、学习对话的 `tidy_message` 与页面工具、导入会话的判归与 mineru；删除讨论串、停止、改最后一句。
 - `src/core/model/`：模型接口 `port.ts`（含可选的订阅额度 `quota()`）；适配器 `claude-agent-sdk.ts`、`codex-app-server.ts`、`pi.ts`（联网工具 `pi-web.ts`）；`profiles.ts` 按会话种类配模型与强度；`sandbox-paths.ts`。
 - `src/core/page/`：学习页。标准学习环境（W23）：`env-tools.ts` 页面工具（`page_read` `page_write` `page_edit` `page_delete`，改动记 `page_change`、等浏览器交回加载报错；W25：新建的内容文件默认接在这一轮当前写到的地方、`after` 插在 / 挪到某一项后面、`place` 挪过来或拿出表、直接写的话是 `对话/<行号>.md`、学习者的话 `L<行号>` 能挪能拿掉）、`applies.ts` 等浏览器应用改动、`starter.ts` 起始工程；`store.ts` 页面文件按字节指纹存（旧组件的块与清单也在这里）；`screens.ts` 学习者在页面 / 组件上的操作、报错、每轮附给学习对话的事；`stream-tools.ts` 旧竖流的页面工具（只为记忆整理那一支保留工具名单）。
@@ -37,7 +37,7 @@
 - `src/core/memory/`：学习者记忆（W22，试验中）。开场附全局索引和本项目最近三条经历，其他项目经历按需读；注明整理覆盖行号，未覆盖的近期学习者输入附短原话或原文位置（11-13 试验，不等待整理）。`store.ts` 存放：正本 `log.jsonl` 一行一批改动，当前内容是派生层，索引按认识开头三行生成；`tidy.ts` 对话结束整理（全局一次一个、草稿比对与核对、被别处改过请它重写、失败记一行不写半批）。学习对话中途记用 `note_memory`，主对话读索引用 `read_memory`（`studium.ts`）。
 - `src/core/cross-notes.ts`：W22 前的跨次记录，渲染 `只读/旧跨次记录.md`；维护修正用 `replaces` 追加替代，`repair` 标来源，不推进最后学习活动时间。
 - `src/core/learned.ts`：学过的记录与外部导入指针。`src/core/goal.ts`：旧谈方向留下的方向目标与原文（模型还读）。
-- `src/core/knowledge/`：`materials.ts` 资料存一处、每份带归属，读原文都经它；`search.ts` 全文检索；`chat-export.ts` 别处 AI 对话导出 → 逐条 md。
+- `src/core/knowledge/`：`materials.ts` 资料存一处、每份带归属，读原文都经它；重新处理只按已保存原件重建工作层，版本与导入日期保留，缺原件要求重新导入；`search.ts` 全文检索；`chat-export.ts` 别处 AI 对话导出 → 逐条 md。
 - `src/core/message-images.ts`：学习发话附图，验证真实格式与尺寸，原件按会话保存；三模型适配器接真实图片内容。
 - `src/core/http/workspace-routes.ts`：资料原件只读（范围检查、安全路径、PDF分段读取）与可见发话全文查找/只读上下文。
 - `src/core/uploads.ts`：上传与分流（按扩展名放、标待判，导入会话判归哪边，记 `upload_routed`；主对话的 `import_local` 也走这里）。`src/core/sources.ts`：原文与出处核对。
@@ -76,7 +76,7 @@
 
 ## 真模型
 
-- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的（custom / snapshot:false，重启续接与整理分叉采用当前版本；前缀变更可能影响缓存及旧思考，消息历史保留）；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。 Opus 5.5 把一轮里工具调用之前写的文字作为过程说明放进思考块返回（现在取的是概要），不会成为 `assistant_message`、不上页面；要给学习者看的内容须经页面工具写进页面，或放在最后一次工具调用之后（11-15 查到，运行提示已照此写）。
+- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的（custom / snapshot:false，重启续接与整理分叉采用当前版本；前缀变更可能影响缓存及旧思考，消息历史保留）；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`；SDK 输出流结束或抛错会使连接失效，下一轮按最新凭据重建，普通一轮报错仍可复用连接。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。 Opus 5.5 把一轮里工具调用之前写的文字作为过程说明放进思考块返回（现在取的是概要），不会成为 `assistant_message`、不上页面；要给学习者看的内容须经页面工具写进页面，或放在最后一次工具调用之后（11-15 查到，运行提示已照此写）。
 - Codex / GPT：见 `Codex接入.md`。设置里选内核，首次默认 Claude。
 - pi（试验中）：接 Claude / Codex 之外的模型（DeepSeek、GPT API 等），用 `@earendil-works/pi-coding-agent` 的开发包。模型写作 `服务商/模型 id`；Key 与默认模型读 pi 自己的配置（`~/.pi/agent/`，终端里 `pi` → `/login`）；`anthropic`、`openai-codex` 两家不列（订阅只在官方客户端用）。不套沙盒：通用工具直接在工作区跑，命令的环境去掉密钥；不读 AGENTS.md、技能、扩展，系统提示用我们自己的（pi 会在末尾加一段 `<cwd>`）。联网靠 `STUDIUM_PI_MCP` 指的 MCP 配置（实际取工具时才读取，格式同 mcpServers，可多一项 `tools` 按远端原名只开几个工具；注册时按服务隔离名称、支持分页）。运行时提示补充无沙盒的实际边界与联网工具是否可用，实际系统提示与工具另记 `model_raw.pi_context`；过程记录和上下文导出识别 pi 的消息。会话文件在 `<数据>/pi/sessions/`，续接前检查历史，缺失或为空则报错；临时分支只在内存里运行，不回写原文件。
 

@@ -91,9 +91,6 @@ export const UNSUPPORTED_EXT = new Set([
   '.dmg',
 ]);
 
-/** 本机拷进来的种类（原件层 + 工作层那套）；网页、仓库、联网查来的各走自己的流程。 */
-const LOCAL_KINDS: readonly MaterialKind[] = ['pdf', 'subtitle', 'md', 'file'];
-
 interface Entry {
   id: string;
   dir: string;
@@ -272,7 +269,7 @@ export class Materials {
   }
 
   /** 在后台处理；失败写进 source.json（状态“失败”带原因），不伪装可用。 */
-  private run(dir: string, src: MaterialSource, req: AddMaterialRequest): void {
+  private run(dir: string, src: MaterialSource, req?: AddMaterialRequest): void {
     const job = this.process(dir, src, req)
       .catch(async (err: unknown) => {
         await this.update(src.id, (current) => ({
@@ -290,7 +287,7 @@ export class Materials {
 
   /**
    * 重试一份失败 / 有问题的资料（工单 W9 §4.4、W11 §4）：清掉工作层（正文、按页段的转换结果），原件层留着，
-   * 按原来的来源再处理一遍；原件里有不是纯文字的，重开一个导入会话。处理中的不重试。
+   * 从保存的原件重新处理，不回来源抓取、不改变版本和导入日期；缺原件须重新导入。处理中的不重试。
    */
   async retry(id: string): Promise<MaterialSource> {
     const dir = this.dirOf(id);
@@ -298,21 +295,20 @@ export class Materials {
       if (current.removed !== undefined) throw new MaterialError('这份资料已删除');
       if (current.status === '处理中' || this.pending.has(id))
         throw new MaterialError('这份还在处理，等它跑完再说');
-      const keepOriginal = LOCAL_KINDS.includes(current.kind);
-      for (const name of await readdir(dir)) {
-        if (name === SOURCE_FILE || (keepOriginal && name === ORIGINAL_DIR)) continue;
+      // 先检查再清理：旧仓库可能只有正文，不能把仅存的内容删掉后才发现没有原件。
+      await this.requireOriginal(dir, current);
+      for (const name of [BODY_DIR, MINERU_DIR]) {
         await rm(join(dir, name), { recursive: true, force: true });
       }
       const next: MaterialSource = {
         ...current,
         status: '处理中',
-        fetchedAt: new Date().toISOString(),
       };
       delete next.problems;
       delete next.converter;
       return next;
     });
-    this.run(dir, src, { kind: src.kind, origin: src.origin, title: src.title });
+    this.run(dir, src);
     return src;
   }
 
@@ -659,16 +655,108 @@ export class Materials {
 
   // ───────────── 内部：按种类处理 ─────────────
 
-  private async process(dir: string, src: MaterialSource, req: AddMaterialRequest): Promise<void> {
+  /** 首次导入才取得原件；先收齐再放入原件层，失败的半份不能被后续重试当成完整原件。 */
+  private async captureOriginal(
+    dir: string,
+    src: MaterialSource,
+    req: AddMaterialRequest,
+  ): Promise<MaterialSource> {
+    const temp = join(dir, `.原件-${randomBytes(6).toString('hex')}`);
+    let version = src.version;
+    let fetchedAt = src.fetchedAt;
+    let title = src.title;
+    try {
+      switch (src.kind) {
+        case 'pdf':
+        case 'subtitle':
+        case 'md':
+        case 'file': {
+          const st = await stat(src.origin);
+          await mkdir(temp, { recursive: true });
+          await cp(src.origin, st.isDirectory() ? temp : join(temp, basename(src.origin)), {
+            recursive: true,
+            filter: (p) => !p.split(/[/\\]/).some((seg) => seg === '.git'),
+          });
+          version = await originalFingerprint(temp);
+          break;
+        }
+        case 'repo': {
+          await run('git', ['clone', '--quiet', '--no-hardlinks', '--', src.origin, temp], {
+            timeout: COMMAND_TIMEOUT_MS,
+          });
+          if (req.commit !== undefined && req.commit.trim() !== '') {
+            await run('git', ['-C', temp, 'checkout', '--quiet', req.commit.trim()], {
+              timeout: COMMAND_TIMEOUT_MS,
+            });
+          }
+          version = (await run('git', ['-C', temp, 'rev-parse', 'HEAD'])).stdout.trim();
+          break;
+        }
+        case 'web':
+        case 'search': {
+          const res = await fetch(src.origin, {
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          }).catch((e: unknown) => {
+            throw new Error(
+              `抓不到这个网址（网络不通、网站拒绝或超时）：${e instanceof Error ? e.message : String(e)}`,
+            );
+          });
+          if (!res.ok) throw new Error(`抓取失败：HTTP ${String(res.status)}`);
+          await mkdir(temp, { recursive: true });
+          if ((res.headers.get('content-type') ?? '').includes('application/pdf')) {
+            const name = basename(new URL(src.origin).pathname) || '原件';
+            const pdf = join(temp, name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`);
+            await writeFile(pdf, Buffer.from(await res.arrayBuffer()));
+            version = await hashFile(pdf);
+          } else {
+            const html = await res.text();
+            await writeFile(join(temp, '快照.html'), html, 'utf8');
+            const pageTitle = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
+            if (req.title === undefined && pageTitle) title = decodeEntities(pageTitle);
+          }
+          fetchedAt = new Date().toISOString();
+          if (version === '') version = fetchedAt;
+          break;
+        }
+      }
+      await rename(temp, join(dir, ORIGINAL_DIR));
+      return await this.update(src.id, (current) => ({ ...current, version, fetchedAt, title }));
+    } finally {
+      // 成功时临时目录已改名；失败只清掉这次没收齐的副本。
+      await rm(temp, { recursive: true, force: true });
+    }
+  }
+
+  /** 重建前检查原件；缺失或空目录不回原来源补抓，也不动现有工作层。 */
+  private async requireOriginal(dir: string, src: MaterialSource): Promise<string[]> {
+    const original = join(dir, ORIGINAL_DIR);
+    const unavailable = () => new MaterialError('这份资料没有可重建的原件，请重新导入');
+    let files: string[];
+    try {
+      if (!(await stat(original)).isDirectory()) throw unavailable();
+      files = await allFiles(original, true);
+    } catch (err) {
+      if (isNotFound(err)) throw unavailable();
+      throw err;
+    }
+    if (files.length === 0) throw unavailable();
+    if (
+      (src.kind === 'web' || src.kind === 'search') &&
+      !files.includes('快照.html') &&
+      files.filter((f) => extname(f).toLowerCase() === '.pdf').length !== 1
+    ) {
+      throw new MaterialError('这份资料的网页或 PDF 原件不完整，请重新导入');
+    }
+    return files;
+  }
+
+  private async process(dir: string, src: MaterialSource, req?: AddMaterialRequest): Promise<void> {
+    if (req !== undefined) src = await this.captureOriginal(dir, src, req);
+    const files = await this.requireOriginal(dir, src);
     const body = join(dir, BODY_DIR);
     const original = join(dir, ORIGINAL_DIR);
     const done = async (
-      rest: Partial<
-        Pick<
-          MaterialSource,
-          'status' | 'version' | 'fetchedAt' | 'converter' | 'title' | 'problems'
-        >
-      >,
+      rest: Partial<Pick<MaterialSource, 'status' | 'converter' | 'problems'>>,
     ): Promise<void> => {
       await this.update(src.id, (current) => ({ ...current, status: '可用', ...rest }));
     };
@@ -677,58 +765,30 @@ export class Materials {
       case 'subtitle':
       case 'md':
       case 'file':
-        return this.importLocal(dir, src);
-      case 'repo': {
-        await run('git', ['clone', '--quiet', src.origin, body], { timeout: COMMAND_TIMEOUT_MS });
-        if (req.commit !== undefined && req.commit.trim() !== '') {
-          await run('git', ['-C', body, 'checkout', '--quiet', req.commit.trim()], {
-            timeout: COMMAND_TIMEOUT_MS,
-          });
-        }
-        const head = (await run('git', ['-C', body, 'rev-parse', 'HEAD'])).stdout.trim();
-        // 固定在这次提交：引用写 文件:行号，提交固定后不变
-        return done({ version: head, converter: 'none' });
-      }
+        return this.processLocal(dir, src);
+      case 'repo':
+        // 原件包含固定提交的 .git 和工作树；符号链接保留原写法，正文中的编辑不会碰原件。
+        await cp(original, body, { recursive: true, verbatimSymlinks: true });
+        return done({ converter: 'none' });
       case 'web':
       case 'search': {
-        const res = await fetch(src.origin, {
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        }).catch((e: unknown) => {
-          throw new Error(
-            `抓不到这个网址（网络不通、网站拒绝或超时）：${e instanceof Error ? e.message : String(e)}`,
-          );
-        });
-        if (!res.ok) throw new Error(`抓取失败：HTTP ${String(res.status)}`);
-        if ((res.headers.get('content-type') ?? '').includes('application/pdf')) {
-          // 网址指向的是 PDF：存原件，照新 PDF 转（工单 W9 进度页有记）
-          await mkdir(original, { recursive: true });
-          const name = basename(new URL(src.origin).pathname) || '原件';
-          const pdf = join(original, name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`);
-          await writeFile(pdf, Buffer.from(await res.arrayBuffer()));
-          const version = await hashFile(pdf);
-          const r = await this.convertPdf(pdf, join(dir, MINERU_DIR), body);
-          if (typeof r === 'string') {
-            return done({ version, status: '失败', problems: [r] });
-          }
-          return done({ version, fetchedAt: new Date().toISOString(), converter: 'mineru' });
+        if (!files.includes('快照.html')) {
+          const pdf = files.find((f) => extname(f).toLowerCase() === '.pdf');
+          if (pdf === undefined) throw new MaterialError('这份资料没有 PDF 原件，请重新导入');
+          const r = await this.convertPdf(join(original, pdf), join(dir, MINERU_DIR), body);
+          if (typeof r === 'string') return done({ status: '失败', problems: [r] });
+          return done({ converter: 'mineru' });
         }
-        const html = await res.text();
-        await mkdir(original, { recursive: true });
-        await writeFile(join(original, '快照.html'), html, 'utf8');
-        const at = new Date().toISOString();
+        const html = await readFile(join(original, '快照.html'), 'utf8');
         const md = htmlToMarkdown(html);
         await mkdir(body, { recursive: true });
         await writeFile(
           join(body, '网页.md'),
-          `> 来源：${src.origin}\n> 抓取：${at}${src.kind === 'search' ? '\n> 联网查来' : ''}\n\n${md}\n`,
+          `> 来源：${src.origin}\n> 抓取：${src.fetchedAt}${src.kind === 'search' ? '\n> 联网查来' : ''}\n\n${md}\n`,
           'utf8',
         );
-        const pageTitle = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
         return done({
-          version: at,
-          fetchedAt: at,
           converter: 'html-to-md',
-          ...(req.title === undefined && pageTitle ? { title: decodeEntities(pageTitle) } : {}),
           ...(md.trim() === '' ? { status: '部分可用', problems: ['网页转出来没有正文'] } : {}),
         });
       }
@@ -736,26 +796,15 @@ export class Materials {
   }
 
   /**
-   * 本机拷进来的一份（W11 §3）：原件层原样拷入（文件夹的内容直接放进 `原件/`，单个文件放 `原件/<文件名>`；
-   * 已有原件 = 重试，不再拷）；纯文字由程序拷进 `正文/`（同一相对路径；字幕转 md，判为对话记录的对话导出
-   * 转逐条 md 并加开头那句）。原件里还有不是纯文字的（PDF、图片、Word……）：状态保持“处理中”，交导入会话。
+   * 本机原件的纯文字拷进 `正文/`（同一相对路径；字幕转 md，判为对话记录的导出转逐条 md 并加开头那句）。
+   * 原件里还有不是纯文字的（PDF、图片、Word……）：状态保持“处理中”，交导入会话。
    */
-  private async importLocal(dir: string, src: MaterialSource): Promise<void> {
-    const original = join(dir, ORIGINAL_DIR);
-    if (!(await exists(original))) {
-      const st = await stat(src.origin);
-      await mkdir(original, { recursive: true });
-      await cp(src.origin, st.isDirectory() ? original : join(original, basename(src.origin)), {
-        recursive: true,
-        filter: (p) => !p.split(/[/\\]/).some((seg) => seg === '.git'),
-      });
-    }
-    const { all, version, skipped, others, converter } = await this.copyText(dir, src);
+  private async processLocal(dir: string, src: MaterialSource): Promise<void> {
+    const { all, skipped, others, converter } = await this.copyText(dir, src);
     const problems = skipped.length > 0 ? [`转不了，原件里留着：${skipped.join('、')}`] : [];
     if (all.length === skipped.length) {
       await this.update(src.id, (current) => ({
         ...current,
-        version,
         status: '失败',
         problems: ['没有能读的内容', ...problems],
       }));
@@ -766,7 +815,6 @@ export class Materials {
     if (others.length === 0 && src.learned === undefined && src.classify === undefined) {
       await this.update(src.id, (current) => ({
         ...current,
-        version,
         converter,
         status: '可用',
         ...(problems.length > 0 ? { problems } : {}),
@@ -776,7 +824,6 @@ export class Materials {
     // 交导入会话：状态保持“处理中”，会话交回后改（W11 §4）
     const updated = await this.update(src.id, (current) => ({
       ...current,
-      version,
       // 只为写总结 / 判归哪边的记 summary：被打断时文字照样能读，不算失败
       converter: others.length === 0 ? 'summary' : 'import-session',
       ...(problems.length > 0 ? { problems } : {}),
@@ -798,14 +845,13 @@ export class Materials {
 
   /**
    * 原件里的纯文字按同一相对路径放进 `正文/`（字幕转 md，对话记录的对话导出转逐条 md 并加开头那句）；
-   * 返回原件清单、整份指纹、转不了的、不是纯文字的（交导入会话）与用的转换。
+   * 返回原件清单、转不了的、不是纯文字的（交导入会话）与用的转换。
    */
   private async copyText(
     dir: string,
     src: MaterialSource,
   ): Promise<{
     all: string[];
-    version: string;
     skipped: string[];
     others: string[];
     converter: string;
@@ -813,7 +859,6 @@ export class Materials {
     const original = join(dir, ORIGINAL_DIR);
     const body = join(dir, BODY_DIR);
     const all = await allFiles(original);
-    const version = await hashTree(original, all);
     const chat = src.learned?.channel === '对话记录';
     const skipped: string[] = [];
     const others: string[] = [];
@@ -846,7 +891,7 @@ export class Materials {
       await mkdir(dirname(join(body, name)), { recursive: true });
       await writeFile(join(body, name), text, 'utf8');
     }
-    return { all, version, skipped, others, converter };
+    return { all, skipped, others, converter };
   }
 
   /**
@@ -935,18 +980,8 @@ export function freshMaterialId(base: string, taken: Set<string>): string {
   }
 }
 
-async function exists(p: string): Promise<boolean> {
-  try {
-    await stat(p);
-    return true;
-  } catch (err) {
-    if (isNotFound(err)) return false;
-    throw err;
-  }
-}
-
-/** 目录里全部文件（相对路径，排好序；不进 .git）。 */
-async function allFiles(root: string): Promise<string[]> {
+/** 目录里全部文件（相对路径，排好序；不进 .git，检查原件存在时也计入符号链接）。 */
+async function allFiles(root: string, includeLinks = false): Promise<string[]> {
   const out: string[] = [];
   const walk = async (d: string): Promise<void> => {
     const entries = await readdir(d, { withFileTypes: true });
@@ -955,7 +990,9 @@ async function allFiles(root: string): Promise<string[]> {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         if (e.name !== '.git') await walk(p);
-      } else if (e.isFile()) out.push(relative(root, p).split('\\').join('/'));
+      } else if (e.isFile() || (includeLinks && e.isSymbolicLink())) {
+        out.push(relative(root, p).split('\\').join('/'));
+      }
     }
   };
   await walk(root);

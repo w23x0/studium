@@ -43,10 +43,10 @@ export interface KindConfig {
   systemPromptFor?(sessionId: string): Promise<string>;
   /** 本会话的工具；sessionId 让工具知道自己属于哪个会话。 */
   tools(sessionId: string): ToolSpec[] | Promise<ToolSpec[]>;
-  /** 这个会话在沙盒里跑时给它的沙盒（没有 = 不给通用执行）；开模型对话时算一次。 */
+  /** 这个会话本轮的沙盒（没有 = 不给通用执行）；beforeTurn 没交回时现算。 */
   sandbox?(sessionId: string): Promise<SandboxSpec | undefined>;
-  /** 每轮发给模型之前调用：刷新沙盒里那些每轮重渲染的只读文件。 */
-  beforeTurn?(sessionId: string): Promise<void>;
+  /** 每轮发给模型之前刷新只读文件；可同时交回与本轮目录一致的沙盒权限。 */
+  beforeTurn?(sessionId: string): Promise<SandboxSpec | undefined>;
   /**
    * 每轮附在输入前的当前事实：先记一条 turn_context 再发；模型对话照常续接、靠压缩变长。
    * fresh = 这一轮是新开的模型对话（没有可续接的），这时开场还要从记录补上前面说过的（重建只作后备）。
@@ -82,6 +82,8 @@ interface Live {
   log: SessionLog;
   kind: ConversationKind;
   conversation: ModelConversation | undefined;
+  /** 当前模型连接采用的沙盒权限；文件内容刷新不算权限变动。 */
+  sandboxKey?: string;
   /**
    * 排着的轮：一条输入（replyTo = 这条是别的会话发来的话，这一轮最后写的话要送回那个会话），
    * 或模型自己起的一轮（事件已在流里）。
@@ -595,14 +597,28 @@ export class Hub {
         delete live.model;
       }
       live.selection = selected;
-      // 沙盒里每轮重渲染的只读文件（如本次对话）在这里刷新（工单 W4 §5.3）
-      await cfg.beforeTurn?.(sessionId);
+      // 本轮目录与读权限取同一份快照。权限变了就在两轮之间续接重建，旧连接捕获的路径不再沿用。
+      const refreshedSandbox = await cfg.beforeTurn?.(sessionId);
+      const sandbox = refreshedSandbox ?? (await cfg.sandbox?.(sessionId));
+      const permissions = sandboxKey(sandbox);
+      if (live.conversation !== undefined && live.sandboxKey !== permissions) {
+        const old = live.conversation;
+        live.conversation = undefined;
+        await old.close();
+      }
       let delivered = input;
       const fresh = live.conversation === undefined && !(await this.resumable(sessionId, selected));
       const switched = fresh
         ? await this.switchedContext(sessionId, inputLine, live.kind, selected)
         : '';
-      live.conversation ??= await this.openConversation(sessionId, live.kind, cfg, selected);
+      live.conversation ??= await this.openConversation(
+        sessionId,
+        live.kind,
+        cfg,
+        selected,
+        sandbox,
+      );
+      live.sandboxKey = permissions;
       // 上一轮之后发生、要接在上下文后面的事（学习者停止了生成、删了讨论串，W12 §4.3 §4.4）+ 各会话自己的当前事实
       const recs = await this.records(sessionId);
       const acknowledged = new Set(
@@ -862,8 +878,8 @@ export class Hub {
     kind: ConversationKind,
     cfg: KindConfig,
     selected: SelectedModel,
+    sandbox: SandboxSpec | undefined,
   ): Promise<ModelConversation> {
-    const sandbox = await cfg.sandbox?.(sessionId);
     const systemPrompt = (await cfg.systemPromptFor?.(sessionId)) ?? cfg.systemPrompt;
     const tools = await cfg.tools(sessionId);
     await this.recordContext(sessionId, {
@@ -1007,6 +1023,23 @@ export class Hub {
   private iso(): string {
     return new Date().toISOString();
   }
+}
+
+/** 权限按集合比较，目录内容或资料列举顺序变化不重建连接。 */
+function sandboxKey(sandbox: SandboxSpec | undefined): string {
+  if (sandbox === undefined) return 'none';
+  const paths = (entries: { name: string; path: string }[]) =>
+    entries
+      .map((entry) => [entry.name, entry.path] as const)
+      .sort(([an, ap], [bn, bp]) => an.localeCompare(bn) || ap.localeCompare(bp));
+  return JSON.stringify({
+    workdir: sandbox.workdir,
+    readOnly: paths(sandbox.readOnly),
+    writable: paths(sandbox.writable ?? []),
+    network: sandbox.network,
+    commands: sandbox.commands !== false,
+    denyRead: [...new Set(sandbox.denyRead ?? [])].sort(),
+  });
 }
 
 function newLive(log: SessionLog, kind: ConversationKind): Live {

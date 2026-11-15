@@ -43,17 +43,43 @@ export interface Instance {
 
 export function instanceDir(name: string): string {
   if (!/^[\w.-]+$/.test(name)) throw new DriveError(`实例名只能用字母、数字、. _ -：${name}`);
-  return join(RUNS, name);
+  const dir = resolve(RUNS, name);
+  if (dirname(dir) !== RUNS) throw new DriveError(`实例名不能是 . 或 ..：${name}`);
+  // 不沿登记目录的链接读写、停进程或删除；旧的异常登记也必须先人工核对。
+  for (const p of [RUNS, dir]) {
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    if (st !== undefined && !st.isDirectory())
+      throw new DriveError(`实例目录不是普通目录，拒绝操作：${p}`);
+  }
+  return dir;
+}
+
+function checkedDir(inst: Instance): string {
+  const dir = instanceDir(inst.name);
+  const kind: unknown = inst.kind;
+  if (kind !== 'own' && kind !== 'attached') throw new DriveError(`实例登记种类无效：${inst.name}`);
+  if (inst.kind === 'own') {
+    const data = join(dir, 'data');
+    if (inst.dataDir === undefined || resolve(inst.dataDir) !== data)
+      throw new DriveError(`副本数据目录与实例登记不符，拒绝操作：${inst.name}`);
+    const st = lstatSync(data, { throwIfNoEntry: false });
+    if (st !== undefined && !st.isDirectory())
+      throw new DriveError(`副本数据目录不是普通目录，拒绝操作：${data}`);
+  }
+  return dir;
 }
 
 export function load(name: string): Instance {
   const file = join(instanceDir(name), 'instance.json');
   if (!existsSync(file)) throw new DriveError(`没有这个实例：${name}（drive ls 看有哪些）`);
-  return JSON.parse(readFileSync(file, 'utf8')) as Instance;
+  const inst = JSON.parse(readFileSync(file, 'utf8')) as Instance;
+  if (inst.name !== name) throw new DriveError(`实例登记名称与目录不符，拒绝操作：${name}`);
+  checkedDir(inst);
+  return inst;
 }
 
 export function save(inst: Instance): void {
-  const dir = instanceDir(inst.name);
+  const dir = checkedDir(inst);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'instance.json'), `${JSON.stringify(inst, null, 2)}\n`, { mode: 0o600 });
 }
@@ -66,6 +92,7 @@ export function list(): Instance[] {
 }
 
 export function setCurrent(name: string): void {
+  instanceDir(name);
   mkdirSync(RUNS, { recursive: true });
   writeFileSync(join(RUNS, 'current'), `${name}\n`);
 }
@@ -351,6 +378,7 @@ export async function attach(o: {
 // ───────────── 关 ─────────────
 
 export async function down(inst: Instance, purge: boolean): Promise<string[]> {
+  checkedDir(inst);
   const said: string[] = [];
   if (alive(inst.browserPid)) {
     process.kill(inst.browserPid as number, 'SIGTERM');
@@ -370,18 +398,12 @@ export async function down(inst: Instance, purge: boolean): Promise<string[]> {
   delete rest.browserPid;
   delete rest.pid;
   if (purge) {
-    // 副本里跑过 Claude 的话，SDK 按工作目录在 ~/.claude/projects/ 下存了会话文件（目录名 = 路径里非字母数字都换成 -）
-    if (inst.kind === 'own' && inst.dataDir !== undefined) {
-      const projects = join(homedir(), '.claude', 'projects');
-      const prefix = inst.dataDir.replace(/[^A-Za-z0-9]/g, '-');
-      if (existsSync(projects)) {
-        for (const d of readdirSync(projects)) {
-          if (d.startsWith(prefix)) rmSync(join(projects, d), { recursive: true, force: true });
-        }
-      }
-    }
-    rmSync(instanceDir(inst.name), { recursive: true, force: true });
-    said.push(inst.kind === 'own' ? '副本数据与登记已删' : '登记已删');
+    // 等进程退出后再核对一次；最终删除始终限于 RUNS 下这个直接子目录。
+    const dir = checkedDir(inst);
+    // SDK 目录的路径编码会把 a_b、a-b 等不同实例合到一处，前缀也不能证明会话归属。
+    // 这里仅清当前实例；SDK 续接缓存保留，不能按目录名递归删除其他实例的历史。
+    rmSync(dir, { recursive: true, force: true });
+    said.push(inst.kind === 'own' ? '副本数据与登记已删（SDK 续接缓存保留）' : '登记已删');
   } else save(rest);
   return said;
 }

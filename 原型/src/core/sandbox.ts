@@ -238,32 +238,14 @@ export class Sandboxes {
    * 资料正文另各一项（只读/资料/<id> 是指向正文目录的链接，读写判断按解开链接后的真实路径）。
    */
   async forLoop(loopId: string): Promise<SandboxSpec> {
-    const workdir = this.workdir(loopId);
-    await mkdir(workdir, { recursive: true });
-    await this.refreshLoop(loopId);
-    const ids = await this.o.scopeOf(loopId);
-    return {
-      workdir,
-      readOnly: [
-        { name: '', path: this.readOnlyRoot(loopId) },
-        { name: RO.memory, path: this.o.memoryDir },
-        ...(await Promise.all(
-          ids.map(async (b) => ({
-            name: `${RO.materials}/${b}`,
-            path: await this.o.materials.bodyDir(b),
-          })),
-        )),
-      ],
-      network: false,
-      denyRead: this.denyRead(false),
-    };
+    return this.refreshLoop(loopId);
   }
 
   /**
    * 每轮发给模型之前重写只读区（说明、本次对话、学过的记录、主对话、项目说明、记忆链接、资料目录；
-   * 旧数据有才放：谈方向、方向、旧跨次记录）。
+   * 旧数据有才放：谈方向、方向、旧跨次记录）。交回同一份资料范围对应的权限，供本轮连接采用。
    */
-  async refreshLoop(loopId: string): Promise<void> {
+  async refreshLoop(loopId: string): Promise<SandboxSpec> {
     const ro = this.readOnlyRoot(loopId);
     await mkdir(ro, { recursive: true });
     // 工作区里的 只读 链接（模型删了下一轮补回来）
@@ -305,12 +287,26 @@ export class Sandboxes {
     const oldNotes = await this.o.oldNotesOf(loopId);
     if (oldNotes !== '') await writeFile(join(ro, RO.oldNotes), `${oldNotes}\n`, 'utf8');
     else await rm(join(ro, RO.oldNotes), { force: true });
-    const materials = await this.writeMaterials(loopId, join(ro, RO.materials));
+    const ids = await this.o.scopeOf(loopId);
+    const materialPaths = await Promise.all(
+      ids.map(async (id) => ({ id, path: await this.o.materials.bodyDir(id) })),
+    );
+    await this.writeMaterials(materialPaths, join(ro, RO.materials));
     await writeFile(
       join(ro, RO.guide),
-      `${guideText(ro, materials, { talks: talks.length > 0, goal: goal !== '', notes: oldNotes !== '' })}\n`,
+      `${guideText(ro, ids.length, { talks: talks.length > 0, goal: goal !== '', notes: oldNotes !== '' })}\n`,
       'utf8',
     );
+    return {
+      workdir: this.workdir(loopId),
+      readOnly: [
+        { name: '', path: ro },
+        { name: RO.memory, path: this.o.memoryDir },
+        ...materialPaths.map(({ id, path }) => ({ name: `${RO.materials}/${id}`, path })),
+      ],
+      network: false,
+      denyRead: this.denyRead(false),
+    };
   }
 
   /** 一次学习的对话原文（与它在 学过的记录/ 里那份文件下半截同一份）。 */
@@ -358,10 +354,13 @@ export class Sandboxes {
 
   /**
    * 只读/资料/：`目录.md`（本项目能读的每份一行）+ 每份一个指向正文目录的链接（按归属：学习者的 + 本项目的；
-   * 学过的笔记也在这里按原目录挂）。返回几份。
+   * 学过的笔记也在这里按原目录挂）。目录与本轮沙盒权限使用相同的资料路径。
    */
-  private async writeMaterials(sessionId: string, dir: string): Promise<number> {
-    const ids = await this.o.scopeOf(sessionId);
+  private async writeMaterials(
+    materials: { id: string; path: string }[],
+    dir: string,
+  ): Promise<void> {
+    const ids = materials.map(({ id }) => id);
     // 只删链接本身，不跟进链接（fs.rm 不跟随符号链接）
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
@@ -372,8 +371,7 @@ export class Sandboxes {
         : '# 本项目能读的资料\n\n还没有能用的资料（缺资料依据）。\n',
       'utf8',
     );
-    for (const id of ids) await symlink(await this.o.materials.bodyDir(id), join(dir, id), 'dir');
-    return ids.length;
+    for (const { id, path } of materials) await symlink(path, join(dir, id), 'dir');
   }
 
   /**
