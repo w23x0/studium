@@ -1,6 +1,6 @@
 # 页面消息可见性修复
 
-> 状态：实现与隔离验收完成，正式部署另记在末节。本页仅作修复证据，不新增产品设计。
+> 状态：已修复、隔离验收并部署，事实见末节。本页仅作修复证据，不新增产品设计。
 
 | 项   | 内容                                                                                                                             |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -40,7 +40,7 @@
 - 实际浏览器 DOM：隐藏阶段四个原名都不在表中，只有拿掉提示；恢复后四个原名各出现一次。L30 原话保留，“看整理后的”能展开两段；模型话显示第三版标记，未编辑模型话原文仍在，公式渲染正常。
 - 截图与 DOM 证据：`/tmp/studium-visibility-hidden.png`、`/tmp/studium-visibility-restored.png`、`/tmp/studium-visibility-final.png`；相应 `*-dom.json`。浏览器通过 web-access 的 CDP 接入；固定端口缺 WebSocket 路径的问题只在 `/tmp` 代理副本修正，未修改仓库技能。隔离 iframe 用项目已有 Playwright 读取，截图由 CDP 完成。
 - 旧记录兼容：将副本实际 L75、L156 的隐藏操作仅在内存中投影成旧版 `files: [{path, hash: null}]`，用同一份后续真实恢复记录重放。隐藏阶段四项均不可见，编辑版指纹保留；恢复四项各一份，模型话仍取第三版、未编辑原话与学习者整理版不变。未写回任何 JSONL；不是再次调用旧模型。
-- 汇总事实：`/tmp/studium-visibility-verification.json`。驱动四轮输出：`/tmp/studium-visibility-phase1.log` 至 `phase4.log`。真实 SDK 原生记录位于 `~/.claude/projects/` 中含本 worktree 与 `visibility` 的目录，文件名为上述副本凭据。
+- 汇总事实：`/tmp/studium-visibility-verification.json`。驱动四轮输出：`/tmp/studium-visibility-phase1.log` 至 `phase4.log`。这些截图、DOM、日志、校验清单均另存本验收 worktree 的 `原型/var-drive/visibility/evidence/`（文件名去掉 `studium-visibility-` 前缀），数据与证据保留。真实 SDK 原生记录位于 `~/.claude/projects/` 中含本 worktree 与 `visibility` 的目录，文件名为上述副本凭据。
 
 ## 验证限度
 
@@ -51,5 +51,11 @@
 
 ## 检查与部署
 
-- 源码 `npm run check` 通过；副本 UI 与页面底座构建通过。
-- 部署前待做最终文档检查、提交、合入 main、再次确认空闲并备份。实际提交与部署事实完成后补在这里。
+- 最终 `npm run check`（类型、lint、格式）通过，副本 UI 与页面底座构建通过，`git diff --check` 通过；未加依赖。
+- 修复提交 `124173c`（`fix(proto): 修复页面消息隐藏与原身份恢复`）已快进合入 `/home/w23x/Studium` 的 `main`，合并前正式工作区干净；并行规则提交 `0b7c7f3` 已保留。
+- 部署前多次通过真实接口核对 10 个项目、24 个现行会话没有运行或排队，记忆整理与资料处理空闲；最后一次在 12:40:18（UTC+8），随后重启。
+- 备份：`/home/w23x/Studium/原型/var-备份/2026-11-15T04-39-36-256Z/`。
+- 正式 `studium.service` 于 2026-11-15 12:40:18（UTC+8）重启，MainPID=2023514，active；认证、界面和学习页入口均 HTTP 200，部署后再次核对全部空闲。
+- 真模型验收前后 58 份正式会话 / 记忆日志完整不变；部署前后包括历史 JSONL、资料原件与 source.json 的 87 个文件字节与长度均未变。正式 SDK 原生续接文件未变。
+- 副本核心、陪跑浏览器、本次新开的浏览器标签与临时 CDP 浏览器 / 代理均已停止；副本数据与证据、SDK 记录保留。没有向正式学习串发验收消息。
+- 部署事实另作中文文档提交并合入本机 main，未 push。本轮没有待完成的实现或部署工作。
