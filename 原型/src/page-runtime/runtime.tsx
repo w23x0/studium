@@ -36,6 +36,7 @@ import {
 import { prepareMath } from '../ui/lib/math.ts';
 import { blockChanges, changedLines } from '../ui/text-changes.ts';
 import type { MessageImage } from '../shared/protocol-images.ts';
+import { findSearchRange, highlightSearch } from './search.ts';
 
 // ───────────── 地址 ─────────────
 
@@ -195,6 +196,7 @@ setTheme(params.get('theme') === 'dark');
 
 const BASE_CSS = `
 studium-md, studium-include { display: block; }
+::highlight(studium-search) { background: #f6d86b; color: #241c08; }
 studium-flow { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
 studium-flow > * { min-width: 0; }
 .studium-said { align-self: flex-end; max-width: 88%; display: flex; flex-direction: column; align-items: flex-end; gap: 0.3rem; scroll-margin-top: 0.75rem; }
@@ -1364,7 +1366,45 @@ function sameAttrs(a: Element, b: Element): boolean {
   return true;
 }
 
-function reveal(path: string): void {
+let searchRequest = 0;
+
+function reveal(path: string, text?: string): void {
+  if (text !== undefined) {
+    const request = ++searchRequest;
+    // 搜索跳转优先于此前的阅读位置，以及页面首次打开时的默认落点。
+    pendingScroll = undefined;
+    userMoved = true;
+    document.querySelector('[data-studium="search-status"]')?.remove();
+    (CSS as { highlights?: HighlightRegistry }).highlights?.delete('studium-search');
+    const seek = (attempt: number) => {
+      if (request !== searchRequest) return;
+      const node = flowNode(path);
+      const targets =
+        path === PAGE_ENTRY ? [document.body] : node !== undefined ? [node] : usersOf(path);
+      for (const target of targets) {
+        const range = findSearchRange(target, text);
+        if (range === undefined) continue;
+        const start = range.startContainer.parentElement;
+        if (start !== null) for (const folded of foldedIn(start)) folded.open = true;
+        highlightSearch(range);
+        return;
+      }
+      if (attempt < 6) {
+        setTimeout(() => seek(attempt + 1), Math.min(100 * 2 ** attempt, 1200));
+      } else {
+        const notice = document.createElement('p');
+        notice.dataset.studium = 'search-status';
+        notice.setAttribute('role', 'status');
+        notice.textContent = '这段内容已经变化或收起，当前页面里没有找到。';
+        notice.style.cssText =
+          'position:fixed;left:1rem;right:1rem;bottom:1rem;padding:.75rem 1rem;border:1px solid var(--studium-border);background:var(--studium-bg);color:var(--studium-fg);z-index:9999;border-radius:.75rem;font-size:.875rem';
+        document.body.append(notice);
+        setTimeout(() => notice.remove(), 6000);
+      }
+    };
+    seek(0);
+    return;
+  }
   const el = path === PAGE_ENTRY ? marked.find((m) => visible(m)) : markTargets(path).at(0);
   if (el === undefined) return;
   el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1419,7 +1459,7 @@ window.addEventListener('message', (e) => {
       void setMarks(m.marks);
       break;
     case 'reveal':
-      reveal(m.path);
+      reveal(m.path, m.text);
       break;
     case 'restore-scroll':
       pendingScroll = { y: m.y };

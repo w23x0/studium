@@ -4,11 +4,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { rmSync } from 'node:fs';
 import type { SessionSummary } from '../../shared/protocol.ts';
 import { CONVERSATION_KINDS, type LogRecord, type NumberedRecord } from '../../shared/records.ts';
+import { isVisibleActivity } from '../../shared/session-activity.ts';
 import type { DataDir } from '../log/data-dir.ts';
 import { readRecords } from '../log/session-log.ts';
 
-// 14：只收 main、loop、import（旧种类的正本留在磁盘上，不进索引）；不存正文，对话全文搜索没人调
-const SCHEMA_VERSION = 14;
+// 15：界面活动时间单独派生，不让后台记录顶走“继续学习”；旧 last_at 的模型上下文含义不变。
+const SCHEMA_VERSION = 15;
 
 export class DerivedIndex {
   private constructor(private readonly db: DatabaseSync) {}
@@ -56,9 +57,17 @@ export class DerivedIndex {
     if (record.type === 'session_opened') {
       this.db
         .prepare(
-          'INSERT OR REPLACE INTO sessions (session_id, kind, title, parent, opened_at, last_at) VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT OR REPLACE INTO sessions (session_id, kind, title, parent, opened_at, last_at, visible_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         )
-        .run(sessionId, record.kind, record.title, record.parent ?? null, record.at, record.at);
+        .run(
+          sessionId,
+          record.kind,
+          record.title,
+          record.parent ?? null,
+          record.at,
+          record.at,
+          record.at,
+        );
     } else if (record.type === 'thread_deleted') {
       // 学习者删了一个讨论串（W12 §4.3）：记在主对话里；另记一张表，重建时不怕被删的那条还没建
       this.db.prepare('INSERT OR REPLACE INTO deleted (session_id) VALUES (?)').run(record.session);
@@ -79,6 +88,11 @@ export class DerivedIndex {
         this.touch(sessionId, record.at);
       }
     }
+    if (isVisibleActivity(record)) {
+      this.db
+        .prepare('UPDATE sessions SET visible_at = MAX(visible_at, ?) WHERE session_id = ?')
+        .run(record.at, sessionId);
+    }
     this.db
       .prepare('INSERT OR REPLACE INTO records (session_id, line, type, at) VALUES (?, ?, ?, ?)')
       .run(sessionId, line, record.type, record.at);
@@ -91,7 +105,7 @@ export class DerivedIndex {
   listSessions(): SessionSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT s.session_id, s.kind, s.title, s.parent, s.opened_at, s.last_at, s.mark
+        `SELECT s.session_id, s.kind, s.title, s.parent, s.opened_at, s.last_at, s.visible_at, s.mark
          FROM sessions s
          WHERE s.session_id NOT IN (SELECT session_id FROM deleted)
          ORDER BY s.opened_at DESC`,
@@ -103,6 +117,7 @@ export class DerivedIndex {
       parent: string | null;
       opened_at: string;
       last_at: string | null;
+      visible_at: string;
       mark: 'ended' | null;
     }[];
     return rows.map((r) => ({
@@ -111,6 +126,7 @@ export class DerivedIndex {
       title: r.title,
       openedAt: r.opened_at,
       ...(r.last_at !== null ? { lastAt: r.last_at } : {}),
+      lastVisibleAt: r.visible_at,
       ...(r.parent !== null ? { parent: r.parent } : {}),
       ...(r.mark !== null ? { mark: r.mark } : {}),
     }));
@@ -180,6 +196,7 @@ function createSchema(db: DatabaseSync): void {
       parent TEXT,
       opened_at TEXT NOT NULL,
       last_at TEXT NOT NULL,
+      visible_at TEXT NOT NULL,
       mark TEXT
     );
     CREATE TABLE deleted (

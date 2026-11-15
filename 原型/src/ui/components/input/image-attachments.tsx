@@ -1,5 +1,5 @@
 import { CameraIcon, ImagePlusIcon, LoaderCircleIcon, XIcon } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   IMAGE_TYPES,
   MAX_IMAGE_BYTES,
@@ -33,20 +33,25 @@ export function ImageAttachments(props: {
   api: ImageAttachmentApi;
   onFiles: (files: File[]) => void;
   onRemove: (id: string) => void;
+  compact?: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
+  const [expanded, setExpanded] = useState(false);
   const full = props.images.length >= MAX_MESSAGE_IMAGES;
   const button =
     'text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50';
   return (
     <div className="flex flex-col gap-2" data-testid="image-attachments">
-      {props.images.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-1">
+      {props.images.length > 0 && (!props.compact || expanded) && (
+        <div
+          className="flex gap-2 overflow-x-auto overscroll-x-contain px-1 pt-1 pb-1"
+          data-testid="image-previews"
+        >
           {props.images.map((image) => (
             <div
               key={image.id}
-              className="bg-muted relative flex w-24 flex-col rounded-lg border p-1"
+              className="bg-muted relative flex w-18 shrink-0 flex-col rounded-lg border p-1 md:w-24"
             >
               <a
                 href={props.api.url(image.id)}
@@ -57,7 +62,7 @@ export function ImageAttachments(props: {
                 <img
                   src={props.api.url(image.id)}
                   alt={image.name}
-                  className="h-20 w-full rounded object-contain"
+                  className="h-12 w-full rounded object-contain md:h-20"
                 />
               </a>
               <span className="truncate px-1 text-[0.65rem]" title={image.name}>
@@ -120,14 +125,24 @@ export function ImageAttachments(props: {
           <CameraIcon className="size-4" />
           拍照
         </button>
+        {props.compact && props.images.length > 0 && (
+          <button
+            type="button"
+            className={button}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {props.images.length} 张图片 · {expanded ? '收起' : '查看'}
+          </button>
+        )}
         {props.busy ? (
           <span className="text-muted-foreground flex items-center gap-1 text-xs">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
             正在上传图片…
           </span>
-        ) : (
+        ) : !props.compact ? (
           <span className="text-muted-foreground text-[0.65rem]">最多 4 张 · 每张 5 MB</span>
-        )}
+        ) : null}
       </div>
     </div>
   );

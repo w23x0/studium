@@ -14,6 +14,7 @@ import {
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../../../shared/protocol.ts';
+import type { WorkspacePageTarget } from '../../../shared/protocol-workspace.ts';
 import type { SidebarActionRequest, SidebarView } from '../../../shared/sidebar.ts';
 import { useActivity } from '../../hooks/use-sidebar.ts';
 import { useSetting } from '../../settings.ts';
@@ -47,7 +48,7 @@ export interface SidebarProps {
   active: SidebarActive;
   onAct: (req: SidebarActionRequest) => void;
   onOpenProject: (id: string) => void;
-  onOpenChat: (id: string) => void;
+  onOpenChat: (id: string, target?: WorkspacePageTarget) => void;
   onOpenProjects: () => void;
   onNewProject: () => void;
   /** 窄屏抽屉里：一直展开，不给收起按钮。 */
@@ -83,9 +84,9 @@ export function Sidebar(props: SidebarProps) {
         setSearching(false);
         props.onOpenProject(id);
       }}
-      onOpenChat={(id) => {
+      onOpenChat={(id, target) => {
         setSearching(false);
-        props.onOpenChat(id);
+        props.onOpenChat(id, target);
       }}
     />
   );

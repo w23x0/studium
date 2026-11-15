@@ -8,8 +8,10 @@ export interface SessionSummary {
   kind: ConversationKind;
   title: string;
   openedAt: string;
-  /** 最近一条记录的时间（派生层算的；左栏“最近”按它排）。 */
+  /** 最近一条记录的时间（派生层算的；模型上下文等沿用）。 */
   lastAt?: string;
+  /** 最近一次可见对话活动；界面的“最近”与“继续学习”按它排，不含后台维护。 */
+  lastVisibleAt?: string;
   parent?: string;
   /** 派生层记下的状态：讨论串结束着；没有 = 开着。 */
   mark?: 'ended';

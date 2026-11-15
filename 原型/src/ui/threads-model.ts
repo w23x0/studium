@@ -2,6 +2,7 @@
 // 分组规则在 `../shared/threads.ts`（主对话里的讨论串卡片也用它，W12 §4.1）。
 // 学习者删掉的讨论串核心那边就不列了（W12 §4.3）。
 import type { SessionSummary } from '../shared/protocol.ts';
+import { sessionActivityAt } from '../shared/session-activity.ts';
 import { threadGroup, type ThreadGroup } from '../shared/threads.ts';
 
 export type { ThreadGroup };
@@ -20,7 +21,7 @@ export function threadGroups(
   const out: Record<ThreadGroup, ThreadRow[]> = { open: [], ended: [] };
   for (const s of sessions) {
     if (s.parent !== projectId || s.kind !== 'loop') continue;
-    out[threadGroup(s)].push({ id: s.sessionId, title: s.title, at: s.lastAt ?? s.openedAt });
+    out[threadGroup(s)].push({ id: s.sessionId, title: s.title, at: sessionActivityAt(s) });
   }
   for (const g of Object.values(out)) g.sort((a, b) => b.at.localeCompare(a.at));
   return out;

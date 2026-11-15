@@ -24,6 +24,7 @@ import { latestContext } from '../../../shared/usage.ts';
 import { api } from '../../api.ts';
 import { messageImageUrl, uploadMessageImages } from '../../api-images.ts';
 import { readScrollPosition, saveScrollPosition } from '../../hooks/scroll-position.ts';
+import { useLearningViewport } from '../../hooks/use-learning-viewport.ts';
 import { usePanel } from '../../panel.ts';
 import { processGroups, processSummary } from '../../process-model.ts';
 import { useDark } from '../../theme.ts';
@@ -46,6 +47,8 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
   const editable = useMemo(() => lastEditable(records, running), [records, running]);
   const failed = useMemo(() => failedSinceText(records), [records]);
   const composer = useRef<ComposerHandle>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const compact = useLearningViewport(root);
   // 正在选着的那段：选完（松开）、点进输入框、发送前收进输入框（同旧学习页 11-06 的做法）
   const pending = useRef<MessageQuote | undefined>(undefined);
   const keepPending = useCallback(() => {
@@ -56,9 +59,15 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
   }, []);
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="learn-page" data-page="env">
+    <div
+      ref={root}
+      className="flex h-full min-h-0 flex-col"
+      data-testid="learn-page"
+      data-page="env"
+    >
       <div className="shrink-0">
         <TopBar
+          hideNavigation={compact}
           crumbs={[
             {
               label: props.projectTitle || W.projectHome,
@@ -80,14 +89,15 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         draft={draft}
         running={running}
         live={!ended}
+        {...(props.reveal !== undefined ? { reveal: props.reveal } : {})}
         onSelect={(q) => {
           pending.current = q;
         }}
         onSelectEnd={keepPending}
         onError={onError}
       />
-      <div className="shrink-0 border-t">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 pt-2 pb-3">
+      <div className="max-h-[60%] shrink-0 overflow-y-auto overscroll-contain border-t">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2 md:pb-3">
           {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
           <ProcessStrip stream={props.stream} />
           <ConnectionStatus
@@ -98,6 +108,7 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
           />
           <div data-testid="learn-composer">
             <InputComposer
+              compact={compact}
               draftKey={sessionId}
               images={{
                 upload: (files) => uploadMessageImages(sessionId, files),
@@ -239,6 +250,7 @@ function PageFrame(props: {
   draft: string;
   running: boolean;
   live: boolean;
+  reveal?: LearnPageProps['reveal'];
   onSelect: (q: MessageQuote | undefined) => void;
   onSelectEnd: () => void;
   onError: (e: unknown) => void;
@@ -293,6 +305,16 @@ function PageFrame(props: {
     });
   }, [post]);
   const lastPageLine = useRef(0);
+  const revealRef = useRef(props.reveal);
+  revealRef.current = props.reveal;
+  const postReveal = useCallback(() => {
+    const target = revealRef.current;
+    if (target !== undefined && loadedRef.current)
+      post({ kind: 'reveal', path: target.path, text: target.text });
+  }, [post]);
+  useEffect(() => {
+    if (ready.current && loaded) postReveal();
+  }, [props.reveal, loaded, postReveal]);
 
   // 正本里新来的页面改动：叫小窗局部刷新，并告诉核心收到了（页面工具在等）。打开页面前已有的不算
   const seen = useRef<number | undefined>(undefined);
@@ -361,6 +383,7 @@ function PageFrame(props: {
           if (loadedRef.current) postFlow();
           post({ kind: 'marks', marks: l.marks });
           post({ kind: 'draft', text: l.draft, running: l.running });
+          postReveal();
           // 加载期间来的改动：重新加载的已是最新，直接算应用过
           for (const line of waiting.current) {
             api.pageApplied(loopId, { line, errors: [] }).catch(onError);
@@ -429,7 +452,7 @@ function PageFrame(props: {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [loopId, post, postFlow, onError, panel]);
+  }, [loopId, post, postFlow, postReveal, onError, panel]);
 
   if (src === undefined) {
     return <p className="text-muted-foreground p-4 text-sm">{WP.pageLoading}</p>;

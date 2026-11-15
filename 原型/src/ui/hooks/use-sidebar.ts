@@ -1,6 +1,7 @@
 // 左栏的数据：左栏操作的现状（置顶 / 藏起来 / 改名，从核心读）与各对话最近的活动时间（从事件流里跟）。
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { SidebarActionRequest, SidebarView } from '../../shared/sidebar.ts';
+import { isVisibleActivity } from '../../shared/session-activity.ts';
 import { api } from '../api.ts';
 import { EMPTY_VIEW } from '../sidebar-model.ts';
 
@@ -36,8 +37,6 @@ export function useSidebarView(onError: (e: unknown) => void): {
 
 // ── 活动时间：一个订阅，左栏与全部项目页共用 ──
 
-/** 这些记录不算学习者看得见的活动（模型原始消息、续接凭据）。 */
-const QUIET = new Set(['model_raw', 'model_session']);
 let activity: Record<string, string> = {};
 const listeners = new Set<() => void>();
 let stop: (() => void) | undefined;
@@ -45,7 +44,7 @@ let stop: (() => void) | undefined;
 function subscribe(fn: () => void): () => void {
   listeners.add(fn);
   stop ??= api.events((e) => {
-    if (e.type !== 'record' || QUIET.has(e.record.type)) return;
+    if (e.type !== 'record' || !isVisibleActivity(e.record)) return;
     if ((activity[e.sessionId] ?? '') >= e.record.at) return;
     activity = { ...activity, [e.sessionId]: e.record.at };
     for (const l of listeners) l();
@@ -59,7 +58,7 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** 打开页面以后各对话最近一条记录的时间（对话 id → 时间）。 */
+/** 打开页面以后各对话最近一次可见活动的时间（对话 id → 时间）。 */
 export function useActivity(): Readonly<Record<string, string>> {
   return useSyncExternalStore(subscribe, () => activity);
 }

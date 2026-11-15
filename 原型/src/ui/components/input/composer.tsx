@@ -68,6 +68,8 @@ export function InputComposer(props: {
   /** 这个对话现在的上下文大小（最新一条 context_used，W14 §2）；还没回过话不给。 */
   contextTokens?: number;
   modelControls?: ReactNode;
+  /** 手机键盘占用空间时，保留输入与发送，次要设置在退出输入后恢复。 */
+  compact?: boolean;
 }) {
   const [typed, setTyped] = useState(false);
   const [empty, setEmpty] = useState(true);
@@ -120,7 +122,8 @@ export function InputComposer(props: {
 
   useEffect(() => {
     mounted.current = true;
-    area.current?.focus();
+    // 触屏打开讨论串先阅读，不主动弹出键盘。
+    if (!coarse()) area.current?.focus();
     const remember = () => {
       const el = area.current;
       const sel = window.getSelection();
@@ -259,8 +262,9 @@ export function InputComposer(props: {
         : {})}
     >
       <div
+        data-composer-main
         className={cn(
-          'border-foreground/15 focus-within:border-foreground/30 bg-card flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border p-3 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-[border-color]',
+          'border-foreground/15 focus-within:border-foreground/30 bg-card flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border p-2 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-[border-color] md:p-3',
           dragging && 'border-primary border-dashed',
         )}
       >
@@ -273,6 +277,7 @@ export function InputComposer(props: {
               void attachments.add(files);
             }}
             onRemove={attachments.remove}
+            compact={props.compact === true}
           />
         )}
         {upload !== undefined && (
@@ -347,7 +352,10 @@ export function InputComposer(props: {
               contentEditable
               suppressContentEditableWarning
               data-testid="composer-input"
-              className="max-h-48 min-h-8 w-full overflow-y-auto px-1.5 py-1 text-base leading-6 break-words whitespace-pre-wrap outline-none"
+              className={cn(
+                'min-h-8 w-full overflow-y-auto overscroll-contain px-1.5 py-1 text-base leading-6 break-words whitespace-pre-wrap outline-none',
+                props.compact ? 'max-h-16' : 'max-h-24 md:max-h-48',
+              )}
               onInput={sync}
               onClick={(e) => {
                 const button = (e.target as Element).closest('[data-quote-remove]');
@@ -427,7 +435,7 @@ export function InputComposer(props: {
           </TooltipIconButton>
         </div>
       </div>
-      <div className="flex items-start justify-between gap-3">
+      <div className={cn('flex items-start justify-between gap-3', props.compact && 'hidden')}>
         <div className="min-w-0 flex-1">{props.modelControls}</div>
         {props.contextTokens !== undefined && (
           <p

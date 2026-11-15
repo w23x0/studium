@@ -40,7 +40,17 @@ export interface WorkspaceLocation {
   sessionTitle: string;
 }
 
-export interface WorkspaceSearchHit extends WorkspaceLocation {
+export type WorkspaceSearchSource = 'page' | 'messages';
+
+export interface WorkspacePageTarget {
+  /** 当前页面里的文件，或学习者发话在页面上的名称。 */
+  path: string;
+  /** 打开后定位并突出显示的文字。 */
+  text: string;
+}
+
+export interface WorkspaceMessageSearchHit extends WorkspaceLocation {
+  kind: 'message';
   line: number;
   at: string;
   role: WorkspaceMessage['role'];
@@ -49,8 +59,19 @@ export interface WorkspaceSearchHit extends WorkspaceLocation {
   context: WorkspaceMessage[];
 }
 
+export interface WorkspacePageSearchHit extends WorkspaceLocation {
+  kind: 'page';
+  line: number;
+  at: string;
+  snippet: string;
+  target: WorkspacePageTarget;
+}
+
+export type WorkspaceSearchHit = WorkspaceMessageSearchHit | WorkspacePageSearchHit;
+
 export interface WorkspaceSearchResponse {
   query: string;
+  source: WorkspaceSearchSource;
   hits: WorkspaceSearchHit[];
   total: number;
 }

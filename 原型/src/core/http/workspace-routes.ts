@@ -19,6 +19,7 @@ import { NotFoundError, type Hub } from '../hub.ts';
 import { isNotFound } from '../log/session-log.ts';
 import type { SidebarStore } from '../sidebar.ts';
 import { BadRequestError, type Studium } from '../studium.ts';
+import { currentPageText, normalizePageText } from '../page/search-text.ts';
 
 interface WorkspaceDeps {
   hub: Hub;
@@ -336,21 +337,48 @@ async function searchWorkspace(
 ): Promise<WorkspaceSearchResponse> {
   const query = (params.get('q') ?? '').trim();
   if (query.length > 300) throw new BadRequestError('检索词最多 300 个字。');
-  if (query === '') return { query, hits: [], total: 0 };
+  const source = params.get('source') ?? 'messages';
+  if (source !== 'page' && source !== 'messages') throw new BadRequestError('检索范围不正确。');
+  if (query === '') return { query, source, hits: [], total: 0 };
   const project = params.get('project');
   const locations = (await visibleSessions(deps)).filter(
     (location) => project === null || location.projectId === project,
   );
-  const needle = query.toLocaleLowerCase();
+  const needle = (source === 'page' ? normalizePageText(query) : query).toLocaleLowerCase();
   const hits: WorkspaceSearchHit[] = [];
   let total = 0;
+  const keep = (hit: WorkspaceSearchHit) => {
+    total++;
+    hits.push(hit);
+    hits.sort((a, b) => b.at.localeCompare(a.at) || b.line - a.line);
+    if (hits.length > MAX_SEARCH_HITS) hits.length = MAX_SEARCH_HITS;
+  };
   for (const location of locations) {
-    const messages = visibleMessages(await deps.hub.records(location.sessionId));
+    const records = await deps.hub.records(location.sessionId);
+    if (source === 'page') {
+      for (const page of await currentPageText(
+        deps.studium.screenStore,
+        location.sessionId,
+        records,
+      )) {
+        if (!page.text.toLocaleLowerCase().includes(needle)) continue;
+        keep({
+          ...location,
+          kind: 'page',
+          line: page.line,
+          at: page.at,
+          snippet: snippet(page.text, needle),
+          target: { path: page.path, text: normalizePageText(query) },
+        });
+      }
+      continue;
+    }
+    const messages = visibleMessages(records);
     for (const [index, message] of messages.entries()) {
       if (!message.text.toLocaleLowerCase().includes(needle)) continue;
-      total++;
-      hits.push({
+      keep({
         ...location,
+        kind: 'message',
         line: message.line,
         at: message.at,
         role: message.role,
@@ -360,12 +388,9 @@ async function searchWorkspace(
           text: snippet(item.text, item.line === message.line ? query : ''),
         })),
       });
-      // 保留最近的结果，避免大量命中时把全部上下文留在内存里。
-      hits.sort((a, b) => b.at.localeCompare(a.at) || b.line - a.line);
-      if (hits.length > MAX_SEARCH_HITS) hits.length = MAX_SEARCH_HITS;
     }
   }
-  return { query, hits, total };
+  return { query, source, hits, total };
 }
 
 async function workspaceExcerpt(

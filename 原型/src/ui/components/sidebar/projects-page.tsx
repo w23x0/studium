@@ -27,7 +27,7 @@ export function ProjectsPage(props: {
   onOpenChat: (id: string) => void;
 }) {
   const activity = useActivity();
-  const list = useMemo(() => {
+  const data = useMemo(() => {
     const d = buildSidebar({
       projects: props.projects,
       sessions: props.sessions,
@@ -35,7 +35,13 @@ export function ProjectsPage(props: {
       activity,
     });
     const pinned = (id: string) => isPinned(props.view, { kind: 'project', id });
-    return [...d.projects.filter((p) => pinned(p.id)), ...d.projects.filter((p) => !pinned(p.id))];
+    return {
+      ...d,
+      projects: [
+        ...d.projects.filter((p) => pinned(p.id)),
+        ...d.projects.filter((p) => !pinned(p.id)),
+      ],
+    };
   }, [props.projects, props.sessions, props.view, activity]);
   return (
     <div data-testid="projects-page" className="flex h-full flex-col">
@@ -52,7 +58,7 @@ export function ProjectsPage(props: {
           <p className="text-muted-foreground -mt-3 text-sm">
             回到正在学的内容，或从一个新问题开始。
           </p>
-          {list.length === 0 ? (
+          {data.projects.length === 0 ? (
             props.loaded && (
               <div
                 data-testid="projects-empty"
@@ -63,15 +69,10 @@ export function ProjectsPage(props: {
             )
           ) : (
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {list.map((p) => {
-                const threads = props.sessions
-                  .filter(
-                    (s) =>
-                      s.kind === 'loop' &&
-                      s.parent === p.id &&
-                      !props.view.hidden.some((h) => h.kind === 'session' && h.id === s.sessionId),
-                  )
-                  .sort((a, b) => (b.lastAt ?? b.openedAt).localeCompare(a.lastAt ?? a.openedAt));
+              {data.projects.map((p) => {
+                const threads = data.chats.filter(
+                  (s) => s.chatKind === 'loop' && s.projectId === p.id,
+                );
                 const recent = threads[0];
                 return (
                   <li key={p.id}>
@@ -115,14 +116,14 @@ export function ProjectsPage(props: {
                           {recent && (
                             <button
                               className="hover:bg-accent/50 mx-1 flex w-full flex-col gap-1 rounded-lg px-2 py-3 text-left"
-                              onClick={() => props.onOpenChat(recent.sessionId)}
+                              onClick={() => props.onOpenChat(recent.id)}
                             >
                               <span className="text-primary text-xs">继续学习 →</span>
                               <span className="line-clamp-2 text-sm font-medium">
-                                {props.view.titles[recent.sessionId] ?? recent.title}
+                                {recent.title}
                               </span>
                               <span className="text-muted-foreground text-xs">
-                                {shortTime(recent.lastAt ?? recent.openedAt)}
+                                {shortTime(recent.lastAt)}
                               </span>
                             </button>
                           )}

@@ -2,6 +2,7 @@ import type {
   MaterialOriginalsResponse,
   WorkspaceExcerptResponse,
   WorkspaceSearchResponse,
+  WorkspaceSearchSource,
 } from '../shared/protocol-workspace.ts';
 import { authenticatedUrl, call, qs } from './api.ts';
 
@@ -9,8 +10,13 @@ const materialPath = (projectId: string, material: string) =>
   `/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(material)}`;
 
 export const workspaceApi = {
-  search: (q: string, project?: string, signal?: AbortSignal) =>
-    call<WorkspaceSearchResponse>(`/workspace/search?${qs({ q, project })}`, {
+  search: (
+    q: string,
+    project?: string,
+    signal?: AbortSignal,
+    source: WorkspaceSearchSource = 'page',
+  ) =>
+    call<WorkspaceSearchResponse>(`/workspace/search?${qs({ q, project, source })}`, {
       ...(signal !== undefined ? { signal } : {}),
     }),
   excerpt: (session: string, line: number, signal?: AbortSignal) =>

@@ -4,7 +4,12 @@ import { Modal } from '@/components/input/modal';
 import { Button } from '@/components/ui/button';
 import { chatSub, chatTitle, searchSidebar, type SidebarData } from '../../sidebar-model.ts';
 import { workspaceApi } from '../../api-workspace.ts';
-import type { WorkspaceSearchResponse } from '../../../shared/protocol-workspace.ts';
+import type {
+  WorkspacePageTarget,
+  WorkspaceSearchHit,
+  WorkspaceSearchResponse,
+  WorkspaceSearchSource,
+} from '../../../shared/protocol-workspace.ts';
 import { usePanel } from '../../panel.ts';
 import { shortTime } from '../../evidence-model.ts';
 import { ExcerptView } from '../sources/excerpt-view.tsx';
@@ -14,10 +19,11 @@ export function SearchDialog(props: {
   projectId?: string | undefined;
   onClose: () => void;
   onOpenProject: (id: string) => void;
-  onOpenChat: (id: string) => void;
+  onOpenChat: (id: string, target?: WorkspacePageTarget) => void;
 }) {
   const [q, setQ] = useState('');
   const [inProject, setInProject] = useState(false);
+  const [source, setSource] = useState<WorkspaceSearchSource>('page');
   const [results, setResults] = useState<WorkspaceSearchResponse>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -25,6 +31,10 @@ export function SearchDialog(props: {
   const panel = usePanel();
   const empty = !q.trim();
   const scope = inProject ? props.projectId : undefined;
+  const openHit = (hit: WorkspaceSearchHit) => {
+    if (hit.kind === 'page') props.onOpenChat(hit.sessionId, hit.target);
+    else setExcerpt({ session: hit.sessionId, line: hit.line });
+  };
   const hits = useMemo(() => {
     const data = scope
       ? {
@@ -48,8 +58,9 @@ export function SearchDialog(props: {
     const abort = new AbortController();
     const timer = setTimeout(() => {
       workspaceApi
-        .search(q.trim(), scope, abort.signal)
+        .search(q.trim(), scope, abort.signal, source)
         .then((data) => {
+          if (abort.signal.aborted) return;
           setResults(data);
           setBusy(false);
         })
@@ -64,7 +75,7 @@ export function SearchDialog(props: {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [q, scope]);
+  }, [q, scope, source]);
   return (
     <Modal
       label="搜索"
@@ -90,8 +101,12 @@ export function SearchDialog(props: {
             <input
               autoFocus
               data-testid="search-input"
-              aria-label="搜索项目、讨论串和对话内容"
-              placeholder="找项目、讨论串，或说过的话…"
+              aria-label="搜索项目、讨论串和学习内容"
+              placeholder={
+                source === 'page'
+                  ? '找项目、讨论串，或学习页里的内容…'
+                  : '找项目、讨论串，或说过的话…'
+              }
               className="min-w-0 flex-1 bg-transparent text-sm outline-none"
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -102,9 +117,27 @@ export function SearchDialog(props: {
                 const message = results?.hits[0];
                 if (project) props.onOpenProject(project.id);
                 else if (chat) props.onOpenChat(chat.id);
-                else if (message) setExcerpt({ session: message.sessionId, line: message.line });
+                else if (message) openHit(message);
               }}
             />
+          </div>
+          <div className="flex gap-1 border-b px-4 py-2" role="group" aria-label="搜索内容范围">
+            <Button
+              size="sm"
+              variant={source === 'page' ? 'secondary' : 'ghost'}
+              aria-pressed={source === 'page'}
+              onClick={() => setSource('page')}
+            >
+              当前学习页
+            </Button>
+            <Button
+              size="sm"
+              variant={source === 'messages' ? 'secondary' : 'ghost'}
+              aria-pressed={source === 'messages'}
+              onClick={() => setSource('messages')}
+            >
+              发话原文
+            </Button>
           </div>
           <div className="text-muted-foreground flex flex-wrap items-center gap-4 border-b px-4 py-2 text-xs">
             {props.projectId && (
@@ -117,7 +150,7 @@ export function SearchDialog(props: {
                 只搜当前项目
               </label>
             )}
-            <span>搜索发话原文</span>
+            <span>{source === 'page' ? '当前页面文字，不含动态图表' : '当时的发话与上下文'}</span>
             {!empty && (
               <button
                 type="button"
@@ -159,7 +192,7 @@ export function SearchDialog(props: {
             )}
             {busy && (
               <p role="status" className="text-muted-foreground px-3 py-4">
-                正在查找对话内容…
+                {source === 'page' ? '正在查找当前学习页…' : '正在查找发话原文…'}
               </p>
             )}
             {error && (
@@ -168,12 +201,14 @@ export function SearchDialog(props: {
               </p>
             )}
             {results && (
-              <Section title={`对话内容 · ${String(results.total)} 处`}>
+              <Section
+                title={`${source === 'page' ? '当前学习页' : '发话原文'} · ${String(results.total)} 处`}
+              >
                 {results.hits.map((h) => (
                   <button
-                    key={`${h.sessionId}:${String(h.line)}`}
+                    key={`${h.sessionId}:${h.kind === 'page' ? h.target.path : String(h.line)}`}
                     className="hover:bg-accent/60 flex flex-col gap-1.5 rounded-lg px-3 py-3 text-left"
-                    onClick={() => setExcerpt({ session: h.sessionId, line: h.line })}
+                    onClick={() => openHit(h)}
                   >
                     <span className="text-muted-foreground text-xs">
                       {h.projectTitle} / {h.sessionTitle} · {shortTime(h.at)}
@@ -181,7 +216,9 @@ export function SearchDialog(props: {
                     <span className="line-clamp-3 whitespace-pre-wrap break-words leading-relaxed">
                       {h.snippet}
                     </span>
-                    <span className="text-primary text-xs">查看原文上下文</span>
+                    <span className="text-primary text-xs">
+                      {h.kind === 'page' ? '打开学习页并定位' : '查看原文上下文'}
+                    </span>
                   </button>
                 ))}
                 {results.total > results.hits.length && (

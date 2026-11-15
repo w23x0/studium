@@ -15,7 +15,7 @@ export interface Crumb {
   testId?: string;
 }
 
-export function TopBar(props: { crumbs: Crumb[]; right?: ReactNode }) {
+export function TopBar(props: { crumbs: Crumb[]; right?: ReactNode; hideNavigation?: boolean }) {
   const layout = useLayout();
   const navigation = useContext(ProjectNavigationContext);
   return (
@@ -54,7 +54,7 @@ export function TopBar(props: { crumbs: Crumb[]; right?: ReactNode }) {
         </nav>
         <div className="ms-auto flex items-center gap-1">{props.right}</div>
       </header>
-      {navigation}
+      {!props.hideNavigation && navigation}
     </>
   );
 }

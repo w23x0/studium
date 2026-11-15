@@ -247,11 +247,30 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
   };
   const under = (name: string, x: string) => {
     let t = thread.get(name);
-    while (t !== undefined) {
+    const seen = new Set<string>();
+    while (t !== undefined && !seen.has(t)) {
       if (t === x) return true;
+      seen.add(t);
       t = thread.get(t);
     }
     return false;
+  };
+  /** 挪进自己的回应里时，断开通回自己的旧归属，再采用新位置的归属；旧记录重放也同样处理。 */
+  const relate = (name: string, parent: string | undefined) => {
+    thread.delete(name);
+    if (parent === undefined || parent === name) return;
+    const seen = new Set<string>();
+    let t: string | undefined = parent;
+    while (t !== undefined) {
+      const next = thread.get(t);
+      if (next === name || seen.has(t)) {
+        thread.delete(t);
+        break;
+      }
+      seen.add(t);
+      t = next;
+    }
+    thread.set(name, parent);
   };
   /**
    * 接着 x 说的话插在哪一项后面：x 本身，或之前已经接着 x 说的那些里最靠后的一项。不要求它们紧挨着 x：
@@ -265,7 +284,7 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
   const learnerTurn = (it: PageFlowItem, at: string | undefined) => {
     items.set(it.name, it);
     put(it.name, at === undefined ? undefined : threadEnd(at));
-    if (at !== undefined) thread.set(it.name, at);
+    relate(it.name, at);
     tail = it.name;
     reply = new Set();
     gone = new Map();
@@ -275,7 +294,7 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
     put(name, tail);
     tail = name;
     reply.add(name);
-    if (anchor !== undefined && !thread.has(name)) thread.set(name, anchor);
+    if (anchor !== undefined && !thread.has(name)) relate(name, anchor);
   };
 
   for (const { line, record: r } of records) {
@@ -372,8 +391,7 @@ export function pageFlow(records: NumberedRecord[]): PageFlow {
           const inChain = reply.has(after);
           const group = thread.get(after);
           put(p, after);
-          if (group !== undefined && group !== p) thread.set(p, group);
-          else thread.delete(p);
+          relate(p, group);
           if (inChain) {
             reply.add(p);
             if (tail === after) tail = p;
@@ -537,7 +555,7 @@ export type PageFrameIn =
   /** 现在该标出的改动（学习者一说话就是空的）；对比的“之前”由底座按 since 去取 at-<since>/。 */
   | { kind: 'marks'; marks: PageMark[] }
   /** 滚到用到这个文件的地方。 */
-  | { kind: 'reveal'; path: string }
+  | { kind: 'reveal'; path: string; text?: string }
   /** 返回学习时恢复阅读位置，仅用于本地界面连续性。 */
   | { kind: 'restore-scroll'; y: number }
   | { kind: 'theme'; dark: boolean }

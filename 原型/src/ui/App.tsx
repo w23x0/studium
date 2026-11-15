@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../shared/protocol.ts';
+import type { WorkspacePageTarget } from '../shared/protocol-workspace.ts';
+import { sessionActivityAt } from '../shared/session-activity.ts';
 import { api, subscribeResync } from './api.ts';
 import { Conversation } from './components/conversation.tsx';
 import { EvidencePanel } from './components/evidence/panel.tsx';
@@ -12,7 +14,7 @@ import { Sidebar } from './components/sidebar/sidebar.tsx';
 import { ProjectsPage } from './components/sidebar/projects-page.tsx';
 import { ThreadsPanel } from './components/threads-panel.tsx';
 import { ProjectNavigationContext, TopBar } from './components/top-bar.tsx';
-import { useSidebarView } from './hooks/use-sidebar.ts';
+import { useActivity, useSidebarView } from './hooks/use-sidebar.ts';
 import { LayoutContext, useNarrow } from './layout.ts';
 import { buildSidebar, withTitles } from './sidebar-model.ts';
 import { threadStatus } from './threads-model.ts';
@@ -50,16 +52,26 @@ export function App() {
   const [panel, setPanel] = useState<PanelState>({ open: false, stack: [] });
   const [error, setError] = useState<string | undefined>();
   const [navOpen, setNavOpen] = useState(false);
+  const [pageReveal, setPageReveal] = useState<
+    (WorkspacePageTarget & { sessionId: string; request: number }) | undefined
+  >();
+  const revealRequest = useRef(0);
   const narrow = useNarrow();
   const [lastChats, setLastChats] = useState<Record<string, string>>(readLastChats);
   const fail = useCallback((e: unknown) => {
     setError(e instanceof Error ? e.message : String(e));
   }, []);
   const sidebar = useSidebarView(fail);
+  // 窄屏抽屉关着时也订阅活动；离开学习页再回项目列表无需刷新。
+  const activity = useActivity();
   /** 对话改过的名字叠上去（左栏“重命名”）。 */
   const sessions = useMemo(
-    () => withTitles(rawSessions, sidebar.view.titles),
-    [rawSessions, sidebar.view.titles],
+    () =>
+      withTitles(rawSessions, sidebar.view.titles).map((s) => ({
+        ...s,
+        lastVisibleAt: sessionActivityAt(s, activity),
+      })),
+    [rawSessions, sidebar.view.titles, activity],
   );
 
   const routeRef = useRef(route);
@@ -68,6 +80,7 @@ export function App() {
     // 换了项目、去全部项目或新建：旁边面板里的东西不再相干，先关上
     const pid = (x: Route | undefined) => (x !== undefined && 'projectId' in x ? x.projectId : '');
     if (pid(routeRef.current) !== pid(r)) setPanel((p) => ({ ...p, open: false }));
+    setPageReveal(undefined);
     setRoute(r);
     setNavOpen(false);
   }, []);
@@ -85,6 +98,8 @@ export function App() {
       const pid = (x: Route | undefined) =>
         x !== undefined && 'projectId' in x ? x.projectId : '';
       if (pid(routeRef.current) !== pid(r)) setPanel((p) => ({ ...p, open: false }));
+      if (routeRef.current === undefined || !sameRoute(routeRef.current, r))
+        setPageReveal(undefined);
       setNavOpen(false);
       setRoute((cur) => (cur !== undefined && sameRoute(cur, r) ? cur : r));
     };
@@ -168,20 +183,22 @@ export function App() {
   const statusOf = useCallback((id: string) => threadStatus(sessions, id), [sessions]);
   const openMain = (id: string) => go({ page: 'chat', projectId: id, current: id });
   const showSession = useCallback(
-    (id: string, list: SessionSummary[]) => {
+    (id: string, list: SessionSummary[], target?: WorkspacePageTarget) => {
       const s = list.find((x) => x.sessionId === id);
       // 别的项目里的对话：连项目一起切过去
       const pid = s?.kind === 'main' ? id : (s?.parent ?? projectId);
       if (pid === undefined) return;
       go({ page: 'chat', projectId: pid, current: id });
+      if (target !== undefined)
+        setPageReveal({ ...target, sessionId: id, request: ++revealRequest.current });
     },
     [go, projectId],
   );
   const open = useCallback(
-    (id: string) => {
+    (id: string, target?: WorkspacePageTarget) => {
       // 新开的对话可能还不在列表里：先刷新再切过去
       refresh()
-        .then((list) => showSession(id, list))
+        .then((list) => showSession(id, list, target))
         .catch(fail);
     },
     [refresh, fail, showSession],
@@ -362,6 +379,7 @@ export function App() {
                       <LearnPage
                         key={current}
                         sessionId={current}
+                        {...(pageReveal?.sessionId === current ? { reveal: pageReveal } : {})}
                         title={currentSession.title}
                         projectTitle={project.title}
                         headerExtra={null}

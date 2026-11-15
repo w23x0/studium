@@ -1,5 +1,6 @@
 // 左栏的纯转换：项目与对话 + 左栏操作的现状（置顶 / 藏起来 / 改名）→ 置顶、最近（只列项目）、全部项目、搜索结果。
 import type { ProjectSummary, SessionSummary } from '../shared/protocol.ts';
+import { sessionActivityAt } from '../shared/session-activity.ts';
 import type { SidebarRef, SidebarView } from '../shared/sidebar.ts';
 import { W } from './wording.ts';
 
@@ -83,11 +84,6 @@ export function buildSidebar(input: {
   const { view } = input;
   const activity = input.activity ?? {};
   const byId = new Map(input.sessions.map((s) => [s.sessionId, s]));
-  const lastOf = (s: SessionSummary) => {
-    const a = activity[s.sessionId];
-    const b = s.lastAt ?? s.openedAt;
-    return a !== undefined && a > b ? a : b;
-  };
   const projectTitle = new Map(input.projects.map((p) => [p.mainSessionId, p.title]));
 
   const chats: ChatItem[] = [];
@@ -96,7 +92,7 @@ export function buildSidebar(input: {
     if (!LISTED.has(s.kind)) continue;
     const pid = projectOfSession(s, byId);
     if (pid === undefined || !projectTitle.has(pid)) continue;
-    const last = lastOf(s);
+    const last = sessionActivityAt(s, activity);
     if ((projectLast.get(pid) ?? '') < last) projectLast.set(pid, last);
     if (has(view.hidden, 'project', pid) || has(view.hidden, 'session', s.sessionId)) continue;
     chats.push({
