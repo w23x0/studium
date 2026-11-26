@@ -25,5 +25,6 @@ Studium 是一个自学系统：产品负责人自己拿它学大学数理与工
 ## 提交
 
 - 提交信息用英文，格式 `type(scope): description`（type：feat / fix / refactor / docs / chore）。
+- `随笔.md`、`.obsidian/` 是他自己改的，有改动就一起提交，不用另外说明。
 - 不自动 `git push`，他要求时再推。云端会话推到 `claude/*` 分支后自己开 PR 合进 `main`。
 - Claude Code 的记忆功能关着；跨会话要记的写进本文件。
