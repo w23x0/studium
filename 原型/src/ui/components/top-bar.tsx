@@ -1,11 +1,12 @@
 // 每页顶上一条（照 T3 Code 的工作区标题栏，高 52px）：左边面包屑（项目 / 当前），右边是这一页的按钮。
-// 左栏收起或在窄屏时，最左边多一个打开左栏的按钮。
+// 左栏收起时，最左边多一个打开左栏的按钮。手机版换成 MobileHeader：最后一段作标题，第一段作下面那行小字，左边圆形返回。
 import { Fragment, type ReactNode } from 'react';
 import { PanelLeftIcon } from 'lucide-react';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { cn } from '@/lib/utils';
 import { useLayout } from '../layout.ts';
 import { W } from '../wording.ts';
+import { MobileHeader } from './mobile/mobile-header.tsx';
 
 export interface Crumb {
   label: string;
@@ -16,6 +17,22 @@ export interface Crumb {
 
 export function TopBar(props: { crumbs: Crumb[]; right?: ReactNode; className?: string }) {
   const layout = useLayout();
+  if (layout.narrow) {
+    const last = props.crumbs.at(-1);
+    const first = props.crumbs.length > 1 ? props.crumbs[0] : undefined;
+    return (
+      <MobileHeader
+        title={last?.label ?? ''}
+        titleTestId={last?.testId}
+        subtitle={first?.label}
+        subtitleTestId={first?.testId}
+        onSubtitle={first?.onClick}
+        onBack={layout.back}
+        right={props.right}
+        {...(props.className !== undefined ? { className: props.className } : {})}
+      />
+    );
+  }
   return (
     <header
       className={cn(

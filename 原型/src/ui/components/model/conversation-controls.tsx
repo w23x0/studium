@@ -85,8 +85,11 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
           className="text-muted-foreground hover:bg-accent hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium disabled:opacity-60"
         >
           <SparklesIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{label}</span>
-          <span className="text-muted-foreground/70 shrink-0 font-normal">
+          {/* 手机单行输入框里只留图标（data-model-label 的两段藏起来） */}
+          <span data-model-label className="truncate">
+            {label}
+          </span>
+          <span data-model-label className="text-muted-foreground/70 shrink-0 font-normal">
             {EFFORT[effort] ?? effort}
           </span>
           <ChevronDownIcon className="size-3 shrink-0 opacity-70" />

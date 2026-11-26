@@ -108,7 +108,7 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         onError={onError}
       />
       <div className="max-h-[60%] shrink-0 overflow-y-auto overscroll-contain border-t">
-        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2 px-(--gutter) pt-2.5 pb-3 sm:pb-4">
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2 px-(--gutter) pt-2.5 pb-[max(var(--safe-bottom),0.75rem)] sm:pb-4">
           {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
           <InputStatus records={records} running={running} />
           <LastWords records={records} running={running} draft={props.stream.draft} />

@@ -137,7 +137,7 @@ export const Thread: FC<{
             className={cn(
               'flex flex-col gap-2',
               !isEmpty &&
-                'from-background via-background/95 sticky bottom-0 mt-auto bg-linear-to-t to-transparent pt-3 pb-3 sm:pb-4',
+                'from-background via-background/95 sticky bottom-0 mt-auto bg-linear-to-t to-transparent pt-3 pb-[max(var(--safe-bottom),0.75rem)] sm:pb-4',
             )}
           >
             {!isEmpty && (

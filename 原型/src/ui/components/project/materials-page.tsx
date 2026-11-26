@@ -92,11 +92,11 @@ function MaterialsPageContent(props: MaterialsPageProps) {
     <div className="flex h-full min-h-0 flex-col" data-testid="project-materials-page">
       {props.header}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-(--gutter) pt-6 pb-16 sm:pt-10">
+        <div className="mx-auto w-full max-w-4xl px-(--gutter) pt-2 pb-16 sm:pt-10 md:pt-6">
           <div className="mb-6 flex items-start justify-between gap-3">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">资料</h1>
-              <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed">
+              <h1 className="text-2xl font-semibold tracking-tight max-md:sr-only">资料</h1>
+              <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed max-md:mt-0">
                 配着学的参考资料，以及你以前的笔记和学习记录。
               </p>
             </div>

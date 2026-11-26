@@ -1,4 +1,4 @@
-import { CameraIcon, ImagePlusIcon, LoaderCircleIcon, XIcon } from 'lucide-react';
+import { CameraIcon, ImagePlusIcon, LoaderCircleIcon, PlusIcon, XIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { cn } from '@/lib/utils';
@@ -41,6 +41,8 @@ export function ImageAttachments(props: {
   /** 紧凑时预览收没收起：预览与按钮分开画时由外面同一份状态管。 */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+  /** 手机版单行输入框：只留一颗“+”（iOS 的选图面板里本来就有拍照），不另摆拍照按钮。 */
+  single?: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
@@ -127,12 +129,12 @@ export function ImageAttachments(props: {
             disabled={props.busy || full}
             onClick={() => picker.current?.click()}
           >
-            <ImagePlusIcon />
+            {props.single === true ? <PlusIcon /> : <ImagePlusIcon />}
           </TooltipIconButton>
           <TooltipIconButton
             tooltip="拍照"
             side="top"
-            className="pointer-fine:hidden"
+            className={cn('pointer-fine:hidden', props.single === true && 'hidden')}
             disabled={props.busy || full}
             onClick={() => camera.current?.click()}
           >

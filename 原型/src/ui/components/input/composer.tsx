@@ -1,10 +1,13 @@
 // 输入框（样子照 T3 Code 的输入卡片：玻璃底、圆角 16px，下面一排是附件、模型、上下文大小、停止与发送）：打字；学习页选中页面上的一段，就在光标处多一个引用块，和文字排在一起，只显示开头（11-06）。
 // 主对话能把文件拖进来上传。
+// 手机上照 T3 Code 手机 App：空着或只有一行时是一颗胶囊（+ · 输入 · 模型 · 发送排成一行），字一折行就展开成卡片（输入在上、按钮一排在下），清空后收回。
+// 输入那一格始终是同一个元素（草稿直接写在它里面），换样子只改排法，不重新挂载。
 import {
   ArrowUpIcon,
   FolderOpenIcon,
   LoaderCircleIcon,
   PaperclipIcon,
+  PlusIcon,
   SquareIcon,
 } from 'lucide-react';
 import {
@@ -21,6 +24,7 @@ import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button
 import { collectDroppedFiles, pickedFiles, type PickedFile } from '@/files';
 import { cn } from '@/lib/utils';
 import { W } from '@/wording';
+import { useNarrow } from '@/layout';
 import { WT } from '@/wording-tools';
 import type { MessageQuote } from '../../../shared/records.ts';
 import {
@@ -79,6 +83,9 @@ export function InputComposer(props: {
   const [uploading, setUploading] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [imagesExpanded, setImagesExpanded] = useState(false);
+  const narrow = useNarrow();
+  /** 手机：字折行了（或有引用块）就展开成卡片，清空才收回（不在临界宽度来回跳）。 */
+  const [wrapped, setWrapped] = useState(false);
   const attachments = useImageDraft(props.draftKey, props.images, (message) => setNotice(message));
   const area = useRef<HTMLDivElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -92,6 +99,12 @@ export function InputComposer(props: {
   /** 光标最后在输入框里的位置：选中页面文字时焦点在外面，引用块放回这里。 */
   const caret = useRef<Range | undefined>(undefined);
 
+  const measure = useCallback(() => {
+    const el = area.current;
+    if (el === null) return;
+    if (el.childNodes.length === 0) setWrapped(false);
+    else if (el.scrollHeight > 36 || el.querySelector('[data-quote]') !== null) setWrapped(true);
+  }, []);
   const sync = useCallback(() => {
     const el = area.current;
     if (el === null) return;
@@ -104,8 +117,9 @@ export function InputComposer(props: {
     }
     setTyped(now.typed !== '');
     setEmpty(el.childNodes.length === 0);
+    measure();
     if (props.draftKey !== undefined) saveDraft(props.draftKey, parts, owner.current);
-  }, [props.draftKey]);
+  }, [props.draftKey, measure]);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -116,10 +130,11 @@ export function InputComposer(props: {
       caret.current = undefined;
       setTyped(draftMessage(parts).typed !== '');
       setEmpty(parts.length === 0);
+      measure();
     };
     restore(props.draftKey !== undefined ? loadDraft(props.draftKey) : []);
     if (props.draftKey !== undefined) return subscribeDraft(props.draftKey, restore);
-  }, [props.draftKey]);
+  }, [props.draftKey, measure]);
 
   useEffect(() => {
     mounted.current = true;
@@ -238,13 +253,18 @@ export function InputComposer(props: {
     }
   };
 
+  // 手机上的胶囊样子：空着或一行字、没有附图与提示时
+  const pill =
+    narrow && !wrapped && attachments.images.length === 0 && notice === undefined && !dragging;
+  const roundSize = pill ? 'size-[2.375rem]' : narrow ? 'size-9' : 'size-8';
+
   const stopButton = props.running === true && props.onStop !== undefined && (
     <TooltipIconButton
       tooltip={WT.stop}
       side="top"
       variant="outline"
       size="icon"
-      className="size-8 rounded-full"
+      className={cn(roundSize, 'shrink-0 rounded-full')}
       aria-label={WT.stop}
       data-testid="stop"
       disabled={stopping}
@@ -269,7 +289,7 @@ export function InputComposer(props: {
       side="top"
       variant="default"
       size="icon"
-      className="size-8 rounded-full"
+      className={cn(roundSize, 'shrink-0 rounded-full')}
       aria-label={W.send}
       data-testid="send"
       disabled={!canSend}
@@ -310,8 +330,10 @@ export function InputComposer(props: {
     >
       <div
         data-composer-main
+        data-pill={pill ? '' : undefined}
         className={cn(
           'composer-surface flex w-full cursor-text flex-col transition-shadow',
+          narrow && 'rounded-[1.5rem]',
           dragging && 'ring-primary ring-2 ring-dashed',
         )}
         onClick={(e) => {
@@ -347,77 +369,95 @@ export function InputComposer(props: {
               ))}
           </div>
         )}
-        <div className="relative min-w-0 px-3.5 pt-3 pb-1">
-          {empty && (
-            <span className="text-muted-foreground/70 pointer-events-none absolute inset-x-3.5 top-3 truncate text-[0.9375rem] leading-6">
-              {props.placeholder}
-            </span>
+        <div
+          className={cn(
+            'flex min-w-0 flex-wrap items-center gap-x-1',
+            pill ? 'flex-nowrap gap-x-0.5 p-1.5' : 'px-2 pb-2',
           )}
+        >
           <div
-            ref={area}
-            role="textbox"
-            aria-multiline="true"
-            aria-label="输入"
-            tabIndex={0}
-            contentEditable
-            suppressContentEditableWarning
-            data-testid="composer-input"
             className={cn(
-              'min-h-6 w-full overflow-y-auto overscroll-contain text-[0.9375rem] leading-6 break-words whitespace-pre-wrap outline-none pointer-coarse:text-base',
-              props.compact ? 'max-h-16' : 'max-h-28 md:max-h-52',
+              'relative min-w-0',
+              pill ? 'flex-1 px-1.5 py-[0.4375rem]' : 'order-first basis-full px-1.5 pt-3 pb-2',
             )}
-            onInput={sync}
-            onClick={(e) => {
-              const button = (e.target as Element).closest('[data-quote-remove]');
-              if (button === null) return;
-              button.closest('[data-quote]')?.remove();
-              sync();
-              area.current?.focus();
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              if (e.shiftKey || coarse()) {
-                // 换行要保住光标与撤销，contentEditable 目前只有这条路
-                // eslint-disable-next-line @typescript-eslint/no-deprecated
-                document.execCommand('insertLineBreak');
+          >
+            {empty && (
+              <span
+                className={cn(
+                  'text-muted-foreground/70 pointer-events-none absolute inset-x-1.5 truncate text-[0.9375rem] leading-6 pointer-coarse:text-base',
+                  pill ? 'top-[0.4375rem]' : 'top-3',
+                )}
+              >
+                {props.placeholder}
+              </span>
+            )}
+            <div
+              ref={area}
+              role="textbox"
+              aria-multiline="true"
+              aria-label="输入"
+              tabIndex={0}
+              contentEditable
+              suppressContentEditableWarning
+              data-testid="composer-input"
+              className={cn(
+                'min-h-6 w-full overflow-y-auto overscroll-contain text-[0.9375rem] leading-6 break-words whitespace-pre-wrap outline-none pointer-coarse:text-base',
+                props.compact ? 'max-h-16' : narrow ? 'max-h-36' : 'max-h-28 md:max-h-52',
+              )}
+              onInput={sync}
+              onClick={(e) => {
+                const button = (e.target as Element).closest('[data-quote-remove]');
+                if (button === null) return;
+                button.closest('[data-quote]')?.remove();
                 sync();
-                return;
-              }
-              void send();
-            }}
-            onPaste={(e) => {
-              // 文字与附件分别接住；粘贴文件时不丢掉同一次粘贴中的文字。
-              e.preventDefault();
-              const text = e.clipboardData.getData('text/plain');
-              if (text !== '') {
-                // eslint-disable-next-line @typescript-eslint/no-deprecated
-                document.execCommand('insertText', false, text);
-                sync();
-              }
-              const files = pickedFiles(e.clipboardData.files);
-              if (files.length > 0) receiveFiles(files);
-            }}
-          />
-        </div>
-        <div className="flex items-center gap-1 px-2 pt-1 pb-2">
-          {props.images !== undefined && (
-            <ImageAttachments
-              part="controls"
-              images={attachments.images}
-              busy={attachments.uploading}
-              api={props.images}
-              onFiles={(files) => {
-                void attachments.add(files);
+                area.current?.focus();
               }}
-              onRemove={attachments.remove}
-              compact={props.compact === true}
-              expanded={imagesExpanded}
-              onExpandedChange={setImagesExpanded}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (e.shiftKey || coarse()) {
+                  // 换行要保住光标与撤销，contentEditable 目前只有这条路
+                  // eslint-disable-next-line @typescript-eslint/no-deprecated
+                  document.execCommand('insertLineBreak');
+                  sync();
+                  return;
+                }
+                void send();
+              }}
+              onPaste={(e) => {
+                // 文字与附件分别接住；粘贴文件时不丢掉同一次粘贴中的文字。
+                e.preventDefault();
+                const text = e.clipboardData.getData('text/plain');
+                if (text !== '') {
+                  // eslint-disable-next-line @typescript-eslint/no-deprecated
+                  document.execCommand('insertText', false, text);
+                  sync();
+                }
+                const files = pickedFiles(e.clipboardData.files);
+                if (files.length > 0) receiveFiles(files);
+              }}
             />
+          </div>
+          {props.images !== undefined && (
+            <div className={cn('flex shrink-0 items-center', pill && '-order-1')}>
+              <ImageAttachments
+                part="controls"
+                images={attachments.images}
+                busy={attachments.uploading}
+                api={props.images}
+                onFiles={(files) => {
+                  void attachments.add(files);
+                }}
+                onRemove={attachments.remove}
+                compact={props.compact === true}
+                expanded={imagesExpanded}
+                onExpandedChange={setImagesExpanded}
+                single={narrow}
+              />
+            </div>
           )}
           {upload !== undefined && (
-            <>
+            <div className={cn('flex shrink-0 items-center', pill && '-order-1')}>
               <input
                 ref={filePicker}
                 type="file"
@@ -451,22 +491,30 @@ export function InputComposer(props: {
                 disabled={uploading}
                 onClick={() => filePicker.current?.click()}
               >
-                <PaperclipIcon />
+                {narrow ? <PlusIcon /> : <PaperclipIcon />}
               </TooltipIconButton>
-              <TooltipIconButton
-                tooltip="选文件夹（放进项目资料）"
-                side="top"
-                disabled={uploading}
-                onClick={() => folderPicker.current?.click()}
-              >
-                <FolderOpenIcon />
-              </TooltipIconButton>
-            </>
+              {/* 手机浏览器选不了文件夹 */}
+              {!narrow && (
+                <TooltipIconButton
+                  tooltip="选文件夹（放进项目资料）"
+                  side="top"
+                  disabled={uploading}
+                  onClick={() => folderPicker.current?.click()}
+                >
+                  <FolderOpenIcon />
+                </TooltipIconButton>
+              )}
+            </div>
           )}
-          <div className={cn('min-w-0 flex-1', props.compact && 'hidden')}>
+          <div
+            className={cn(
+              pill ? 'shrink-0 **:data-model-label:hidden' : 'min-w-0 flex-1',
+              props.compact && 'hidden',
+            )}
+          >
             {props.modelControls}
           </div>
-          {props.compact === true && <div className="flex-1" />}
+          {props.compact === true && !pill && <div className="flex-1" />}
           {props.contextTokens !== undefined && !props.compact && (
             <span
               data-testid="context-size"

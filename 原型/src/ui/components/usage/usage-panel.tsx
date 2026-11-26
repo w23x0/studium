@@ -36,29 +36,34 @@ export function UsagePanel(props: {
   onOpen: (id: string) => void;
   onClose: () => void;
 }) {
-  const r = useLoad(`usage:${props.projectId}`, () => api.usage(props.projectId), false);
   return (
     <Modal label={U.title} onClose={props.onClose} className="w-[46rem] max-w-full p-5">
       <div data-testid="usage-panel" className="flex flex-col gap-5 text-sm">
         <h2 className="font-medium">{U.title}</h2>
         <QuotaBlock />
-        {r.error !== undefined ? (
-          <p className="text-destructive-foreground text-xs">{r.error}</p>
-        ) : r.data === undefined ? (
-          <p className="text-muted-foreground text-xs">{U.loading}</p>
-        ) : tokenTotal(r.data.total) === 0 ? (
-          <p className="text-muted-foreground text-xs">{U.empty}</p>
-        ) : (
-          <Body
-            data={r.data}
-            onOpen={(id) => {
-              props.onClose();
-              props.onOpen(id);
-            }}
-          />
-        )}
+        <ProjectUsage
+          projectId={props.projectId}
+          onOpen={(id) => {
+            props.onClose();
+            props.onOpen(id);
+          }}
+        />
       </div>
     </Modal>
+  );
+}
+
+/** 一个项目的用量（总数、彩条、明细表、讨论串）；面板与手机版的用量页共用。 */
+export function ProjectUsage(props: { projectId: string; onOpen: (id: string) => void }) {
+  const r = useLoad(`usage:${props.projectId}`, () => api.usage(props.projectId), false);
+  return r.error !== undefined ? (
+    <p className="text-destructive-foreground text-xs">{r.error}</p>
+  ) : r.data === undefined ? (
+    <p className="text-muted-foreground text-xs">{U.loading}</p>
+  ) : tokenTotal(r.data.total) === 0 ? (
+    <p className="text-muted-foreground text-xs">{U.empty}</p>
+  ) : (
+    <Body data={r.data} onOpen={props.onOpen} />
   );
 }
 

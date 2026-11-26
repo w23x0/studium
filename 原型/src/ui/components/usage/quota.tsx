@@ -9,7 +9,7 @@ import { W } from '../../wording.ts';
 const U = W.usage;
 
 /** 挂上时问一次额度；undefined = 还在问。出错只记控制台、按拿不到显示。 */
-function useQuota(): QuotaResponse | undefined {
+export function useQuota(): QuotaResponse | undefined {
   const [q, setQ] = useState<QuotaResponse | undefined>(undefined);
   useEffect(() => {
     let alive = true;

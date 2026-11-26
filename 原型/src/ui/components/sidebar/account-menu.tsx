@@ -29,13 +29,8 @@ const S = W.sidebar;
 
 const THEMES: Theme[] = ['system', 'light', 'dark'];
 
-export function AccountMenu(props: {
-  projectId: string | undefined;
-  onOpenChat: (id: string) => void;
-}) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
-  const [theme, setTheme] = useTheme();
+/** MinerU 密钥设了没有（还在问时为空），与改它的函数（手机版设置页也用）。 */
+export function useMineru(): [boolean | undefined, () => void] {
   const [mineru, setMineru] = useState<boolean | undefined>(undefined);
   useEffect(() => {
     api
@@ -45,7 +40,7 @@ export function AccountMenu(props: {
         console.error('读 MinerU 密钥状态失败：', e);
       });
   }, []);
-  const editMineru = () => {
+  const edit = () => {
     const t = window.prompt(S.mineruPrompt);
     if (t === null) return;
     api
@@ -56,6 +51,17 @@ export function AccountMenu(props: {
         window.alert(e instanceof Error ? e.message : String(e));
       });
   };
+  return [mineru, edit];
+}
+
+export function AccountMenu(props: {
+  projectId: string | undefined;
+  onOpenChat: (id: string) => void;
+}) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [theme, setTheme] = useTheme();
+  const [mineru, editMineru] = useMineru();
   return (
     <>
       <Menu>

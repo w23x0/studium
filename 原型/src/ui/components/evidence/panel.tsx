@@ -4,6 +4,8 @@ import { ChevronLeftIcon, XIcon } from 'lucide-react';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import type { PanelTarget } from '../../panel.ts';
 import { W } from '../../wording.ts';
+import { useLayout } from '../../layout.ts';
+import { MobileHeader } from '../mobile/mobile-header.tsx';
 import { MaterialsView, SearchView } from '../sources/materials-view.tsx';
 import { OriginalView } from '../sources/original-view.tsx';
 import { SourceView } from '../sources/source-view.tsx';
@@ -14,20 +16,37 @@ export function EvidencePanel(props: {
   onBack: () => void;
   onClose: () => void;
 }) {
+  const { narrow } = useLayout();
   return (
     <div data-testid="evidence-panel" className="flex h-full flex-col">
-      <header className="flex h-(--topbar-height) shrink-0 items-center gap-1 border-b px-2 text-sm">
-        {props.canBack && (
-          <TooltipIconButton tooltip={W.panelBack} onClick={props.onBack}>
-            <ChevronLeftIcon />
+      {narrow ? (
+        // 手机上面板盖满全屏，像推进来的一页：左上角返回（栈底时就是关上），翻了几层时右边多一颗直接关上
+        <MobileHeader
+          title={panelTitle(props.target)}
+          onBack={props.canBack ? props.onBack : props.onClose}
+          className="border-b"
+          right={
+            props.canBack ? (
+              <button type="button" aria-label={W.panelClose} onClick={props.onClose}>
+                <XIcon className="mx-auto" />
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <header className="flex h-(--topbar-height) shrink-0 items-center gap-1 border-b px-2 text-sm">
+          {props.canBack && (
+            <TooltipIconButton tooltip={W.panelBack} onClick={props.onBack}>
+              <ChevronLeftIcon />
+            </TooltipIconButton>
+          )}
+          <span className="ms-1 truncate font-medium">{panelTitle(props.target)}</span>
+          <TooltipIconButton tooltip={W.panelClose} className="ms-auto" onClick={props.onClose}>
+            <XIcon />
           </TooltipIconButton>
-        )}
-        <span className="ms-1 truncate font-medium">{panelTitle(props.target)}</span>
-        <TooltipIconButton tooltip={W.panelClose} className="ms-auto" onClick={props.onClose}>
-          <XIcon />
-        </TooltipIconButton>
-      </header>
-      <div className="flex-1 overflow-y-auto p-4">
+        </header>
+      )}
+      <div className="flex-1 overflow-y-auto p-4 pb-[max(var(--safe-bottom),1rem)]">
         <View target={props.target} />
       </div>
     </div>

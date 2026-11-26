@@ -26,6 +26,10 @@
   --topbar-height: 52px;
   --chat-content-max-width: 46rem;
   --gutter: 0.75rem;
+  /* 手机：刘海 / 主屏指示条让出的地方（index.html 设了 viewport-fit=cover），底部标签栏的高度 */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --tabbar-height: 3.5rem;
   --app-scrollbar-thumb: rgb(217 217 217);
   --app-scrollbar-thumb-hover: rgb(191 191 191);
 
@@ -253,6 +257,30 @@
   }
 }
 
+/* 手机版（界面说明 §4，照 T3 Code 手机 App）：圆形按钮、成组的胶囊按钮、底部浮着的标签栏，都是实底加一圈淡边和浅阴影。 */
+@utility m-float {
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 4%),
+    0 6px 16px -8px rgb(0 0 0 / 14%);
+
+  @variant dark {
+    border-color: rgb(255 255 255 / 9%);
+    box-shadow: 0 8px 24px -12px rgb(0 0 0 / 80%);
+  }
+}
+
+/* 手机版成组的设置行（照 iOS 分组列表）：浅灰底的圆角卡片。 */
+@utility m-group {
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  border-radius: 1.25rem;
+
+  @variant dark {
+    background: var(--card);
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -277,6 +305,10 @@
   textarea {
     touch-action: manipulation;
   }
+  /* 触屏点按不闪灰底（按下的样子由各控件自己给） */
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
@@ -294,6 +326,15 @@
       animation-duration: 0.01ms !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+
+/* 触屏上输入框至少 16px：iOS Safari 点进更小的输入框会把整页放大 */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range']),
+  textarea,
+  select {
+    font-size: max(16px, 1em) !important;
   }
 }
 

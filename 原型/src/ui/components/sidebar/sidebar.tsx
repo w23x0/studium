@@ -24,6 +24,7 @@ import { api } from '../../api.ts';
 import { useRunning } from '../../hooks/use-running.ts';
 import { useActivity } from '../../hooks/use-sidebar.ts';
 import { relativeTime } from '../../relative-time.ts';
+import type { Route } from '../../route.ts';
 import {
   buildSidebar,
   chatTitle,
@@ -42,7 +43,7 @@ const T = W.threads;
 
 /** 中间正在看的东西（左栏据此标出当前那一行）。 */
 export interface SidebarActive {
-  page: 'chat' | 'projects' | 'new' | 'threads' | 'materials' | 'instructions';
+  page: Route['page'];
   projectId?: string | undefined;
   current?: string | undefined;
 }
@@ -240,7 +241,13 @@ function useFolderOpen(id: string, fallback: boolean): [boolean, (open: boolean)
 
 // ───────────── 一个项目 ─────────────
 
-function projectActions(item: ProjectItem, ctx: RowContext): RowActions {
+/** 行菜单要的那几样（左栏与手机版的对话列表共用）。 */
+export type RowActionContext = Pick<SidebarProps, 'view' | 'onAct' | 'onThreadDeleted'>;
+
+export function projectActions(
+  item: Pick<ProjectItem, 'id' | 'title'>,
+  ctx: RowActionContext,
+): RowActions {
   return {
     pinned: isPinned(ctx.view, { kind: 'project', id: item.id }),
     currentTitle: item.title,
@@ -477,13 +484,10 @@ function ChatRow(props: {
   );
 }
 
-function ThreadRow(props: { item: SidebarItem; ctx: RowContext; showProject?: boolean }) {
-  const { item, ctx } = props;
-  if (item.kind !== 'session') return null;
-  const isEnded = ctx.ended.has(item.id);
-  const pinned = isPinned(ctx.view, { kind: 'session', id: item.id });
-  const actions: RowActions = {
-    pinned,
+/** 对话行的菜单：重命名、置顶、删除（讨论串真删，删前确认）。 */
+export function chatActions(item: ChatItem, ctx: RowActionContext): RowActions {
+  return {
+    pinned: isPinned(ctx.view, { kind: 'session', id: item.id }),
     currentTitle: chatTitle(item),
     removeHint: S.removeChatHint,
     onAct: (action, title) =>
@@ -507,6 +511,14 @@ function ThreadRow(props: { item: SidebarItem; ctx: RowContext; showProject?: bo
         }
       : {}),
   };
+}
+
+function ThreadRow(props: { item: SidebarItem; ctx: RowContext; showProject?: boolean }) {
+  const { item, ctx } = props;
+  if (item.kind !== 'session') return null;
+  const isEnded = ctx.ended.has(item.id);
+  const pinned = isPinned(ctx.view, { kind: 'session', id: item.id });
+  const actions = chatActions(item, ctx);
   const isMain = item.chatKind === 'main';
   return (
     <RowMenu

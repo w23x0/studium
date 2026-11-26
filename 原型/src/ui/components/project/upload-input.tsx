@@ -52,9 +52,10 @@ export function ProjectUpload(props: {
           {busy ? <LoaderCircleIcon className="animate-spin" /> : <UploadIcon />}
           {busy ? '正在上传…' : '上传文件'}
         </Button>
+        {/* 手机浏览器选不了文件夹，也拖不进来 */}
         <Button
           variant="outline"
-          className="px-4"
+          className="px-4 max-md:hidden"
           disabled={busy}
           onClick={() => folderInput.current?.click()}
         >
@@ -63,9 +64,18 @@ export function ProjectUpload(props: {
         </Button>
       </div>
       <p className="text-muted-foreground mt-3 text-sm leading-relaxed">
-        {dragging ? '松开即可上传。' : '也可以拖到这里。笔记、对话导出和参考资料都从这里放进来。'}
+        {dragging ? (
+          '松开即可上传。'
+        ) : (
+          <>
+            <span className="max-md:hidden">也可以拖到这里。</span>
+            笔记、对话导出和参考资料都从这里放进来。
+          </>
+        )}
       </p>
-      <p className="text-muted-foreground mt-1 text-xs">文件夹会保留原来的目录结构。</p>
+      <p className="text-muted-foreground mt-1 text-xs max-md:hidden">
+        文件夹会保留原来的目录结构。
+      </p>
       <input
         ref={fileInput}
         type="file"

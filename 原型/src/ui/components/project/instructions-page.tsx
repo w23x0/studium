@@ -35,11 +35,11 @@ function InstructionsContent(props: InstructionsPageProps) {
     <div className="flex h-full min-h-0 flex-col" data-testid="project-instructions-page">
       {props.header}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl px-(--gutter) pt-6 pb-16 sm:pt-10">
+        <div className="mx-auto w-full max-w-3xl px-(--gutter) pt-2 pb-16 sm:pt-10 md:pt-6">
           <div className="mb-6 flex items-start justify-between gap-3">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">长期说明</h1>
-              <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed">
+              <h1 className="text-2xl font-semibold tracking-tight max-md:sr-only">长期说明</h1>
+              <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed max-md:mt-0">
                 写下这个项目需要一直记住的要求与条件。也可以在项目对话里说“记住…”，由它代写。
               </p>
             </div>

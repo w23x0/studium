@@ -1,5 +1,6 @@
 // 外壳（照 T3 Code）：左栏（项目文件夹，里面是项目对话与讨论串）· 中间一页（全部项目 / 新建项目 / 某个对话 / 资料 / 项目说明）·
-// 右边临时打开的依据面板。现在在哪写进地址（#/…），刷新、后退回原处；窄屏时左栏变抽屉、面板盖满全屏（界面说明 §1.1、§1.5）。
+// 右边临时打开的依据面板。现在在哪写进地址（#/…），刷新、后退回原处（界面说明 §1.1、§1.5）。
+// 手机（窄屏）是另一套（§4，照 T3 Code 手机 App）：没有左栏，底部三个标签（对话列表、用量、设置），进了对话一层层推进、左上角返回；面板盖满全屏。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../shared/protocol.ts';
@@ -17,7 +18,11 @@ import { ProjectActions } from './components/project-actions.tsx';
 import { useActivity, useSidebarView } from './hooks/use-sidebar.ts';
 import { useSetting } from './settings.ts';
 import { useRunning } from './hooks/use-running.ts';
-import { LayoutContext, useNarrow } from './layout.ts';
+import { LayoutContext, isNarrow, useNarrow } from './layout.ts';
+import { MobileHome } from './components/mobile/home.tsx';
+import { SettingsTab } from './components/mobile/settings-tab.tsx';
+import { TabBar } from './components/mobile/tab-bar.tsx';
+import { UsageTab } from './components/mobile/usage-tab.tsx';
 import { buildSidebar, withTitles } from './sidebar-model.ts';
 import { threadStatus } from './threads-model.ts';
 import { OpenSessionContext } from './open-session.ts';
@@ -51,7 +56,6 @@ export function App() {
   const [route, setRoute] = useState<Route | undefined>(() => parseRoute(window.location.hash));
   const [panel, setPanel] = useState<PanelState>({ open: false, stack: [] });
   const [error, setError] = useState<string | undefined>();
-  const [navOpen, setNavOpen] = useState(false);
   const [pageReveal, setPageReveal] = useState<
     (WorkspacePageTarget & { sessionId: string; request: number }) | undefined
   >();
@@ -62,7 +66,7 @@ export function App() {
     setError(e instanceof Error ? e.message : String(e));
   }, []);
   const sidebar = useSidebarView(fail);
-  // 窄屏抽屉关着时也订阅活动；离开学习页再回项目列表无需刷新。
+  // 左栏收起或在手机上时也订阅活动；离开学习页再回列表无需刷新。
   const activity = useActivity();
   // 左栏收起或抽屉关着时也一直听“在跑没有”，打开左栏时转圈是对的
   useRunning();
@@ -84,7 +88,6 @@ export function App() {
     if (pid(routeRef.current) !== pid(r)) setPanel((p) => ({ ...p, open: false }));
     setPageReveal(undefined);
     setRoute(r);
-    setNavOpen(false);
   }, []);
 
   // 地址 ↔ 现在在哪：页面换了写进地址（留一条历史）；后退、手改地址时照地址换页
@@ -102,7 +105,6 @@ export function App() {
       if (pid(routeRef.current) !== pid(r)) setPanel((p) => ({ ...p, open: false }));
       if (routeRef.current === undefined || !sameRoute(routeRef.current, r))
         setPageReveal(undefined);
-      setNavOpen(false);
       setRoute((cur) => (cur !== undefined && sameRoute(cur, r) ? cur : r));
     };
     window.addEventListener('hashchange', onHash);
@@ -114,9 +116,10 @@ export function App() {
     setProjects(projects);
     setSessions(sessions);
     setLoaded(true);
-    // 地址里没写在哪：有项目就进第一个项目的对话，一个都没有就去全部项目页（空状态）
+    // 地址里没写在哪：手机先到对话列表；宽屏有项目就进第一个项目的对话，一个都没有就去全部项目页（空状态）
     setRoute((r) => {
       if (r !== undefined) return r;
+      if (isNarrow()) return { page: 'projects' };
       const first = projects[0]?.mainSessionId;
       return first !== undefined
         ? { page: 'chat', projectId: first, current: first }
@@ -240,7 +243,29 @@ export function App() {
       }
     />
   );
-  const sidebarVisible = narrow ? navOpen : !collapsed;
+  const sidebarVisible = !narrow && !collapsed;
+  // 手机版标题栏的返回：对话、新建项目回列表；资料、项目说明回项目对话；三个标签页本身没有返回
+  const back =
+    !narrow || page === undefined || page === 'projects' || page === 'usage' || page === 'settings'
+      ? undefined
+      : (page === 'materials' || page === 'instructions') && projectId !== undefined
+        ? () => openMain(projectId)
+        : () => go({ page: 'projects' });
+  const tab =
+    narrow && (page === 'projects' || page === 'usage' || page === 'settings') ? page : undefined;
+  // 用量页里项目的先后：最近活动的在前（与列表同一来源）
+  const recentProjects = useMemo(() => {
+    const order = buildSidebar({
+      projects,
+      sessions: rawSessions,
+      view: sidebar.view,
+      activity,
+    }).projects;
+    const rank = new Map(order.map((p, i) => [p.id, i]));
+    return projects
+      .filter((p) => rank.has(p.mainSessionId))
+      .sort((a, b) => (rank.get(a.mainSessionId) ?? 0) - (rank.get(b.mainSessionId) ?? 0));
+  }, [projects, rawSessions, sidebar.view, activity]);
 
   const sidebarEl = (
     <Sidebar
@@ -268,7 +293,8 @@ export function App() {
       value={{
         narrow,
         sidebarVisible,
-        openNav: () => (narrow ? setNavOpen(true) : setCollapsed(false)),
+        openNav: () => (narrow ? go({ page: 'projects' }) : setCollapsed(false)),
+        back,
       }}
     >
       <OpenSessionContext.Provider value={open}>
@@ -276,19 +302,6 @@ export function App() {
           <ProjectContext.Provider value={projectId}>
             <div className="flex h-dvh">
               {!narrow && !collapsed && sidebarEl}
-              {narrow && navOpen && (
-                <div className="fixed inset-0 z-40 flex" data-testid="nav-drawer">
-                  <div className="animate-in slide-in-from-left flex h-full shadow-xl duration-200">
-                    {sidebarEl}
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={W.sidebar.collapse}
-                    className="dialog-backdrop flex-1"
-                    onClick={() => setNavOpen(false)}
-                  />
-                </div>
-              )}
               <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col">
                 {error !== undefined && (
                   <div
@@ -305,7 +318,24 @@ export function App() {
                     </button>
                   </div>
                 )}
-                {page === 'projects' && (
+                {page === 'projects' && narrow && (
+                  <MobileHome
+                    projects={projects}
+                    sessions={rawSessions}
+                    view={sidebar.view}
+                    onAct={(req) => void sidebar.act(req)}
+                    onOpenChat={open}
+                    onOpenProject={openMain}
+                    onOpenPage={(pid, p) => go({ page: p, projectId: pid })}
+                    onThreadDeleted={() => {
+                      refresh().catch(fail);
+                    }}
+                    onError={fail}
+                  />
+                )}
+                {page === 'usage' && <UsageTab projects={recentProjects} onOpenChat={open} />}
+                {page === 'settings' && <SettingsTab />}
+                {page === 'projects' && !narrow && (
                   <ProjectsPage
                     projects={projects}
                     sessions={rawSessions}
@@ -385,6 +415,13 @@ export function App() {
                     />
                   ) : null)}
               </main>
+              {tab !== undefined && (
+                <TabBar
+                  active={tab}
+                  onGo={(t) => go({ page: t })}
+                  {...(tab === 'projects' ? { onCompose: () => go({ page: 'new' }) } : {})}
+                />
+              )}
               {panel.open && top !== undefined && (
                 <aside
                   className={cn(
