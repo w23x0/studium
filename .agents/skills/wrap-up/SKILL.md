@@ -7,7 +7,7 @@ description: Studium 会话收尾。产品负责人说“收尾”、要结束�
 
 让下一个会话不靠记忆就能接上。写的东西要短。
 
-1. **会话文件夹** `会话记录/<开始日期>-<话题>/README.md`，一页：会话 id（`~/.claude/projects/-home-w23x-Studium/` 下这次会话的 jsonl 文件名）、对话原文位置（`~/studium-sessions/对话/<首条日期>-<会话 id 前 8 位>.md`）、这次改了什么 → 哪个文件、还开着的问题、下次从哪接。在 `会话记录/README.md` 的表里加一行。
+1. **会话文件夹** `会话记录/<开始日期>-<话题>/README.md`，一页：会话 id（`~/.claude/projects/-home-w23x-Studium/` 下这次会话的 jsonl 文件名）、对话原文位置（`~/studium-sessions/对话/<首条日期>-<会话 id 前 8 位>.md`）、还开着的问题、下次从哪接。改了什么不写，提交信息里有。
 2. **任务线路** `任务线路.md` §1 整段改写成现在的样子；顶部“最后更新”改成今天。
 3. **想法池** 这次冒出、还没记的想法补进 `想法池.md`。
 4. **导出与提交** `python3 -I ~/studium-sessions/导出.py <会话 id 前缀>`，在 `~/studium-sessions` 提交并推送；主仓库提交（英文提交信息，动了原型先跑 `npm run check`），不自动推送。
