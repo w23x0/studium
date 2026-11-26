@@ -2,12 +2,13 @@
 // · 页面：跑在一个不同源、只给脚本的小窗里（底座见 src/page-runtime/）。页面是从正本重放出来的一棵块树
 //   （src/shared/page-blocks.ts 的 pageState），连同改动标记（pageChanges）与正在写的块（pageDrafts，从流式的工具参数认出）
 //   递给小窗；新生效的页面操作行随树一起递，小窗画好后交回显示结果（页面工具在等）。
-// · 页面下方：这句话的处理状态、过程记录一行（点开看每一轮的思考概要、步骤与没放上页面的普通文字）、没跑成的提示、输入框。
+// · 页面下方：这句话的处理状态、它这一轮最后在页面之外说的话、过程记录一行（点开看每一轮的思考概要与步骤）、没跑成的提示、输入框。
 //   选中页面上的文字收进输入框（带块名与他当时看到的版本）。
 // 小窗只建一次：树、标记、正在写的块、换浅色 / 深色都发消息给它，不换 key、不重载。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from 'lucide-react';
 import { InputComposer, type ComposerHandle } from '@/components/input/composer';
+import { PlainMarkdown } from '@/components/assistant-ui/markdown-text';
 import { ConnectionStatus } from '../input/connection-status.tsx';
 import {
   lastLearnerLine,
@@ -110,6 +111,7 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2 md:pb-3">
           {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
           <InputStatus records={records} running={running} />
+          <LastWords records={records} running={running} draft={props.stream.draft} />
           <ProcessStrip stream={props.stream} />
           <ConnectionStatus
             recovering={props.stream.recovering}
@@ -252,6 +254,41 @@ function ProcessStrip(props: { stream: LearnStream }) {
   );
 }
 
+// ───────────── 它这一轮最后说的话（§11.3「普通文字」）─────────────
+
+/**
+ * 模型每轮最后几乎都会在工具之外跟学习者说一段话，提示词压不住（11-26 驱动副本实测）；页面操作只挪不写时，
+ * 怎么用、下一步做什么只在这段里。所以显示在输入框上方：不上页面，下一句输入后换掉；正在写时边写边显示。
+ */
+function LastWords(props: { records: NumberedRecord[]; running: boolean; draft: string }) {
+  const done = useMemo(() => lastWords(props.records), [props.records]);
+  const streaming = props.running && props.draft.trim() !== '';
+  const text = streaming ? props.draft : props.running ? '' : done;
+  if (text.trim() === '') return null;
+  return (
+    <div
+      className="bg-muted/40 max-h-28 overflow-y-auto rounded-lg px-3 py-2 text-sm md:max-h-48"
+      data-testid="learn-last-words"
+    >
+      <PlainMarkdown text={text} streaming={streaming} />
+    </div>
+  );
+}
+
+/** 学习者最近一句之后、它在工具之外写的话（多段取最后一段）；换用块页面之前的旧轮次那时已显示在页面上，不取。 */
+function lastWords(records: NumberedRecord[]): string {
+  const last = lastLearnerLine(records);
+  if (last === 0) return '';
+  const opened = records[0]?.record;
+  const contract = records.find(({ record: r }) => r.type === 'page_contract')?.line;
+  if (opened?.type === 'session_opened' && opened.page === 'env' && (contract ?? Infinity) > last)
+    return '';
+  let text = '';
+  for (const { line, record: r } of records)
+    if (line > last && r.type === 'assistant_message' && r.text.trim() !== '') text = r.text;
+  return text;
+}
+
 // ───────────── 这句话的处理状态（§11.5）─────────────
 
 /**
@@ -323,7 +360,7 @@ function inputStatus(
   const n = after.filter(({ record: r }) => r.type === 'page_ops' && r.by === 'model').length;
   return {
     state: '完成',
-    detail: n > 0 ? `页面改了 ${String(n)} 次` : '页面没有变化（它写的话在过程记录里）',
+    detail: n > 0 ? `页面改了 ${String(n)} 次` : '页面没有变化',
     text: said(last),
   };
 }

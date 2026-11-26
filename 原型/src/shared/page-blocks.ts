@@ -645,7 +645,9 @@ export function pageChanges(records: NumberedRecord[]): PageChanges {
       const prior = marks.get(id);
       if (op.op === 'insert') {
         if (op.follow === true) reply.add(id);
-        else marks.set(id, { id, label: 'new', line });
+        // 放进这一轮新建的组里：组标了“新”就够了
+        else if (op.parent === '' || marks.get(op.parent)?.label !== 'new')
+          marks.set(id, { id, label: 'new', line });
       } else if (op.op === 'remove') {
         if (was(id) && onPage(s, id)) {
           const b = s.blocks.get(id);
@@ -672,6 +674,12 @@ export function pageChanges(records: NumberedRecord[]): PageChanges {
         gone.delete(id);
         if (reply.has(id) && op.parent === s.cursor.parent) {
           // 在回应里调整先后，仍是回应
+        } else if (
+          prior === undefined &&
+          op.parent !== '' &&
+          marks.get(op.parent)?.label === 'new'
+        ) {
+          // 收进这一轮新建的组：组本身标“新”，里面挪进去的不再逐块标，免得“别处改了 N 处”数成一大串
         } else if (was(id) && prior === undefined) {
           marks.set(id, { id, label: 'moved', line });
         } else if (reply.has(id)) {
