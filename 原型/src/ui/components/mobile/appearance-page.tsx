@@ -1,9 +1,9 @@
-// 设置 → 外观（照 T3 Code 手机 App 的外观页）：上面一段示例字，下面文字大小的滑杆（13–20px，标准 16），再下面深浅色。
+// 设置 → 外观（照 T3 Code 手机 App 的外观页）：上面一段示例字，下面文字大小的滑杆（14–22px，标准手机 18、宽屏 16），再下面深浅色。
 // 字号改的是整个界面（按 rem 一起缩放），学习页的页面也跟着变；只存在这台浏览器里。
 import type { CSSProperties, ReactNode } from 'react';
 import { CaseSensitiveIcon, SunMoonIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { TEXT_SIZES, useTextSize } from '../../text-size.ts';
+import { TEXT_SIZES, normalTextSize, useTextSize } from '../../text-size.ts';
 import { useTheme, type Theme } from '../../theme.ts';
 import { W } from '../../wording.ts';
 import { TopBar } from '../top-bar.tsx';
@@ -13,7 +13,7 @@ const S = W.sidebar;
 const THEMES: Theme[] = ['system', 'light', 'dark'];
 
 export function sizeLabel(px: number): string {
-  return px === TEXT_SIZES.normal ? M.normal : `${String(px)} px`;
+  return px === normalTextSize() ? M.normal : `${String(px)} px`;
 }
 
 export function AppearancePage(props: { onSettings: () => void }) {
@@ -62,11 +62,11 @@ export function AppearancePage(props: { onSettings: () => void }) {
                   A
                 </span>
               </div>
-              {size !== TEXT_SIZES.normal && (
+              {size !== normalTextSize() && (
                 <button
                   type="button"
                   className="text-primary mt-2 text-sm"
-                  onClick={() => setSize(TEXT_SIZES.normal)}
+                  onClick={() => setSize(normalTextSize())}
                 >
                   {M.reset}
                 </button>
