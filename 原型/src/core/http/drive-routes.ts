@@ -1,8 +1,9 @@
 // 驱动接口（见 原型/驱动.md）：agent 驱动对话、编排测试时比界面多要的三样——等全项目安静、带行号的原文、页面内容。
 // 发话、停止、结束等动作用界面那套接口，这里不重复。类型在 src/shared/protocol-drive.ts。
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { pageFiles, pageFlow } from '../../shared/page-env.ts';
+import { isPageLoop, pageState } from '../../shared/page-blocks.ts';
 import type {
+  DrivePageBlock,
   DrivePageFile,
   DrivePageResponse,
   DriveSessionState,
@@ -92,13 +93,38 @@ export async function driveRoute(
 
   if (b === 'page-content') {
     const opened = await hub.opened(id);
-    if (opened.page !== 'env') throw new BadRequestError('这个对话没有标准学习环境的页面');
+    if (!isPageLoop(opened.page)) throw new BadRequestError('这个对话没有块页面');
     const records = await hub.records(id);
     const atLine = int(q, 'line') ?? records.length + 1;
-    const upTo = records.filter((r) => r.line < atLine);
+    const s = pageState(records, atLine);
+    const read = async (hash: string) => studium.screenStore.file(id, hash);
+    const blocks: DrivePageBlock[] = [];
+    const walk = async (ids: string[], depth: number) => {
+      for (const bid of ids) {
+        const x = s.blocks.get(bid);
+        if (x === undefined || x.removed === true) continue;
+        const one: DrivePageBlock = { id: bid, kind: x.kind, version: x.version, depth };
+        if (x.title !== undefined) one.title = x.title;
+        if (x.collapsed === true) one.collapsed = true;
+        if (x.learner !== undefined) one.original = x.learner.original;
+        if (x.content.text !== undefined) one.text = x.content.text;
+        else if (x.content.hash !== undefined) {
+          const bytes = await read(x.content.hash);
+          one.bytes = bytes.length;
+          const text = asText(bytes.subarray(0, MAX_FILE_BYTES));
+          if (text !== undefined) {
+            one.text = text;
+            if (bytes.length > MAX_FILE_BYTES) one.truncated = true;
+          }
+        } else if (x.learner !== undefined) one.text = x.learner.original;
+        blocks.push(one);
+        if (x.kind === 'group') await walk(x.children, depth + 1);
+      }
+    };
+    await walk(s.root, 0);
     const files: DrivePageFile[] = [];
-    for (const [path, f] of pageFiles(upTo)) {
-      const bytes = await studium.screenStore.file(id, f.hash);
+    for (const [path, f] of s.assets) {
+      const bytes = await read(f.hash);
       const one: DrivePageFile = { path, line: f.line, bytes: bytes.length };
       const text = asText(bytes.subarray(0, MAX_FILE_BYTES));
       if (text !== undefined) {
@@ -107,7 +133,8 @@ export async function driveRoute(
       }
       files.push(one);
     }
-    const body: DrivePageResponse = { sessionId: id, atLine, flow: pageFlow(upTo), files };
+    const removed = [...s.blocks.values()].filter((x) => x.removed === true).map((x) => x.id);
+    const body: DrivePageResponse = { sessionId: id, atLine, blocks, removed, files };
     send(res, 200, body);
     return true;
   }

@@ -1,9 +1,3 @@
-# Studium · Codex 工作约定
+# Studium
 
-本仓库的共享工作约定维护在 [`CLAUDE.md`](CLAUDE.md)。Codex 每次会话开始时必须读取并遵守全文；它同样适用于 Codex，不因文件名而只限 Claude Code。不要在这里复制一份规则。
-
-按其中「第一步」做，再继续工作（读多少由要做的事决定，不在这里复述）。交流方式、讨论与实现的边界、文档权威层级、定稿与收尾规矩都沿用该文件。
-
-在 `原型/` 内工作前，还必须读取并遵守 [`原型/CLAUDE.md`](原型/CLAUDE.md)。
-
-Claude 专用的工具名、hook 和对话导出方式，按当前 Codex 环境的实际能力处理；不能运行的如实说明，不声称已执行。需要修改共享工作约定时改对应的 `CLAUDE.md`，本文件只维护 Codex 的入口与差异。
+Read [`CLAUDE.md`](CLAUDE.md) first; it applies to Codex as well. Before working in `原型/`, also read [`原型/CLAUDE.md`](原型/CLAUDE.md).

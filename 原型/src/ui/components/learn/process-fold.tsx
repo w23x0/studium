@@ -54,6 +54,13 @@ function ItemView({ item }: { item: ProcessItem }) {
   switch (item.kind) {
     case 'thought':
       return <p className="whitespace-pre-wrap italic">{item.text}</p>;
+    case 'said':
+      return (
+        <p className="text-foreground whitespace-pre-wrap">
+          <span className="text-muted-foreground">它另外写的（没放上页面）：</span>
+          {item.text}
+        </p>
+      );
     case 'step':
       return (
         <p className="font-mono text-[0.7rem] break-all">

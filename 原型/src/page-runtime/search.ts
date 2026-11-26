@@ -16,8 +16,8 @@ export function findSearchRange(host: Element, query: string): Range | undefined
     const text = node as Text;
     const el = text.parentElement;
     if (el === null || el.closest(EXCLUDE) !== null) continue;
-    // include 里的另一个文件有自己的搜索命中；入口文件也不借用 flow 的文字。
-    const owner = el.closest('[data-studium-src], [data-flow-name]');
+    // 组里的块各有自己的搜索命中，组不借用孩子的文字。
+    const owner = el.closest('[data-block]');
     if (owner !== null && owner !== host && host.contains(owner)) continue;
     if (el.getClientRects().length === 0 && el.closest('details:not([open])') === null) continue;
     let hidden = false;

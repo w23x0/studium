@@ -589,6 +589,8 @@ class SdkConversation implements ModelConversation {
   private readonly usage = new Map<string, { context: number; output: number }>();
   /** 见过、还没配上结果的工具调用（按 tool_use id）；沙盒动作由它配对。 */
   private readonly toolUses = new Map<string, ToolUse>();
+  /** 正在流出来的工具调用：内容块序号 → 调用 id（每条助手消息重新数）。 */
+  private readonly streamingTools = new Map<number, string>();
   /** 本轮主模型这一侧收到的服务报错（SDK 造的助手消息，外层 error 有值）；本轮结果出来时取走。 */
   private readonly apiErrors: { code: string; text: string }[] = [];
   private handlers: Parameters<NonNullable<ModelConversation['listen']>>[0] | undefined;
@@ -824,6 +826,29 @@ class SdkConversation implements ModelConversation {
         ev.delta.type === 'thinking_delta'
       ) {
         out.push({ kind: 'thinking_delta', text: ev.delta.thinking });
+      } else if (
+        msg.parent_tool_use_id === null &&
+        ev.type === 'content_block_start' &&
+        ev.content_block.type === 'tool_use'
+      ) {
+        // 工具参数一段一段送来（块页面边写边显示）：记下这一块是哪个调用
+        this.streamingTools.set(ev.index, ev.content_block.id);
+        out.push({
+          kind: 'tool_input_delta',
+          id: ev.content_block.id,
+          name: ev.content_block.name,
+          delta: '',
+        });
+      } else if (
+        msg.parent_tool_use_id === null &&
+        ev.type === 'content_block_delta' &&
+        ev.delta.type === 'input_json_delta'
+      ) {
+        const id = this.streamingTools.get(ev.index);
+        if (id !== undefined)
+          out.push({ kind: 'tool_input_delta', id, delta: ev.delta.partial_json });
+      } else if (ev.type === 'message_start') {
+        this.streamingTools.clear();
       }
       return out;
     }

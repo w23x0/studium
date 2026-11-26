@@ -48,7 +48,7 @@ const HELP = `驱动工具（说明见 原型/驱动.md）
 
 动作（默认等全项目说完再打印这段时间各对话多了什么）
   new [标题]                     建项目，打印主对话 id
-  say <会话> <话…|->             以学习者身份说话（- = 从标准输入读）· --quote <选中的字> 可多次
+  say <会话> <话…|->             以学习者身份说话（- = 从标准输入读）· --quote <选中的字> 可多次 · --in <块名> 选中的字在哪块
   edit <会话> <话>               改刚发的那句并重新生成
   act <学习对话> <组件> <内容>   在页面组件上的操作
   wait <会话或项目>              只等，不发话
@@ -84,6 +84,7 @@ const { values: v, positionals } = parseArgs({
     timeout: { type: 'string' },
     tidy: { type: 'boolean' },
     quote: { type: 'string', multiple: true },
+    in: { type: 'string' },
     line: { type: 'string' },
     files: { type: 'boolean' },
     type: { type: 'string' },
@@ -162,32 +163,28 @@ function finish(r: TurnReport): number {
 }
 
 function renderPage(p: DrivePageResponse, withFiles: boolean): string {
-  const files = new Map(p.files.map((f) => [f.path, f]));
   const lines: string[] = [];
-  for (const it of p.flow.items) {
-    if (it.kind === 'learner') {
-      const q = it.quotes !== undefined ? `（选中 ${it.quotes.join('、')}）` : '';
-      const op = it.op !== undefined ? `［${it.op}］` : '';
-      lines.push(`▌${it.name} 学习者${q}${op}：${it.text}`);
-    } else if (it.kind === 'say') {
-      const text = it.file ? (files.get(it.path)?.text ?? it.text) : it.text;
-      lines.push(`▌${it.name}（直接写的话）：\n${text}`);
-    } else {
-      const f = files.get(it.path);
-      const body =
-        f === undefined
-          ? '（文件不在）'
-          : f.text === undefined
-            ? `（非文字，${String(f.bytes)} 字节）`
-            : it.path.endsWith('.md')
-              ? f.text
-              : `（${String(f.bytes)} 字节，--files 看全文）`;
-      lines.push(`▌${it.name}（页面文件 ${it.path}）：\n${body}`);
+  for (const b of p.blocks) {
+    const pad = '  '.repeat(b.depth);
+    const head = `${pad}▌${b.id}（${b.kind} 第${String(b.version)}版${b.collapsed === true ? '，收起' : ''}）`;
+    if (b.kind === 'group') {
+      lines.push(`${head}${b.title !== undefined ? `「${b.title}」` : ''}`);
+      continue;
     }
+    const body =
+      b.text === undefined
+        ? `（非文字，${String(b.bytes ?? 0)} 字节）`
+        : b.kind === 'html' && !withFiles
+          ? `（HTML ${String(b.bytes ?? b.text.length)} 字节，--files 看全文）`
+          : b.text;
+    const orig =
+      b.original !== undefined && b.original !== b.text ? `\n${pad}（原话）${b.original}` : '';
+    lines.push(`${head}：\n${body.replace(/^/gm, pad)}${orig}`);
   }
-  if (lines.length === 0) lines.push('（页面上的表是空的）');
+  if (lines.length === 0) lines.push('（页面是空的）');
+  if (p.removed.length > 0) lines.push('', `拿掉的：${p.removed.join('、')}`);
   if (withFiles) {
-    lines.push('', '── 全部页面文件');
+    lines.push('', '── 辅助文件');
     for (const f of p.files) {
       lines.push(
         `\n### ${f.path}（L${String(f.line)} 改，${String(f.bytes)} 字节${f.truncated === true ? '，已截断' : ''}）`,
@@ -368,7 +365,17 @@ async function main(): Promise<number> {
     let text = args.slice(1).join(' ');
     if (text === '-') text = readFileSync(0, 'utf8');
     need(text.trim(), '要说的话');
-    const quotes: MessageQuote[] = (v.quote ?? []).map((q) => ({ text: q }));
+    // --in <块名>：选中的字在页面上哪一块（带上那块现在的版本，同界面）
+    const block = typeof v.in === 'string' && v.in.trim() !== '' ? v.in.trim() : undefined;
+    const version =
+      block !== undefined
+        ? (await client.page(s.sessionId)).blocks.find((b) => b.id === block)?.version
+        : undefined;
+    if (block !== undefined && version === undefined) throw new Error(`页面上没有块 ${block}`);
+    const quotes: MessageQuote[] = (v.quote ?? []).map((q) => ({
+      text: q,
+      ...(block !== undefined ? { block, ...(version !== undefined ? { version } : {}) } : {}),
+    }));
     return act(client, s.sessionId, () =>
       cmd === 'say' ? client.say(s.sessionId, text, quotes) : client.edit(s.sessionId, text),
     );

@@ -7,7 +7,6 @@ import type {
   PageTrialResult,
 } from '../../shared/screen.ts';
 import { localMinute } from '../../shared/time.ts';
-import { pageFlow } from '../../shared/page-env.ts';
 import type { Hub } from '../hub.ts';
 import type { PageStore } from './store.ts';
 
@@ -202,8 +201,9 @@ export class Screens {
   // ───────────── 每轮附给主模型的 ─────────────
 
   /**
-   * 上一轮之后攒着的：学习者在组件上的操作（没等回应的）、组件“现在的状态”（每个组件最后一次）、组件在学习者那边的
-   * 报错；按时间各一条，附在这一轮的输入前面。从正本现算（上一条 turn_context 之后），重启也不丢。
+   * 上一轮之后别人造成、学习对话还不知道的事（学习对话 §11.4）：学习者在交互块上的操作（没等回应的）、“现在的状态”（每块
+   * 最后一次）、浏览器报错、工具返回之后才到的显示报错。每条带块的名字与版本；不附整页、不附顺序。从正本现算（上一条
+   * turn_context 之后），重启也不丢。学习者的话本身作为这一轮的输入另交。
    */
   async preface(loopId: string): Promise<string> {
     const records = await this.hub.records(loopId);
@@ -217,39 +217,36 @@ export class Screens {
     for (const { line, record: r } of since) {
       if (r.type === 'component_action' && r.state === true) lastState.set(r.component, line);
     }
-    const events = since
+    return since
       .flatMap(({ line, record: r }) => {
         const head = `[第 ${String(line)} 行 · ${localMinute(r.at)}]`;
         if (r.type === 'component_action' && r.state === true) {
           return lastState.get(r.component) === line
-            ? [`${head} （「${r.component}」现在的状态）${r.text}`]
+            ? [`${head} ${onWhat(r.component)}现在的状态：${r.text}`]
             : [];
         }
         if (r.type === 'component_error') {
-          return [`${head} 页面「${r.component}」在学习者那边运行时报错：${r.message}`];
+          const where =
+            r.component === '页面'
+              ? '页面'
+              : `块 ${r.component}${r.version > 0 ? `（第 ${String(r.version)} 版）` : ''}`;
+          return [`${head} ${where}在学习者的浏览器里报错：${r.message}`];
         }
         if (r.type === 'component_action' && !r.awaited) {
           return [`${head} ${onWhat(r.component)}${r.text}`];
         }
+        if (r.type === 'page_applied' && r.late === true && r.errors.length > 0) {
+          return [
+            `${head} 你第 ${String(r.line)} 行的页面操作后来在浏览器里报错：\n${r.errors.map((e) => `- ${e}`).join('\n')}`,
+          ];
+        }
         return [];
       })
-      .join('\n');
-    // 从与界面相同的重放结果给当前顺序，不推测 SDK 的续接、失败或压缩后还保留了哪份增量。
-    // 这里只发名字和落点，不重发正文，也不包含浏览器视野或动作建议。
-    const env = records.some(({ record: r }) => r.type === 'session_opened' && r.page === 'env');
-    if (!env) return events;
-    const flow = pageFlow(records);
-    return [
-      `当前页面顺序表（仅项名，按先后）：${JSON.stringify(flow.items.map((it) => it.name))}`,
-      `当前默认接续位置：${flow.tail === undefined ? '页面开头' : `${JSON.stringify(flow.tail)} 后`}。`,
-      events,
-    ]
-      .filter(Boolean)
       .join('\n');
   }
 }
 
-/** 学习者在页面上做的操作写给模型时的开头：标准学习环境默认写“页面”，组件写明名字。 */
+/** 学习者在页面上做的操作写给模型时的开头：没认出是哪块写“页面”，认出了写块名。 */
 function onWhat(component: string): string {
-  return component === '页面' ? '（在页面上）' : `（在「${component}」上）`;
+  return component === '页面' ? '（在页面上）' : `（在块 ${component} 上）`;
 }

@@ -55,8 +55,20 @@ const BRIDGE = String.raw`(function () {
 
 /** 组件小窗里能用的颜色（同界面的浅色 / 深色）；学习对话的提示词 prompts/loop-stream.md 里写了这几个变量名。 */
 const FRAME_COLORS = {
-  light: { bg: '#ffffff', fg: '#141413', muted: '#73726c', border: '#e5e3da', accent: '#c96442' },
-  dark: { bg: '#30302e', fg: '#f5f4ed', muted: '#a6a39b', border: '#3e3d39', accent: '#d97757' },
+  light: {
+    bg: '#fdfdfd',
+    fg: '#18181b',
+    muted: '#71717a',
+    border: '#e4e4e7',
+    accent: 'oklch(0.488 0.217 264)',
+  },
+  dark: {
+    bg: '#000000',
+    fg: '#f5f5f5',
+    muted: '#a3a3a3',
+    border: 'rgb(255 255 255 / 10%)',
+    accent: 'oklch(0.571 0.21 264)',
+  },
 };
 
 /**

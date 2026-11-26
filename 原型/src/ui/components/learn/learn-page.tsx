@@ -33,6 +33,7 @@ export function LearnPage(props: LearnPageProps) {
         />
       </div>
     );
-  if (opened.page === 'env') return <EnvPage {...props} stream={stream} />;
+  if (opened.page === 'env' || opened.page === 'blocks')
+    return <EnvPage {...props} stream={stream} />;
   return <StreamPage {...props} stream={stream} />;
 }

@@ -153,7 +153,7 @@ export class Hub {
   private async requireImageSession(sessionId: string): Promise<void> {
     if (this.isDeleted(sessionId)) throw new NotFoundError('这个讨论串已经删除。');
     const opened = await this.opened(sessionId);
-    if (opened.kind !== 'loop' || opened.page !== 'env') {
+    if (opened.kind !== 'loop' || (opened.page !== 'env' && opened.page !== 'blocks')) {
       throw new MessageImageError('请在现行学习对话中发送图片。');
     }
   }
@@ -243,8 +243,8 @@ export class Hub {
       title: string;
       parent?: string;
       anchorLine?: number;
-      /** 学习页：env = 标准学习环境（W23 起新开的）；stream = W12–W22 的竖流（旧数据）。 */
-      page?: 'stream' | 'env';
+      /** 学习页：blocks = 块页面（11-26 起新开的）；env、stream 是旧数据。 */
+      page?: 'stream' | 'env' | 'blocks';
     },
   ): Promise<SessionSummary> {
     const at = new Date();
@@ -757,6 +757,15 @@ export class Hub {
       case 'thinking_delta':
         this.emit({ type: 'thinking', sessionId, text: ev.text });
         break;
+      case 'tool_input_delta':
+        this.emit({
+          type: 'tool_input',
+          sessionId,
+          id: ev.id,
+          ...(ev.name !== undefined ? { name: ev.name } : {}),
+          delta: ev.delta,
+        });
+        break;
       case 'assistant_text':
         // 模型写的话都是写给学习者的，工具调用前后都一样（#103，11-06 试验）
         await this.append(sessionId, { type: 'assistant_message', at: this.iso(), text: ev.text });
@@ -1101,6 +1110,7 @@ export function activityText(
     case 'page_write':
     case 'page_edit':
     case 'page_delete':
+    case 'page':
       return '正在改页面';
     case 'message_thread':
       return typeof input.thread === 'string'

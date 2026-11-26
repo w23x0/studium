@@ -1,23 +1,27 @@
-// 标准学习环境的学习页（`docs/设计/会话/学习对话.md` §11）。W25 起是统一学习环境（试验中）：学习者眼前只有一份页面，
-// 没有另外的对话栏。
-// · 页面：跑在一个不同源、只给脚本的小窗里（底座见 src/page-runtime/）。他说的话、学习对话直接写的话、放进表的内容文件
-//   按页面上的表画（从正本算：src/shared/page-env.ts 的 pageFlow，连同这一轮接下来写到哪一项后面），正在写的那段也递给
-//   小窗、显示在那一项后面。这一轮改了、挪了的已有内容和放到别处的新内容（pageMarks），小窗在那一处标出来并给跳过去的入口。
-// · 页面下方：过程记录收成一行（点开看每一轮的思考概要与步骤）、没跑成的提示、输入框。选中页面上的文字收进输入框
-//   （指回说话时那一版页面）。
-// 小窗只建一次：改动、页面上的表、换浅色 / 深色、标记都发消息给它，不换 key、不重载（W23 缺口 3）。
+// 块页面的学习页（学习对话 §11）：学习者眼前只有一份页面，没有另外的对话栏。
+// · 页面：跑在一个不同源、只给脚本的小窗里（底座见 src/page-runtime/）。页面是从正本重放出来的一棵块树
+//   （src/shared/page-blocks.ts 的 pageState），连同改动标记（pageChanges）与正在写的块（pageDrafts，从流式的工具参数认出）
+//   递给小窗；新生效的页面操作行随树一起递，小窗画好后交回显示结果（页面工具在等）。
+// · 页面下方：这句话的处理状态、过程记录一行（点开看每一轮的思考概要、步骤与没放上页面的普通文字）、没跑成的提示、输入框。
+//   选中页面上的文字收进输入框（带块名与他当时看到的版本）。
+// 小窗只建一次：树、标记、正在写的块、换浅色 / 深色都发消息给它，不换 key、不重载。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from 'lucide-react';
 import { InputComposer, type ComposerHandle } from '@/components/input/composer';
 import { ConnectionStatus } from '../input/connection-status.tsx';
 import {
-  pageFlow,
+  lastLearnerLine,
+  pageChanges,
+  pageDrafts,
   pageFrameOut,
-  pageMarks,
-  type PageFlow,
+  pageState,
+  pageView,
+  type PageChanges,
+  type PageDraft,
   type PageFrameIn,
-  type PageMark,
-} from '../../../shared/page-env.ts';
+  type PageView,
+} from '../../../shared/page-blocks.ts';
+import { isPageTool } from '../../hooks/use-session-stream.ts';
 import type { MessageQuote, NumberedRecord } from '../../../shared/records.ts';
 import { threadEnded } from '../../../shared/threads.ts';
 import { latestContext } from '../../../shared/usage.ts';
@@ -39,11 +43,17 @@ import type { LearnPageProps, LearnStream } from './learn-page.tsx';
 
 export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
   const { sessionId, onError } = props;
-  const { records, running, draft } = props.stream;
+  const { records, running, tools } = props.stream;
   const ended = useMemo(() => threadEnded(records), [records]);
   const context = useMemo(() => latestContext(records), [records]);
-  const flow = useMemo(() => pageFlow(records), [records]);
-  const marks = useMemo(() => pageMarks(records, flow), [records, flow]);
+  const state = useMemo(() => pageState(records), [records]);
+  const changes = useMemo(() => pageChanges(records), [records]);
+  const view = useMemo(() => pageView(state, changes.reply), [state, changes]);
+  const pageCalls = useMemo(
+    () => tools.filter((t) => isPageTool(t.name)).map((t) => ({ key: t.id, json: t.json })),
+    [tools],
+  );
+  const drafts = useMemo(() => pageDrafts(state, pageCalls), [state, pageCalls]);
   const editable = useMemo(() => lastEditable(records, running), [records, running]);
   const failed = useMemo(() => failedSinceText(records), [records]);
   const composer = useRef<ComposerHandle>(null);
@@ -83,10 +93,10 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         loopId={sessionId}
         records={records}
         loaded={props.stream.loaded}
-        marks={marks}
-        flow={flow}
+        changes={changes}
+        view={view}
         editable={editable}
-        draft={draft}
+        drafts={drafts}
         running={running}
         live={!ended}
         {...(props.reveal !== undefined ? { reveal: props.reveal } : {})}
@@ -99,6 +109,7 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
       <div className="max-h-[60%] shrink-0 overflow-y-auto overscroll-contain border-t">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2 md:pb-3">
           {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
+          <InputStatus records={records} running={running} />
           <ProcessStrip stream={props.stream} />
           <ConnectionStatus
             recovering={props.stream.recovering}
@@ -229,10 +240,92 @@ function ProcessStrip(props: { stream: LearnStream }) {
               {thinking}
             </p>
           )}
+          {running && props.stream.draft.trim() !== '' && (
+            <p className="text-xs leading-5 whitespace-pre-wrap">
+              <span className="text-muted-foreground">它另外在写（不上页面）：</span>
+              {props.stream.draft}
+            </p>
+          )}
         </div>
       )}
     </div>
   );
+}
+
+// ───────────── 这句话的处理状态（§11.5）─────────────
+
+/**
+ * 学习者最近的输入处理到哪：等待 / 处理中 / 完成（页面改了几处、没有变化）/ 停止 / 失败。一轮跑完的边界从正本认
+ * （context_used、turn_failed、turn_stopped）；上一轮跑完之后的输入，第一条是正在处理的，后面的在等。
+ */
+function InputStatus(props: { records: NumberedRecord[]; running: boolean }) {
+  const { records, running } = props;
+  const s = useMemo(() => inputStatus(records, running), [records, running]);
+  if (s === undefined) return null;
+  return (
+    <p className="text-muted-foreground truncate text-xs" data-testid="learn-input-status">
+      <span className="text-foreground">{s.state}</span>
+      {s.detail !== '' && ` · ${s.detail}`}
+      {s.text !== '' && <span className="ms-1">「{s.text}」</span>}
+    </p>
+  );
+}
+
+function inputStatus(
+  records: NumberedRecord[],
+  running: boolean,
+): { state: string; detail: string; text: string } | undefined {
+  const last = lastLearnerLine(records);
+  if (last === 0) return undefined;
+  const said = (line: number): string => {
+    const r = records.find((x) => x.line === line)?.record;
+    const t =
+      r?.type === 'user_message' || r?.type === 'component_action' || r?.type === 'message_edited'
+        ? r.text
+        : '';
+    const one = t.replace(/\s+/g, ' ').trim();
+    return one.length > 30 ? `${one.slice(0, 30)}…` : one;
+  };
+  let boundary = 0;
+  const inputs: number[] = [];
+  for (const { line, record: r } of records) {
+    if (r.type === 'context_used' || r.type === 'turn_failed' || r.type === 'turn_stopped') {
+      boundary = line;
+      inputs.length = 0;
+    } else if (
+      r.type === 'user_message' ||
+      (r.type === 'component_action' && r.awaited && r.state !== true) ||
+      (r.type === 'message_edited' && r.by === 'learner')
+    ) {
+      inputs.push(line);
+    }
+  }
+  if (running && inputs.length > 0) {
+    const waiting = inputs.length - 1;
+    return {
+      state: '处理中',
+      detail: waiting > 0 ? `后面还有 ${String(waiting)} 句在等` : '',
+      text: said(inputs[0] ?? last),
+    };
+  }
+  if (running) return { state: '处理中', detail: '', text: '' };
+  const after = records.filter((x) => x.line > last);
+  if (after.some(({ record: r }) => r.type === 'turn_failed'))
+    return { state: '失败', detail: '', text: said(last) };
+  if (after.some(({ record: r }) => r.type === 'turn_stopped'))
+    return { state: '停止了', detail: '', text: said(last) };
+  if (boundary < last) return { state: '等待', detail: '', text: said(last) };
+  // 换用块页面之前的旧轮次：那时它直接写的话就显示在页面上，不按“页面没有变化”说
+  const opened = records[0]?.record;
+  const contract = records.find(({ record: r }) => r.type === 'page_contract')?.line;
+  if (opened?.type === 'session_opened' && opened.page === 'env' && (contract ?? Infinity) > last)
+    return { state: '完成', detail: '', text: said(last) };
+  const n = after.filter(({ record: r }) => r.type === 'page_ops' && r.by === 'model').length;
+  return {
+    state: '完成',
+    detail: n > 0 ? `页面改了 ${String(n)} 次` : '页面没有变化（它写的话在过程记录里）',
+    text: said(last),
+  };
 }
 
 // ───────────── 页面小窗 ─────────────
@@ -241,13 +334,11 @@ function PageFrame(props: {
   loopId: string;
   records: NumberedRecord[];
   loaded: boolean;
-  marks: PageMark[];
-  /** 页面上的表（各项从上到下，这一轮接下来写到哪一项后面）。 */
-  flow: PageFlow;
+  changes: PageChanges;
+  view: PageView;
   /** 学习者能改的那句在哪一行。 */
   editable: number | undefined;
-  /** 正在写的那段话。 */
-  draft: string;
+  drafts: PageDraft[];
   running: boolean;
   live: boolean;
   reveal?: LearnPageProps['reveal'];
@@ -255,11 +346,11 @@ function PageFrame(props: {
   onSelectEnd: () => void;
   onError: (e: unknown) => void;
 }) {
-  const { loopId, records, loaded, marks, flow, editable, draft, running, live, onError } = props;
+  const { loopId, records, loaded, changes, view, editable, drafts, running, live, onError } =
+    props;
   const iframe = useRef<HTMLIFrameElement>(null);
   const ready = useRef(false);
   const restoredScroll = useRef(false);
-  // 记录读完没有：没读完时页面上的表还不全，先不递（读完那一下会递）
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   const dark = useDark();
@@ -293,63 +384,64 @@ function PageFrame(props: {
     iframe.current?.contentWindow?.postMessage({ ...m, studium: 1 }, '*');
   }, []);
 
-  // 最新的页面上的表 / 标记 / 主题 / 开关：小窗（重新）加载好时补发
-  const latest = useRef({ marks, dark, live, flow, editable, draft, running });
-  latest.current = { marks, dark, live, flow, editable, draft, running };
-  const postFlow = useCallback(() => {
+  const marks = { marks: changes.marks, gone: changes.gone };
+  const latest = useRef({ marks, dark, live, view, editable, drafts, running });
+  latest.current = { marks, dark, live, view, editable, drafts, running };
+  /** 小窗还没画过的页面操作行（画好会各回一个 applied）。 */
+  const pendingLines = useRef<number[]>([]);
+  const postTree = useCallback(() => {
     const l = latest.current;
+    const lines = pendingLines.current;
+    pendingLines.current = [];
     post({
-      kind: 'flow',
-      flow: l.flow,
+      kind: 'tree',
+      view: l.view,
+      lines,
       ...(l.editable !== undefined ? { editable: l.editable } : {}),
     });
   }, [post]);
-  const lastPageLine = useRef(0);
   const revealRef = useRef(props.reveal);
   revealRef.current = props.reveal;
   const postReveal = useCallback(() => {
     const target = revealRef.current;
     if (target !== undefined && loadedRef.current)
-      post({ kind: 'reveal', path: target.path, text: target.text });
+      post({ kind: 'reveal', id: target.path, text: target.text });
   }, [post]);
   useEffect(() => {
     if (ready.current && loaded) postReveal();
   }, [props.reveal, loaded, postReveal]);
 
-  // 正本里新来的页面改动：叫小窗局部刷新，并告诉核心收到了（页面工具在等）。打开页面前已有的不算
+  // 正本里新来的页面操作：告诉核心收到了（页面工具在等），随下一次递树交给小窗。打开页面前已有的不算
   const seen = useRef<number | undefined>(undefined);
-  const waiting = useRef<{ line: number; paths: string[] }[]>([]);
   useEffect(() => {
     if (!loaded) return;
     const top = records.at(-1)?.line ?? 0;
     if (seen.current === undefined) {
       seen.current = top;
-      for (const r of records) if (r.record.type === 'page_change') lastPageLine.current = r.line;
       return;
     }
     for (const { line, record: r } of records) {
-      if (line <= seen.current || r.type !== 'page_change') continue;
-      lastPageLine.current = line;
+      if (line <= seen.current || r.type !== 'page_ops') continue;
       api.pageApplied(loopId, { line, received: true }).catch(onError);
-      const change = { line, paths: r.files.map((f) => f.path) };
-      if (ready.current) post({ kind: 'apply', ...change });
-      else waiting.current.push(change);
+      pendingLines.current.push(line);
     }
     seen.current = Math.max(seen.current, top);
-  }, [records, loaded, loopId, post, onError]);
+  }, [records, loaded, loopId, onError]);
 
-  // 先递页面上的表、再递标记：标记要找得到刚画出来的那几项
-  const flowKey = `${JSON.stringify(flow)}:${String(editable)}`;
+  // 先递树、再递标记：标记要找得到刚画出来的那几块
+  const treeKey = `${JSON.stringify(view)}:${String(editable)}`;
   useEffect(() => {
-    if (ready.current && loaded) postFlow();
-  }, [flowKey, loaded, postFlow]);
+    if (ready.current && loaded) postTree();
+  }, [treeKey, loaded, postTree]);
   const marksKey = JSON.stringify(marks);
   useEffect(() => {
-    if (ready.current) post({ kind: 'marks', marks: latest.current.marks });
+    if (ready.current) post({ kind: 'marks', ...latest.current.marks });
   }, [marksKey, post]);
+  const draftKey = JSON.stringify(drafts);
   useEffect(() => {
-    if (ready.current) post({ kind: 'draft', text: draft, running });
-  }, [draft, running, post]);
+    if (ready.current)
+      post({ kind: 'draft', drafts: latest.current.drafts, running: latest.current.running });
+  }, [draftKey, running, post]);
   useEffect(() => {
     if (ready.current) post({ kind: 'theme', dark });
   }, [dark, post]);
@@ -381,13 +473,10 @@ function PageFrame(props: {
             const saved = readScrollPosition(loopId);
             if (saved !== undefined) post({ kind: 'restore-scroll', y: saved.top });
           }
-          if (loadedRef.current) postFlow();
-          post({ kind: 'marks', marks: l.marks });
-          post({ kind: 'draft', text: l.draft, running: l.running });
+          if (loadedRef.current) postTree();
+          post({ kind: 'marks', ...l.marks });
+          post({ kind: 'draft', drafts: l.drafts, running: l.running });
           postReveal();
-          // 加载请求可能早于这些改动；就绪后真正补应用，由小窗交回结果，不能直接报成功。
-          for (const change of waiting.current) post({ kind: 'apply', ...change });
-          waiting.current = [];
           break;
         }
         case 'applied':
@@ -397,8 +486,8 @@ function PageFrame(props: {
           if (!isLive) break;
           api
             .screenError(loopId, {
-              component: m.file ?? '页面',
-              version: lastPageLine.current,
+              component: m.block ?? '页面',
+              version: m.version ?? 0,
               message: m.message,
             })
             .catch(onError);
@@ -426,7 +515,8 @@ function PageFrame(props: {
           }
           cb.current.onSelect({
             text: m.text,
-            ...(m.file !== undefined ? { file: m.file } : {}),
+            ...(m.block !== undefined ? { block: m.block } : {}),
+            ...(m.version !== undefined ? { version: m.version } : {}),
             ...(m.before !== undefined ? { before: m.before } : {}),
             ...(m.after !== undefined ? { after: m.after } : {}),
           });
@@ -451,7 +541,7 @@ function PageFrame(props: {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [loopId, post, postFlow, postReveal, onError, panel]);
+  }, [loopId, post, postTree, postReveal, onError, panel]);
 
   if (src === undefined) {
     return <p className="text-muted-foreground p-4 text-sm">{WP.pageLoading}</p>;
@@ -473,7 +563,11 @@ function PageFrame(props: {
 function failedSinceText(records: NumberedRecord[]): { notice?: string } | undefined {
   let last = 0;
   for (const { line, record: r } of records) {
-    if (r.type === 'assistant_message' || (r.type === 'page_change' && r.by === 'model'))
+    if (
+      r.type === 'assistant_message' ||
+      (r.type === 'page_change' && r.by === 'model') ||
+      (r.type === 'page_ops' && r.by === 'model')
+    )
       last = line;
   }
   const f = records

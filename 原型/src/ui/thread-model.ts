@@ -69,7 +69,11 @@ export function lastEditable(records: NumberedRecord[], running: boolean): numbe
       // 停之前写的半截不算答完（和核心 editLast 的判断一致）
       stopped = true;
       answered = false;
-    } else if (r.type === 'assistant_message' && !stopped) answered = true;
+    } else if (
+      (r.type === 'assistant_message' || (r.type === 'page_ops' && r.by === 'model')) &&
+      !stopped
+    )
+      answered = true;
   }
   return lastUser !== undefined && stopped && !answered ? lastUser : undefined;
 }

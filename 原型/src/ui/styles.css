@@ -25,64 +25,66 @@
   --color-input: var(--border);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
-  /* 跟随用户的系统字体选择。 */
-  --font-sans: system-ui, ui-sans-serif, sans-serif;
-  --font-serif:
-    'Tiempos Text', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
-  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  /* 界面风格照 T3 Code（pingdotgg/t3code，MIT）：系统无衬线字体、冷灰中性色、蓝色强调、更小的圆角。 */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
+  /* 不另用衬线体：标题与正文同一套无衬线 */
+  --font-serif: var(--font-sans);
+  --font-mono:
+    ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* 暖白、浅褐边界与陶土色强调。 */
+/* 浅色：近白底、锌灰层次、蓝色强调（T3 Code 的取值）。 */
 :root {
-  --radius: 0.625rem;
-  --background: #faf9f5;
-  --foreground: #141413;
+  --radius: 0.5rem;
+  --background: oklch(99.2% 0 0);
+  --foreground: var(--color-zinc-900);
   --card: #ffffff;
-  --sidebar: #f5f4ed;
-  --primary: #c96442;
+  --sidebar: var(--color-zinc-50);
+  --primary: oklch(0.488 0.217 264);
   --primary-foreground: #ffffff;
-  --muted: #f0eee6;
-  --muted-foreground: #73726c;
-  --accent: #e8e6dc;
-  --destructive: #b53333;
-  --border: #e5e3da;
-  --ring: #c96442;
+  --muted: var(--color-zinc-50);
+  --muted-foreground: var(--color-zinc-500);
+  --accent: var(--color-zinc-100);
+  --destructive: var(--color-red-500);
+  --border: var(--color-zinc-200);
+  --ring: oklch(0.488 0.217 264);
 }
 
-/* 深色：选了“深色”，或“跟系统”且系统是深色（theme.ts 在 <html> 上标 data-theme） */
+/* 深色：纯黑底，卡片与侧栏略抬起，边线用白色低透明度。选了“深色”，或“跟系统”且系统是深色（theme.ts 在 <html> 上标 data-theme） */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --background: #262624;
-    --foreground: #f5f4ed;
-    --card: #30302e;
-    --sidebar: #1f1e1d;
-    --primary: #d97757;
+    --background: #000000;
+    --foreground: var(--color-neutral-100);
+    --card: color-mix(in srgb, var(--color-neutral-950) 97%, white);
+    --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, white);
+    --primary: oklch(0.571 0.21 264);
     --primary-foreground: #ffffff;
-    --muted: #3a3936;
-    --muted-foreground: #a6a39b;
-    --accent: #3a3936;
-    --destructive: #e06c6c;
-    --border: #3e3d39;
-    --ring: #d97757;
+    --muted: rgb(255 255 255 / 3%);
+    --muted-foreground: var(--color-neutral-400);
+    --accent: rgb(255 255 255 / 6%);
+    --destructive: color-mix(in srgb, var(--color-red-500) 90%, white);
+    --border: rgb(255 255 255 / 8%);
+    --ring: oklch(0.571 0.21 264);
   }
 }
 :root[data-theme='dark'] {
-  --background: #262624;
-  --foreground: #f5f4ed;
-  --card: #30302e;
-  --sidebar: #1f1e1d;
-  --primary: #d97757;
+  --background: #000000;
+  --foreground: var(--color-neutral-100);
+  --card: color-mix(in srgb, var(--color-neutral-950) 97%, white);
+  --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, white);
+  --primary: oklch(0.571 0.21 264);
   --primary-foreground: #ffffff;
-  --muted: #3a3936;
-  --muted-foreground: #a6a39b;
-  --accent: #3a3936;
-  --destructive: #e06c6c;
-  --border: #3e3d39;
-  --ring: #d97757;
+  --muted: rgb(255 255 255 / 3%);
+  --muted-foreground: var(--color-neutral-400);
+  --accent: rgb(255 255 255 / 6%);
+  --destructive: color-mix(in srgb, var(--color-red-500) 90%, white);
+  --border: rgb(255 255 255 / 8%);
+  --ring: oklch(0.571 0.21 264);
 }
 
 /* 浏览器自带的滚动条、表单控件跟着深浅色走，深色时不出白条 */

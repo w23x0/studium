@@ -743,6 +743,8 @@ function parseQuote(raw: unknown): MessageQuote | undefined {
     component?: unknown;
     before?: unknown;
     after?: unknown;
+    block?: unknown;
+    version?: unknown;
   };
   const text =
     typeof q.text === 'string' && q.text.trim() !== '' ? q.text.slice(0, 4000) : undefined;
@@ -754,6 +756,12 @@ function parseQuote(raw: unknown): MessageQuote | undefined {
   const file = typeof q.file === 'string' ? checkPagePath(q.file) : undefined;
   return {
     ...(typeof file === 'string' ? { file } : {}),
+    ...(typeof q.block === 'string' && q.block.trim() !== '' && q.block.length <= 200
+      ? { block: q.block.trim() }
+      : {}),
+    ...(typeof q.version === 'number' && Number.isInteger(q.version) && q.version > 0
+      ? { version: q.version }
+      : {}),
     ...(typeof q.line === 'number' && Number.isInteger(q.line) ? { line: q.line } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(component !== undefined ? { component } : {}),

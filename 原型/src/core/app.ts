@@ -73,7 +73,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     prompts: await loadPrompts(),
     // 学习对话提示词里“页面”那一段：W23 起新开的是标准学习环境；竖流的旧学习只剩记忆整理那一支用
     loopPages: {
-      env: await readFile(join(here, 'prompts/loop-env.md'), 'utf8'),
+      blocks: await readFile(join(here, 'prompts/loop-page.md'), 'utf8'),
       stream: await readFile(join(here, 'prompts/loop-stream.md'), 'utf8'),
     },
     // 记忆整理交给分出那一支的话（W22）

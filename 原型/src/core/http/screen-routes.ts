@@ -64,7 +64,11 @@ export async function screenRoute(
       const errors = Array.isArray(body.errors)
         ? body.errors.filter((e): e is string => typeof e === 'string').map((e) => e.slice(0, 2000))
         : [];
-      studium.applies.done(id, line, errors.slice(0, 20));
+      const got = errors.slice(0, 20);
+      // 工具已经返回：迟到的报错记进正本，下一轮附给学习对话（§11.4）
+      if (studium.applies.done(id, line, got) === 'late' && got.length > 0) {
+        await studium.lateApplied(id, line, got);
+      }
     }
     send(res, 200, {});
     return true;

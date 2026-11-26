@@ -1,8 +1,10 @@
 // 对话原文 → 给模型读的带行号文本（00 原则 8）。行号 = 正本 JSONL 的行号，引用只写行号。
-// 只放对话本身（学习者、教学、程序推的事）、学习者在组件上的操作，以及标准学习环境里页面工具改了什么（W23：教学的内容
-// 多半写在页面上，原文要接住当时给过的内容）；沙盒动作、别的工具调用、原始消息不放。
-// 块编号、组件编号、版本号、内容指纹不进（会话/学习对话.md §11.1）。
-import { PAGE_TOOLS, pageExt } from '../shared/page-env.ts';
+// 只放对话本身（学习者、教学、程序推的事）、学习者在组件上的操作，以及页面工具改了什么（教学的内容多半写在页面上，原文要
+// 接住当时给过的内容：块页面写成动作、块名与内容，学习对话 §11.6）；沙盒动作、别的工具调用、原始消息不放。内容指纹不进。
+import { BLOCK_TOOLS, pageExt } from '../shared/page-blocks.ts';
+
+/** W23 / W25 旧页面工具的名字（旧记录里有）。 */
+const OLD_PAGE_TOOLS = { write: 'page_write', edit: 'page_edit', remove: 'page_delete' } as const;
 import type { LogRecord, NumberedRecord } from '../shared/records.ts';
 import { quotesPrefix } from '../shared/stream-page.ts';
 import { localMinute } from '../shared/time.ts';
@@ -110,7 +112,9 @@ function pageEdit(name: string, raw: unknown): string | undefined {
       : `${t.slice(0, CODE_CHARS)}\n……（共 ${String(t.length)} 字，后面略）`;
   const cmp = a.compare === true ? '，给学习者看前后对比' : '';
   switch (name) {
-    case PAGE_TOOLS.write: {
+    case BLOCK_TOOLS.page:
+      return blockOps(a, body, cmp);
+    case OLD_PAGE_TOOLS.write: {
       const path = str(a.path);
       if (typeof a.from === 'string' && a.from.trim() !== '') {
         return `（把 ${a.from.trim()} 拷到页面的 ${path}${cmp}）`;
@@ -126,7 +130,7 @@ function pageEdit(name: string, raw: unknown): string | undefined {
       }
       return `（写了页面的 ${path}${cmp}）\n${body(path, str(a.content))}`;
     }
-    case PAGE_TOOLS.edit: {
+    case OLD_PAGE_TOOLS.edit: {
       const edits = Array.isArray(a.edits) ? (a.edits as Record<string, unknown>[]) : [];
       return edits
         .map((e, i) => {
@@ -137,9 +141,73 @@ function pageEdit(name: string, raw: unknown): string | undefined {
         })
         .join('\n');
     }
-    case PAGE_TOOLS.remove:
+    case OLD_PAGE_TOOLS.remove:
       return `（删了页面的 ${str(a.path)}）`;
     default:
       return undefined;
   }
+}
+
+/** 块页面的一次 page 调用写成原文：每条“动作 块名（位置）”，内容接在下面。 */
+function blockOps(
+  a: Record<string, unknown>,
+  body: (path: string, t: string) => string,
+  cmp: string,
+): string {
+  const ops = Array.isArray(a.ops) ? (a.ops as Record<string, unknown>[]) : [];
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const pos = (o: Record<string, unknown>) =>
+    str(o.after) !== ''
+      ? `，在 ${str(o.after)} 之后`
+      : str(o.before) !== ''
+        ? `，在 ${str(o.before)} 之前`
+        : str(o.into) !== ''
+          ? `，放进 ${str(o.into)}`
+          : '';
+  const content = (o: Record<string, unknown>) => {
+    if (str(o.from) !== '') return `（内容拷自 ${str(o.from)}）`;
+    const t = typeof o.content === 'string' ? o.content : '';
+    return t === '' ? '' : `\n${body(o.kind === 'html' ? 'x.html' : 'x.md', t)}`;
+  };
+  return ops
+    .map((o, i) => {
+      const id = str(o.id);
+      const tail = i === 0 ? cmp : '';
+      switch (o.op) {
+        case 'insert':
+          return o.kind === 'group'
+            ? `（新增组 ${id}${str(o.title) !== '' ? `「${str(o.title)}」` : ''}${pos(o)}${Array.isArray(o.ids) ? `，收进 ${(o.ids as unknown[]).map(String).join('、')}` : ''}）`
+            : `（新增 ${id || '一块'}${pos(o)}${tail}）${content(o)}`;
+        case 'replace':
+          return `（整块改写 ${id}，原第 ${String(o.version)} 版${tail}）${content(o)}`;
+        case 'edit': {
+          const edits = Array.isArray(o.edits) ? (o.edits as Record<string, unknown>[]) : [];
+          return edits
+            .map((e) => {
+              const neu = typeof e.new === 'string' ? e.new : '';
+              const old = typeof e.old === 'string' ? e.old : '';
+              return `（改了 ${id}${tail}）把\n「${body('x.md', old)}」\n${neu === '' ? '删掉' : `改成\n「${body('x.md', neu)}」`}`;
+            })
+            .join('\n');
+        }
+        case 'move':
+          return `（挪了 ${id}${pos(o)}）`;
+        case 'remove':
+          return `（拿掉 ${id}）`;
+        case 'split':
+          return `（拆开 ${id}：从「${str(o.at_text)}」起成了 ${str(o.new_id) || '新的一块'}）`;
+        case 'merge':
+          return `（把 ${Array.isArray(o.ids) ? (o.ids as unknown[]).map(String).join('、') : ''} 并进 ${id}）`;
+        case 'set':
+          return `（设置组 ${id}：${[str(o.title) !== '' ? `标题「${str(o.title)}」` : '', o.collapsed === true ? '收起' : o.collapsed === false ? '展开' : '', o.layout === 'row' ? '并排' : o.layout === 'column' ? '上下排' : ''].filter(Boolean).join('，')}）`;
+        case 'asset':
+          return o.delete === true
+            ? `（删了辅助文件 ${str(o.path)}）`
+            : `（写了辅助文件 ${str(o.path)}）${content({ ...o, kind: pageExt(str(o.path)) === '.md' ? 'md' : 'html' })}`;
+        default:
+          return '';
+      }
+    })
+    .filter((x) => x !== '')
+    .join('\n');
 }

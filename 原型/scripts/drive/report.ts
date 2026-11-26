@@ -89,6 +89,14 @@ export async function delta(
       case 'sandbox_action':
         d.builtins.push({ op: r.op, summary: r.summary, ok: r.ok, line });
         break;
+      case 'page_ops':
+        if (r.by === 'model') {
+          d.pageChanges.push({
+            line,
+            paths: r.ops.map((o) => `${o.op} ${o.op === 'asset' ? o.path : o.id}`),
+          });
+        }
+        break;
       case 'page_change':
         if (r.by === 'model') {
           d.pageChanges.push({

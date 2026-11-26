@@ -64,7 +64,7 @@ export function LearnerBubble(props: {
           <span key={i} className="text-muted-foreground border-s-2 ps-2 text-xs">
             {q.component !== undefined
               ? WP.componentName(q.component)
-              : `${q.file !== undefined ? `${pageLabel(q.file)}：` : ''}${WP.quotedLine(short(q.text ?? ''))}`}
+              : `${q.block !== undefined ? `${q.block}：` : q.file !== undefined ? `${pageLabel(q.file)}：` : ''}${WP.quotedLine(short(q.text ?? ''))}`}
           </span>
         ))}
         <MathPreview text={props.text} />

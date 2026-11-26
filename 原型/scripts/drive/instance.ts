@@ -203,17 +203,30 @@ export async function up(o: UpOptions): Promise<Instance> {
       await applyCuts(data, o.cuts, o.drops);
     }
   }
-  if (
-    o.build ||
-    !existsSync(join(ROOT, 'dist/ui')) ||
-    !existsSync(join(ROOT, 'dist/page-runtime'))
-  ) {
+  // 副本用自己的构建产物（var-drive/<名字>/dist）：正式服务读 dist/，在那里构建会换掉学习者正在用的界面
+  const dist = join(dir, 'dist');
+  if (o.build || !existsSync(join(dist, 'ui')) || !existsSync(join(dist, 'page-runtime'))) {
     console.error('构建界面与页面底座……');
-    execFileSync('npx', ['vite', 'build', '--logLevel', 'warn'], { cwd: ROOT, stdio: 'inherit' });
-    execFileSync('npx', ['vite', 'build', '-c', 'vite.runtime.config.ts', '--logLevel', 'warn'], {
-      cwd: ROOT,
-      stdio: 'inherit',
-    });
+    execFileSync(
+      'npx',
+      ['vite', 'build', '--logLevel', 'warn', '--outDir', join(dist, 'ui'), '--emptyOutDir'],
+      { cwd: ROOT, stdio: 'inherit' },
+    );
+    execFileSync(
+      'npx',
+      [
+        'vite',
+        'build',
+        '-c',
+        'vite.runtime.config.ts',
+        '--logLevel',
+        'warn',
+        '--outDir',
+        join(dist, 'page-runtime'),
+        '--emptyOutDir',
+      ],
+      { cwd: ROOT, stdio: 'inherit' },
+    );
   }
   const port = o.port ?? (await freePort());
   const token = randomBytes(18).toString('hex');
@@ -224,6 +237,7 @@ export async function up(o: UpOptions): Promise<Instance> {
     STUDIUM_DATA: data,
     STUDIUM_PORT: String(port),
     STUDIUM_TOKEN: token,
+    STUDIUM_DIST: dist,
     ...(copiedAt !== undefined ? { STUDIUM_FORK_RESUME_BEFORE: copiedAt } : {}),
   };
   delete env.STUDIUM_PUBLIC_HOSTS;

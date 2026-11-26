@@ -157,6 +157,8 @@ export type ServerEvent =
   | { type: 'delta'; sessionId: string; text: string }
   /** 正在流出来的思考概要（学习页过程记录，11-06）。 */
   | { type: 'thinking'; sessionId: string; text: string }
+  /** 主模型正在写的工具参数（JSON 片段，接在同一个 id 的前一段后面；name 只在第一段）。不进正本。 */
+  | { type: 'tool_input'; sessionId: string; id: string; name?: string; delta: string }
   | { type: 'running'; sessionId: string; running: boolean }
   /** 正在做什么（W12 §4.5）：程序从当前的工具调用得出的一行，不显示内容。 */
   | { type: 'activity'; sessionId: string; text: string }

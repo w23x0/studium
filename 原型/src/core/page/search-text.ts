@@ -1,4 +1,4 @@
-// 当前学习页的静态正文。只沿 index.html、页面上的表和明确的 include 读取；不执行模型脚本，不把源码当正文。
+// 当前学习页的静态正文：按块树逐块读（每块一条结果，路径 = 块名）；不执行模型脚本，不把源码当正文。
 import { parseHTML } from 'linkedom';
 import katex from 'katex';
 import postcss, { type AtRule, type Document, type Root, type Rule } from 'postcss';
@@ -10,15 +10,7 @@ import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { parseCitations } from '../../shared/citation.ts';
-import {
-  checkPagePath,
-  flowSections,
-  flowShape,
-  PAGE_ENTRY,
-  pageExt,
-  pageFiles,
-  pageFlow,
-} from '../../shared/page-env.ts';
+import { isPageLoop, pageState, pageView, type BlockContent } from '../../shared/page-blocks.ts';
 import type { NumberedRecord } from '../../shared/records.ts';
 import { prepareMath } from '../../shared/math.ts';
 import type { PageStore } from './store.ts';
@@ -93,11 +85,11 @@ export function currentPageText(
   records: NumberedRecord[],
 ): Promise<PageSearchText[]> {
   const opened = records[0]?.record;
-  if (opened?.type !== 'session_opened' || opened.page !== 'env') return Promise.resolve([]);
+  if (opened?.type !== 'session_opened' || !isPageLoop(opened.page)) return Promise.resolve([]);
   const openedAt = opened.at;
-  const files = pageFiles(records);
-  const flow = pageFlow(records);
-  const key = JSON.stringify([[...files], flow.items]);
+  const state = pageState(records);
+  const view = pageView(state);
+  const key = JSON.stringify(view);
   let cache = CACHE.get(store);
   if (cache === undefined) {
     cache = new Map();
@@ -116,111 +108,53 @@ export function currentPageText(
 
   async function collect(): Promise<PageSearchText[]> {
     const byLine = new Map(records.map(({ line, record }) => [line, record.at]));
-    const texts = new Map<string, Promise<string | undefined>>();
-    const read = (path: string): Promise<string | undefined> => {
-      let value = texts.get(path);
-      if (value === undefined) {
-        const file = files.get(path);
-        value =
-          file === undefined
-            ? Promise.resolve(undefined)
-            : store.file(session, file.hash).then((b) => b.toString('utf8'));
-        texts.set(path, value);
-      }
-      return value;
-    };
-    const entry = await read(PAGE_ENTRY);
-    if (entry === undefined) return [];
-    const html = /<html[\s>]/i.test(entry)
-      ? entry
-      : `<html><head></head><body>${entry}</body></html>`;
-    const { document } = parseHTML(html);
+    const read = async (c: BlockContent): Promise<string | undefined> =>
+      c.text ??
+      (c.hash !== undefined ? (await store.file(session, c.hash)).toString('utf8') : undefined);
+    const { document } = parseHTML('<html><head></head><body><main></main></body></html>');
+    const main = document.querySelector('main') ?? document.body;
     const source = new WeakMap<Element, { path: string; line: number }>();
-    source.set(document.body, { path: PAGE_ENTRY, line: files.get(PAGE_ENTRY)?.line ?? 1 });
-
-    const fill = async (root: Element, chain: Set<string>, includeRoot = false): Promise<void> => {
-      for (const el of [
-        ...(includeRoot ? [root] : []),
-        ...root.querySelectorAll('studium-md, studium-include'),
-      ]) {
-        if (!root.contains(el) || el.closest('template, script, style') !== null) continue;
-        const path = reference(el.getAttribute('src'));
-        if (path === undefined || chain.has(path)) {
-          el.replaceChildren();
+    const place = async (container: Element, ids: string[]): Promise<void> => {
+      for (const id of ids) {
+        const b = view.blocks[id];
+        const full = state.blocks.get(id);
+        if (b === undefined || full === undefined) continue;
+        const el = document.createElement(b.kind === 'group' ? 'section' : 'div');
+        container.append(el);
+        source.set(el, { path: id, line: full.line });
+        if (b.kind === 'group') {
+          const title = document.createElement('p');
+          title.textContent = b.title ?? '';
+          el.append(title);
+          await place(el, b.children ?? []);
           continue;
         }
-        const ext = pageExt(path);
-        const markdown = el.localName === 'studium-md';
-        // 脚本、数据、样式不能通过错误的 include 变成可搜索正文。
-        if ((markdown && ext !== '.md') || (!markdown && ext !== '.html' && ext !== '.svg')) {
-          el.replaceChildren();
+        if (b.kind === 'image') continue;
+        if (b.kind === 'learner') {
+          const shown = b.learner?.revised === true ? await read(b.content) : undefined;
+          el.textContent = [...(b.learner?.quotes ?? []), shown ?? b.learner?.original ?? ''].join(
+            ' ',
+          );
           continue;
         }
-        const raw = await read(path);
-        el.innerHTML = raw === undefined ? '' : markdown ? markdownHtml(raw) : raw;
-        source.set(el, { path, line: files.get(path)?.line ?? 1 });
-        if (!markdown) await fill(el, new Set([...chain, path]));
+        const raw = (await read(b.content)) ?? '';
+        el.innerHTML = b.kind === 'md' ? markdownHtml(raw) : raw;
       }
     };
-    await fill(document.body, new Set([PAGE_ENTRY]));
-    let hosts = [...document.querySelectorAll('studium-flow')];
-    if (hosts.length === 0) {
-      const host = document.createElement('studium-flow');
-      (document.querySelector('main') ?? document.body).append(host);
-      hosts = [host];
-    }
-    const sections = flowSections(
-      hosts.map((h) => h.getAttribute('from')?.trim() || null),
-      flow.items.map((it) => it.name),
-    );
-    const items = new Map(flow.items.map((it) => [it.name, it]));
-    for (const [index, host] of hosts.entries()) {
-      for (const name of sections[index] ?? []) {
-        const item = items.get(name);
-        if (item === undefined) continue;
-        const shape = item.kind === 'file' ? flowShape(item.path) : 'md';
-        const fromFile = item.kind === 'file' || (item.kind === 'say' && item.file);
-        const el = document.createElement(
-          fromFile
-            ? shape === 'include'
-              ? 'studium-include'
-              : shape === 'img'
-                ? 'img'
-                : 'studium-md'
-            : 'div',
-        );
-        host.append(el);
-        el.setAttribute('data-flow-name', item.name);
-        if (item.kind === 'learner' || (item.kind === 'say' && !item.file)) {
-          el.className = item.kind === 'learner' ? 'studium-said' : 'studium-say';
-          if (item.kind === 'learner')
-            el.textContent = [...(item.quotes ?? []), item.text].join(' ');
-          else el.innerHTML = markdownHtml(item.text);
-          source.set(el, { path: item.name, line: item.line });
-        } else {
-          if (shape !== 'md' && shape !== 'include') continue;
-          el.setAttribute('src', item.path);
-          if (item.kind === 'say') el.className = 'studium-say';
-          await fill(el, new Set([PAGE_ENTRY]), true);
-        }
-      }
-    }
+    await place(main, view.root);
     // KaTeX 的两套输出只保留实际公式文字；不把隐藏的 TeX annotation、重复辅助文本搜出来。
     for (const math of document.querySelectorAll('.katex')) {
       math.textContent = math.querySelector('.katex-html')?.textContent ?? '';
     }
     const sheets: string[] = [];
-    for (const el of document.querySelectorAll('style, link[rel="stylesheet"]')) {
-      if (el.localName === 'style') sheets.push(el.textContent);
-      else {
-        const path = reference(el.getAttribute('href'));
-        if (path !== undefined && pageExt(path) === '.css') sheets.push((await read(path)) ?? '');
-      }
-    }
+    for (const el of document.querySelectorAll('style')) sheets.push(el.textContent);
+    const style = state.assets.get('style.css');
+    if (style !== undefined) sheets.push((await store.file(session, style.hash)).toString('utf8'));
     const hidden = hiddenElements(document.documentElement, sheets);
     const parts = new Map<string, { line: number; parts: string[] }>();
-    const walk = (node: Node, owner: { path: string; line: number }): void => {
+    const walk = (node: Node, owner: { path: string; line: number } | undefined): void => {
       if (node.nodeType === 3) {
+        if (owner === undefined) return;
         const row = parts.get(owner.path) ?? { line: owner.line, parts: [] };
         const text = node.textContent ?? '';
         row.parts.push(
@@ -233,13 +167,12 @@ export function currentPageText(
       const el = node as Element;
       if (OMIT.has(el.localName) || hidden.has(el)) return;
       const next = source.get(el) ?? owner;
-      const boundary = () => parts.get(next.path)?.parts.push(' ');
+      const boundary = () => (next !== undefined ? parts.get(next.path)?.parts.push(' ') : 0);
       if (BLOCK.has(el.localName)) boundary();
       for (const child of el.childNodes) walk(child, next);
       if (BLOCK.has(el.localName)) boundary();
     };
-    if (!hidden.has(document.documentElement))
-      walk(document.body, { path: PAGE_ENTRY, line: files.get(PAGE_ENTRY)?.line ?? 1 });
+    if (!hidden.has(document.documentElement)) walk(document.body, undefined);
     return [...parts].flatMap(([path, row]) => {
       const text = normalizePageText(row.parts.join(''));
       return text === ''
@@ -247,25 +180,6 @@ export function currentPageText(
         : [{ path, line: row.line, at: byLine.get(row.line) ?? openedAt, text }];
     });
   }
-}
-
-function reference(raw: string | null): string | undefined {
-  if (raw === null || raw.trim() === '') return undefined;
-  let url: URL;
-  try {
-    url = new URL(raw, 'https://studium.invalid/page/');
-  } catch {
-    return undefined;
-  }
-  if (url.origin !== 'https://studium.invalid' || !url.pathname.startsWith('/page/'))
-    return undefined;
-  let path: string;
-  try {
-    path = decodeURIComponent(url.pathname.slice('/page/'.length));
-  } catch {
-    return undefined;
-  }
-  return typeof checkPagePath(path) === 'string' ? path : undefined;
 }
 
 function markdownHtml(raw: string): string {

@@ -103,6 +103,11 @@ export interface TurnInput {
 export type ModelEvent =
   /** 流式增量文字，只给界面显示，不进正本。 */
   | { kind: 'text_delta'; text: string }
+  /**
+   * 主模型正在写的工具参数（JSON 片段，接在同一个 id 前面的后面）：只推给界面（块页面边写边显示，学习对话 §11.3），不进正本。
+   * name 只在这个调用的第一段给。
+   */
+  | { kind: 'tool_input_delta'; id: string; name?: string; delta: string }
   /** 正在流出来的思考概要：只推给界面（成块后在 raw 里记）。 */
   | { kind: 'thinking_delta'; text: string }
   /** 一条完整的助手消息（本轮可能有多条）。 */

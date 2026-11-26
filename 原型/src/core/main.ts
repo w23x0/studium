@@ -21,9 +21,11 @@ function savedToken(dataRoot: string): string {
   return fresh;
 }
 
-const uiDir = join(root, 'dist/ui');
-// 标准学习环境的底座（W23，vite.runtime.config.ts 打的包）
-const pageRuntimeDir = join(root, 'dist/page-runtime');
+// 构建产物：正式服务用 dist/；驱动工具的副本各用自己的（STUDIUM_DIST），构建时不换掉正式服务正在送的文件
+const distDir = resolve(process.env.STUDIUM_DIST ?? join(root, 'dist'));
+const uiDir = join(distDir, 'ui');
+// 页面底座（vite.runtime.config.ts 打的包）
+const pageRuntimeDir = join(distDir, 'page-runtime');
 const dataRoot = resolve(process.env.STUDIUM_DATA ?? join(root, 'var'));
 const token = process.env.STUDIUM_TOKEN ?? savedToken(dataRoot);
 const app = await createApp({

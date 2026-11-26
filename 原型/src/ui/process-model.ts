@@ -4,7 +4,10 @@
 import type { NumberedRecord } from '../shared/records.ts';
 
 export type ProcessItem =
-  { kind: 'thought'; text: string } | { kind: 'step'; text: string; failed: boolean };
+  | { kind: 'thought'; text: string }
+  | { kind: 'step'; text: string; failed: boolean }
+  /** 块页面：模型在页面工具之外写的普通文字（不上页面，学习对话 §11.3）。 */
+  | { kind: 'said'; text: string };
 
 export interface ProcessGroup {
   /** 第一条的行号：在页面上排在这里。 */
@@ -39,13 +42,18 @@ export function processGroups(records: readonly NumberedRecord[]): ProcessGroup[
         close();
         break;
       case 'assistant_message':
-        close();
+        // 块页面里它的普通文字不上页面，留在这一轮的过程里；旧页面上的话已显示在页面上，这里同样记一笔
+        if (r.text.trim() !== '') push(line, r.at, { kind: 'said', text: r.text.trim() });
         break;
       case 'model_raw':
         for (const item of rawItems(r.payload)) push(line, r.at, item);
         break;
       case 'sandbox_action':
         push(line, r.at, { kind: 'step', text: oneLine(r.summary), failed: !r.ok });
+        break;
+      case 'page_ops':
+        if (r.by === 'model')
+          push(line, r.at, { kind: 'step', text: pageStep(r.ops), failed: false });
         break;
       case 'tool_call': {
         const text = toolStep(r.name, r.args);
@@ -163,4 +171,25 @@ function str(v: unknown): string {
 function oneLine(s: string): string {
   const first = (s.split('\n')[0] ?? '').replace(/\/\S*?\/sandbox\/[^/\s]+\//g, '').trim();
   return first.length > STEP_MAX ? `${first.slice(0, STEP_MAX)}…` : first;
+}
+
+const OP_WORD: Record<string, string> = {
+  insert: '新增',
+  content: '改了',
+  move: '挪了',
+  remove: '拿掉',
+  set: '设置',
+  asset: '辅助文件',
+};
+
+/** 一次页面操作写成一行：改页面：新增 阶跃定义、改了 L57…… */
+function pageStep(
+  ops: readonly { op: string; id?: string; path?: string; into?: string }[],
+): string {
+  const parts = ops.map((o) => {
+    const word =
+      o.op === 'remove' && o.into !== undefined ? `并进 ${o.into}：` : (OP_WORD[o.op] ?? o.op);
+    return `${word} ${o.id ?? o.path ?? ''}`.trim();
+  });
+  return oneLine(`改页面：${parts.join('、')}`);
 }

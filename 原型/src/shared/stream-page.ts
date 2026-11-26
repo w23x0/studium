@@ -391,11 +391,13 @@ export function quotesPrefix(qs: readonly MessageQuote[]): string {
         ? `（前面是“${q.before ?? ''}”，后面是“${q.after ?? ''}”）`
         : '';
     const at =
-      q.file !== undefined
-        ? `页面 ${q.file} 里的这段`
-        : q.line !== undefined
-          ? `第 ${String(q.line)} 行里的这段`
-          : '这段';
+      q.block !== undefined
+        ? `块 ${q.block}${q.version !== undefined ? `（他看到的是第 ${String(q.version)} 版）` : ''}里的这段`
+        : q.file !== undefined
+          ? `页面 ${q.file} 里的这段`
+          : q.line !== undefined
+            ? `第 ${String(q.line)} 行里的这段`
+            : '这段';
     return `${at}：\n「${shown}」${where}`;
   };
   if (qs.length === 1 && qs[0] !== undefined) return `学习者选中了${one(qs[0])}\n\n`;

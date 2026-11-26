@@ -1,17 +1,7 @@
-// 标准学习环境（W23，`docs/设计/会话/学习对话.md` §11）：一次学习一棵页面文件树。程序在模型上下文外管身份（路径）与
-// 版本（正本行号）：每次改动记一行 page_change（改了哪些路径、各自的新内容指纹），内容按指纹另存。本文件是核心、
-// 界面、浏览器里的底座共用的纯函数与形状：按行号重放、页面上的表（pageFlow，W25）、该给学习者标哪些改动、路径检查、
-// 小窗与界面之间的话。
+// 旧页面（W23 标准学习环境、W25 统一学习环境）：页面文件按 page_change 重放、页面上的表（pageFlow）。11-26 起页面按块走
+// （src/shared/page-blocks.ts），这里只剩把旧记录换算成块要用的部分，以及路径检查、文件种类、颜色这些共用的东西。
 import type { MessageQuote, NumberedRecord } from './records.ts';
 import type { MessageImage } from './protocol-images.ts';
-
-/** 页面工具的名字（英文，接口只认英文）。 */
-export const PAGE_TOOLS = {
-  read: 'page_read',
-  write: 'page_write',
-  edit: 'page_edit',
-  remove: 'page_delete',
-} as const;
 
 /** 入口文件：不能删。 */
 export const PAGE_ENTRY = 'index.html';
@@ -83,21 +73,6 @@ export function pageFiles(records: NumberedRecord[], until = Infinity): Map<stri
     }
   }
   return files;
-}
-
-/** 学习者最后一次说话（或在页面上做了要回应的操作、改了刚发的话）在哪一行；没有 = 0。 */
-export function lastLearnerLine(records: NumberedRecord[]): number {
-  let last = 0;
-  for (const { line, record: r } of records) {
-    if (
-      r.type === 'user_message' ||
-      (r.type === 'component_action' && r.awaited && r.state !== true) ||
-      (r.type === 'message_edited' && r.by === 'learner')
-    ) {
-      last = line;
-    }
-  }
-  return last;
 }
 
 /** 学习者看的名字：去掉 内容/ 与扩展名（index.html、style.css 写成版式、样式）。 */
@@ -464,168 +439,20 @@ export function sayText(records: NumberedRecord[], path: string): string | undef
   return it?.kind === 'say' && !it.file ? it.text : undefined;
 }
 
-/**
- * 页面上的表怎么分进几个 <studium-flow>（底座画、page_read 列都用这一份）。froms 是页面上各个 <studium-flow> 的 from，
- * 按在文档里的先后（null = 没写）；names 是表里各项从上到下的名字。返回每一段画哪几项：
- * 没写 from 的从头起；写了的从那一项起；都到下一段的起点为止。from 指不到表里的项：这一段不画，里面的项并进前一段；
- * 起点相同的只认靠前的那一段；最靠前的起点之前的项也归它（不会有东西因此不显示）。
- */
-export function flowSections(froms: (string | null)[], names: string[]): string[][] {
-  const out = froms.map((): string[] => []);
-  const starts = new Map<number, number>();
-  froms.forEach((f, k) => {
-    const s = f === null ? 0 : names.indexOf(f);
-    if (s >= 0 && !starts.has(s)) starts.set(s, k);
-  });
-  if (froms.length > 0 && starts.size === 0) starts.set(0, 0);
-  const sorted = [...starts].sort((a, b) => a[0] - b[0]);
-  names.forEach((n, i) => {
-    let owner = sorted[0]?.[1];
-    for (const [s, k] of sorted) if (s <= i) owner = k;
-    if (owner !== undefined) out[owner]?.push(n);
-  });
-  return out;
-}
-
-/** index.html 里各个 <studium-flow> 的 from（按先后；注释里的不算）。 */
-export function flowFroms(html: string): (string | null)[] {
-  const out: (string | null)[] = [];
-  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<studium-flow\b([^>]*)>/gi)) {
-    const v = /\bfrom\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[1] ?? '');
-    const f = (v?.[1] ?? v?.[2] ?? '').trim();
-    out.push(f === '' ? null : f);
-  }
-  return out;
-}
-
-// ───────────── 改动标记（W25 §4）─────────────
-
-/** 该给学习者标出的一处改动：学习者上次说话之后改过、又不是这一轮接在他那句话后面那一串里的。 */
-export interface PageMark {
-  /** 页面上的一项（路径，或学习者那句话的名字），或不在表里的页面文件（index.html、被引用的文件）。 */
-  path: string;
-  /** 这次回答里第一次改它的那一行（对比从这一行之前的样子算）。 */
-  since: number;
-  /** 最后一次改它的那一行。 */
-  line: number;
-  /** 删了，或从页面上拿掉了（页面上没有位置可标）。 */
-  deleted: boolean;
-  /** 学习对话要显示删掉的部分（这次回答里改它时给过 compare）。 */
-  compare: boolean;
-  /** 这次回答之前就在页面上（没有 = 新放上的）。 */
-  existed: boolean;
-  /** 内容没变，只挪了位置。 */
-  moved?: true;
-  /** 改前的样子不是页面文件（直接写的话第一次被改）：正本里那段原话。 */
-  before?: string;
-}
-
-/** 学习者上次说话之后模型改过、挪过、新放到别处的（开场的起始工程与这一轮的回应本身不算），按第一次改的先后。 */
-export function pageMarks(records: NumberedRecord[], flow = pageFlow(records)): PageMark[] {
-  const from = lastLearnerLine(records);
-  const before = pageFiles(records, from + 1);
-  const reply = new Set(flow.items.flatMap((it) => (it.reply === true ? [it.name] : [])));
-  const said = new Map<number, string>();
-  const marks = new Map<string, PageMark & { changed: boolean }>();
-  for (const { line, record: r } of records) {
-    if (r.type === 'assistant_message') said.set(line, r.text);
-    if (line <= from || r.type !== 'page_change' || r.by !== 'model') continue;
-    const touch = (name: string, changed: boolean, deleted: boolean) => {
-      const was = marks.get(name);
-      const say = sayLine(name);
-      marks.set(name, {
-        path: name,
-        since: was?.since ?? line,
-        line,
-        deleted,
-        compare: (was?.compare ?? false) || r.compare === true,
-        existed:
-          was?.existed ??
-          (isLearnerName(name) || (say !== undefined ? say < from : before.has(name))),
-        changed: (was?.changed ?? false) || changed,
-      });
-    };
-    for (const f of r.files) touch(f.path, true, f.hash === null);
-    for (const p of r.place ?? []) touch(p, false, false);
-    for (const p of r.unplace ?? []) touch(p, false, true);
-  }
-  return [...marks.values()].flatMap(({ changed, ...m }): PageMark[] => {
-    // 回应那一串里这一轮新生成的不标；以前就在页面上、这一轮挪进来或改过的照标
-    if (reply.has(m.path) && !m.existed) return [];
-    const say = sayLine(m.path);
-    const orig =
-      say !== undefined && changed && !pageFiles(records, m.since).has(m.path)
-        ? said.get(say)
-        : undefined;
-    return [
-      {
-        ...m,
-        ...(m.existed && !changed ? { moved: true as const } : {}),
-        ...(orig !== undefined ? { before: orig } : {}),
-      },
-    ];
-  });
-}
-
-// ───────────── 小窗（底座）↔ 界面 ─────────────
-
-/** 界面递给小窗的话（都带 studium: 1）。 */
-export type PageFrameIn =
-  /** 正本第 line 行改了这些文件：按改动局部刷新，刷新后回 applied。 */
-  | { kind: 'apply'; line: number; paths: string[] }
-  /** 现在该标出的改动（学习者一说话就是空的）；对比的“之前”由底座按 since 去取 at-<since>/。 */
-  | { kind: 'marks'; marks: PageMark[] }
-  /** 滚到用到这个文件的地方。 */
-  | { kind: 'reveal'; path: string; text?: string }
-  /** 返回学习时恢复阅读位置，仅用于本地界面连续性。 */
-  | { kind: 'restore-scroll'; y: number }
-  | { kind: 'theme'; dark: boolean }
-  /** 学习结束或在看旧的：不再递操作。 */
-  | { kind: 'live'; live: boolean }
-  /** 页面上的表现在的样子（整份）；editable = 学习者能改的那句在哪一行（停下后的最后一句）。 */
-  | { kind: 'flow'; flow: PageFlow; editable?: number }
-  /** 学习对话正在写的那段话（还没记进正本）；running = 这一轮还在跑。 */
-  | { kind: 'draft'; text: string; running: boolean };
-
-/** 小窗递给界面的话。 */
-export type PageFrameOut =
-  | { kind: 'ready' }
-  | { kind: 'scroll'; y: number }
-  | { kind: 'applied'; line: number; errors: string[] }
-  | { kind: 'error'; message: string; file?: string }
-  | { kind: 'action'; text: string; wait: boolean; from?: string }
-  | { kind: 'state'; text: string; from?: string }
-  /** 学习者选中了一段（选区没了时 text 为空）。 */
-  | { kind: 'select'; text: string; file?: string; before?: string; after?: string }
-  /** 学习者在小窗里松开了鼠标 / 手指（选完了）。 */
-  | { kind: 'select-end' }
-  /** 学习者点了页面上的资料出处：请界面打开那段原文。 */
-  | { kind: 'cite'; material: string; file: string; from: number; to: number }
-  /** 学习者在页面上改了刚发的那句（停下后的最后一句）。 */
-  | { kind: 'edit-last'; text: string };
-
-/** 认出小窗递来的话；不是就 undefined。 */
-export function pageFrameOut(data: unknown): PageFrameOut | undefined {
-  if (typeof data !== 'object' || data === null) return undefined;
-  const m = data as Record<string, unknown>;
-  if (m.studium !== 1 || typeof m.kind !== 'string') return undefined;
-  if (m.kind === 'scroll' && (typeof m.y !== 'number' || !Number.isFinite(m.y) || m.y < 0))
-    return undefined;
-  return m as unknown as PageFrameOut;
-}
-
-/** 认出界面递来的话。 */
-export function pageFrameIn(data: unknown): PageFrameIn | undefined {
-  if (typeof data !== 'object' || data === null) return undefined;
-  const m = data as Record<string, unknown>;
-  if (m.studium !== 1 || typeof m.kind !== 'string') return undefined;
-  if (m.kind === 'restore-scroll' && (typeof m.y !== 'number' || !Number.isFinite(m.y) || m.y < 0))
-    return undefined;
-  return m as unknown as PageFrameIn;
-}
-
-/** 底座给页面的颜色变量（跟界面的浅色 / 深色；提示词 loop-env.md、起始工程的 style.css 用这几个名字）。 */
+/** 底座给页面的颜色变量（跟界面的浅色 / 深色；提示词 loop-page.md、底座的阅读样式用这几个名字）。 */
 export const PAGE_COLORS = {
-  light: { bg: '#ffffff', fg: '#141413', muted: '#73726c', border: '#e5e3da', accent: '#c96442' },
-  dark: { bg: '#262624', fg: '#f5f4ed', muted: '#a6a39b', border: '#3e3d39', accent: '#d97757' },
+  light: {
+    bg: '#fdfdfd',
+    fg: '#18181b',
+    muted: '#71717a',
+    border: '#e4e4e7',
+    accent: 'oklch(0.488 0.217 264)',
+  },
+  dark: {
+    bg: '#000000',
+    fg: '#f5f5f5',
+    muted: '#a3a3a3',
+    border: 'rgb(255 255 255 / 10%)',
+    accent: 'oklch(0.571 0.21 264)',
+  },
 };

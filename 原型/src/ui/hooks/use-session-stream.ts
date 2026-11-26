@@ -3,9 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 import type { NumberedRecord } from '../../shared/records.ts';
 import { api, subscribeResync } from '../api.ts';
 
+/** 主模型正在写的一个工具调用（参数是还没写完的 JSON）。 */
+export interface ToolDraft {
+  id: string;
+  name: string;
+  json: string;
+}
+
 export interface SessionStream {
   records: NumberedRecord[];
   draft: string;
+  /** 正在写的工具调用（块页面边写边显示用）；生效或跑完就收掉。 */
+  tools: ToolDraft[];
   running: boolean;
   activity: string | undefined;
   thinking: string;
@@ -20,6 +29,7 @@ type StreamState = Omit<SessionStream, 'reload'>;
 const empty = (): StreamState => ({
   records: [],
   draft: '',
+  tools: [],
   running: false,
   activity: undefined,
   thinking: '',
@@ -75,6 +85,7 @@ export function useSessionStream(
         waitingForContent: false,
         recoveryError: undefined,
         draft: '',
+        tools: [],
         thinking: '',
         activity: undefined,
       });
@@ -130,14 +141,24 @@ export function useSessionStream(
         if (record.type === 'assistant_message') {
           patch.draft = '';
         }
-        if (record.type === 'model_raw') patch.thinking = '';
+        if (record.type === 'model_raw') {
+          patch.thinking = '';
+          // 工具结果回来了：那次调用不再是“正在写”
+          const done = toolResultIds(record.payload);
+          if (done.size > 0) patch.tools = current.tools.filter((t) => !done.has(t.id));
+        }
+        if (record.type === 'page_ops') {
+          // 页面工具一次一个地生效：最早那个正在写的页面调用就是这一行
+          const i = (patch.tools ?? current.tools).findIndex((t) => isPageTool(t.name));
+          if (i >= 0) patch.tools = (patch.tools ?? current.tools).filter((_, k) => k !== i);
+        }
         publish(patch);
       } else if (event.type === 'running') {
         runningVersion++;
         publish({
           running: event.running,
           waitingForContent: event.running && !inFlight && suppressStream,
-          ...(!event.running ? { draft: '', thinking: '', activity: undefined } : {}),
+          ...(!event.running ? { draft: '', tools: [], thinking: '', activity: undefined } : {}),
         });
       } else if (!inFlight && !suppressStream && current.running) {
         if (event.type === 'delta')
@@ -145,6 +166,21 @@ export function useSessionStream(
         if (event.type === 'thinking')
           publish({ thinking: current.thinking + event.text, activity: undefined });
         if (event.type === 'activity') publish({ activity: event.text, draft: '' });
+        if (event.type === 'tool_input') {
+          const had = current.tools.find((t) => t.id === event.id);
+          if (had === undefined) {
+            if (event.name !== undefined)
+              publish({
+                tools: [...current.tools, { id: event.id, name: event.name, json: event.delta }],
+              });
+          } else {
+            publish({
+              tools: current.tools.map((t) =>
+                t.id === event.id ? { ...t, json: t.json + event.delta } : t,
+              ),
+            });
+          }
+        }
       }
     });
     const stopRecovery = subscribeResync(() => {
@@ -160,4 +196,21 @@ export function useSessionStream(
     };
   }, [sessionId]);
   return { ...state, reload: () => reload.current() };
+}
+
+/** 名字是不是块页面的改页面工具（各家适配器会加前缀，如 mcp__studium__page）。 */
+export function isPageTool(name: string): boolean {
+  return name === 'page' || name.endsWith('__page');
+}
+
+/** 原始消息里的工具结果对应哪些调用。 */
+function toolResultIds(payload: unknown): Set<string> {
+  const out = new Set<string>();
+  const content = (payload as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return out;
+  for (const b of content) {
+    const x = b as { type?: unknown; tool_use_id?: unknown };
+    if (x.type === 'tool_result' && typeof x.tool_use_id === 'string') out.add(x.tool_use_id);
+  }
+  return out;
 }

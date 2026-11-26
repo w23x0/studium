@@ -15,6 +15,7 @@ export function isVisibleActivity(record: LogRecord): boolean {
     case 'component_action':
       return record.state !== true;
     case 'page_change':
+    case 'page_ops':
       return record.by === 'model';
     default:
       return false;

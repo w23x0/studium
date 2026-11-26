@@ -1,16 +1,19 @@
-// 标准学习环境的页面怎么送到浏览器（W23，`工单/W23-可编辑的标准学习环境.md` §5）。
-// 页面跑在不同源、只给脚本的小窗里，地址是 /page/<学习 id>/<钥>/<now | at-行号>/<路径>：相对路径、ES 模块、fetch 都照普通
-// 网页用。钥由核心口令按学习 id 算（小窗拿不到核心口令；有钥只能读这次学习的页面文件）。送 index.html 时在最前面插底座
-// （/page-lib/runtime.js 与 KaTeX 样式），带内容安全策略头：脚本、样式、图、fetch 只放这条路径与 /page-lib/，不联网。
+// 块页面怎么送到浏览器（学习对话 §11.2）。页面跑在不同源、只给脚本的小窗里：
+// · /page/<学习 id>/<钥>/now/index.html：程序给的固定外壳（底座 /page-lib/runtime.js、KaTeX 样式、一个空的 <main>），块由底座
+//   按界面递来的树画；
+// · /page/<学习 id>/<钥>/~h/<指纹><扩展名>：块的内容，按指纹取（永远不变，可长缓存）；
+// · /page/<学习 id>/<钥>/<now | at-行号>/<路径>：辅助文件（脚本、数据、图、style.css），HTML 块里的相对路径从 now/ 算。
+// 钥由核心口令按学习 id 算（小窗拿不到核心口令；有钥只能读这次学习的页面）。带内容安全策略头：脚本、样式、图、fetch 只放
+// 这条路径与 /page-lib/，不联网。
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   checkPagePath,
-  PAGE_ENTRY,
+  isPageLoop,
   PAGE_TYPES,
   pageExt,
-  pageFiles,
-} from '../../shared/page-env.ts';
+  pageState,
+} from '../../shared/page-blocks.ts';
 import { NotFoundError, type Hub } from '../hub.ts';
 import type { Studium } from '../studium.ts';
 
@@ -87,16 +90,6 @@ export async function pageFileRoute(
     }
     return true;
   }
-  const at = /^at-(\d+)$/.exec(ver);
-  if (ver !== 'now' && at === null) {
-    notFound(res);
-    return true;
-  }
-  const path = checkPagePath(rest.join('/'));
-  if (typeof path !== 'string') {
-    notFound(res);
-    return true;
-  }
   let records;
   try {
     records = await o.hub.records(loopId);
@@ -108,52 +101,90 @@ export async function pageFileRoute(
     throw e;
   }
   const opened = records[0]?.record;
-  if (opened?.type !== 'session_opened' || opened.page !== 'env') {
+  if (opened?.type !== 'session_opened' || !isPageLoop(opened.page) || o.hub.isDeleted(loopId)) {
     notFound(res);
     return true;
   }
-  const f = pageFiles(records, at !== null ? Number(at[1]) : Infinity).get(path);
+  const policyHeader = policy(req.headers.host ?? '', loopId, key);
+  if (ver === '~h') {
+    const m = /^([0-9a-f]{64})(\.[a-z0-9]+)$/.exec(rest.join('/'));
+    const mime = m !== null ? PAGE_TYPES[m[2] ?? ''] : undefined;
+    if (m === null || mime === undefined) {
+      notFound(res);
+      return true;
+    }
+    let body: Buffer;
+    try {
+      body = await o.studium.screenStore.file(loopId, m[1] ?? '');
+    } catch (e) {
+      if ((e as { code?: string }).code !== 'ENOENT') throw e;
+      notFound(res);
+      return true;
+    }
+    res.writeHead(200, {
+      'content-type': mime.mime,
+      'access-control-allow-origin': '*',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, max-age=31536000, immutable',
+      'content-security-policy': policyHeader,
+    });
+    res.end(body);
+    return true;
+  }
+  const at = /^at-(\d+)$/.exec(ver);
+  if (ver !== 'now' && at === null) {
+    notFound(res);
+    return true;
+  }
+  if (rest.join('/') === 'index.html') {
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'access-control-allow-origin': '*',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+      'content-security-policy': policyHeader,
+    });
+    res.end(SHELL);
+    return true;
+  }
+  const path = checkPagePath(rest.join('/'));
+  if (typeof path !== 'string') {
+    notFound(res);
+    return true;
+  }
+  const f = pageState(records, at !== null ? Number(at[1]) : Infinity).assets.get(path);
   if (f === undefined) {
     notFound(res);
     return true;
   }
-  let body = await o.studium.screenStore.file(loopId, f.hash);
-  const headers: Record<string, string> = {
+  const body = await o.studium.screenStore.file(loopId, f.hash);
+  res.writeHead(200, {
     'content-type': PAGE_TYPES[pageExt(path)]?.mime ?? 'application/octet-stream',
     // 小窗不同源（opaque）：模块脚本、fetch、字体都按跨源取
     'access-control-allow-origin': '*',
     'x-content-type-options': 'nosniff',
     'cache-control': at !== null ? 'private, max-age=31536000, immutable' : 'no-store',
-    // 每个页面文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
-    'content-security-policy': policy(req.headers.host ?? '', loopId, key),
-  };
-  if (path === PAGE_ENTRY) {
-    body = Buffer.from(withRuntime(body.toString('utf8')), 'utf8');
-  }
-  res.writeHead(200, headers);
+    // 每个文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
+    'content-security-policy': policyHeader,
+  });
   res.end(body);
   return true;
 }
 
-/** 插在 index.html 最前面的底座：先于模型写的任何东西执行（定义 <studium-md> 等、接住报错）。 */
-const RUNTIME_TAGS =
-  '<meta charset="utf-8"><link rel="stylesheet" href="/page-lib/katex/katex.min.css"><script src="/page-lib/runtime.js"></script>';
-
-function withRuntime(html: string): string {
-  const head = /<head\b[^>]*>/i.exec(html);
-  if (head !== null) {
-    const end = head.index + head[0].length;
-    return `${html.slice(0, end)}${RUNTIME_TAGS}${html.slice(end)}`;
-  }
-  const root = /<html\b[^>]*>/i.exec(html);
-  if (root !== null) {
-    const end = root.index + root[0].length;
-    return `${html.slice(0, end)}<head>${RUNTIME_TAGS}</head>${html.slice(end)}`;
-  }
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  const cut = doctype !== null ? doctype[0].length : 0;
-  return `${html.slice(0, cut)}${RUNTIME_TAGS}${html.slice(cut)}`;
-}
+/** 页面外壳：底座先于任何块执行（定义块的画法、接住报错），块画在 <main> 里。 */
+const SHELL = `<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/page-lib/katex/katex.min.css">
+<script src="/page-lib/runtime.js"></script>
+</head>
+<body>
+<main class="page" data-studium="root"></main>
+</body>
+</html>
+`;
 
 /**
  * 内容安全策略：小窗不同源，'self' 靠不住，按请求的 Host 写明本机地址（经 tailscale 来的是 https，本机是 http，两样都写）。

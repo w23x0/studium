@@ -20,8 +20,10 @@ export interface SessionOpened {
   /**
    * 学习页：`env` = 可编辑的标准学习环境（W23 起新开的都是；页面文件按 page_change 重放，src/shared/page-env.ts）；
    * `stream` = W12–W22 的竖流（从正本放一遍算出来，src/shared/stream-page.ts），W23 起只读；没有 = 更早的学习，只读。
+   * `blocks` = 11-26 起新开的：页面是一棵块树，由 page_ops 依次施加（src/shared/page-blocks.ts）。`env` 开的旧学习在
+   * 记下 page_contract 之后同样按块走。
    */
-  page?: 'stream' | 'env';
+  page?: 'stream' | 'env' | 'blocks';
 }
 
 export interface UserMessage {
@@ -52,6 +54,9 @@ export interface MaterialClassification {
 export interface MessageQuote {
   line?: number;
   file?: string;
+  /** 块页面（11-26 起）：选中的那段在哪一块、他当时看到的是第几版。 */
+  block?: string;
+  version?: number;
   text?: string;
   component?: string;
   /** 选中那段前后各几个字（11-05 起，#92）：同一行里同样的字出现几次时，靠它认是哪一处。 */
@@ -324,6 +329,9 @@ export type LogRecord =
   | ComponentAction
   | ComponentError
   | PageChange
+  | PageOps
+  | PageApplied
+  | PageContract
   | ContextUsed
   | MaterialOwnerChanged
   | ProjectAsked
@@ -491,6 +499,69 @@ export interface PageChange {
   after?: string;
   /** 这些项从表里拿出来：内容文件还在、可由别的文件引用；学习者的话不再显示在页面上。 */
   unplace?: string[];
+}
+
+// ───────────── 块页面（11-26，`docs/设计/会话/学习对话.md` §11.2–§11.6）─────────────
+
+/** 块在父亲里的位置：parent = 组的名字（'' = 页面本身），after = 排在哪个兄弟后面（null = 最前）。 */
+export interface PagePos {
+  parent: string;
+  after: string | null;
+}
+
+/**
+ * 记进正本的一条页面操作（已经由程序检查、解析过：位置是具体的，内容按指纹存在 `<数据>/screens/<学习 id>/文件/`）。
+ * 版本不记：按行号重放时程序自己数。学习者的话那一块不由操作新建（从 user_message 来），但能被 content / move / remove。
+ */
+export type PageOp =
+  | ({
+      op: 'insert';
+      id: string;
+      /** learner 只出现在拆开学习者的话时（有 from）。 */
+      kind: 'md' | 'html' | 'image' | 'group' | 'learner';
+      hash?: string;
+      /** image：内容的扩展名（.svg、.png……），送给浏览器时定类型。 */
+      ext?: string;
+      title?: string;
+      collapsed?: true;
+      layout?: 'row';
+      /** 拆开时：这一块来自哪一块（学习者的话拆出来的也还是学习者的话，origin 跟着）。 */
+      from?: string;
+      /** 没写位置、接在这一轮写到的地方（回应本身那一串）。 */
+      follow?: true;
+    } & PagePos)
+  /** 换内容（学习者的话：换页面上显示的样子，原话不动）；kind = 同时改形状（md / html / image 之间）。 */
+  | { op: 'content'; id: string; hash: string; ext?: string; kind?: 'md' | 'html' | 'image' }
+  | ({ op: 'move'; id: string } & PagePos)
+  | { op: 'remove'; id: string; into?: string }
+  | { op: 'set'; id: string; title?: string; collapsed?: boolean; layout?: 'row' | 'column' }
+  | { op: 'asset'; path: string; hash: string | null };
+
+/** 一次页面工具调用（或程序换用块页面时的转换）生效的几条操作：一起生效。 */
+export interface PageOps {
+  type: 'page_ops';
+  at: string;
+  /** model = 学习对话的页面工具；program = 程序（旧页面换成块）。 */
+  by: 'model' | 'program';
+  ops: PageOp[];
+  /** 学习者要看到删掉的部分（文字块划线）。 */
+  compare?: true;
+}
+
+/** 浏览器应用第 line 行的页面操作后报了错，或结果在工具返回之后才到（迟到的才记，及时的写在工具结果里）。 */
+export interface PageApplied {
+  type: 'page_applied';
+  at: string;
+  line: number;
+  errors: string[];
+  late?: true;
+}
+
+/** 按旧方式（env）开的学习从这一行起改用块页面：这之前的页面从旧记录换算，之后只认 page_ops。 */
+export interface PageContract {
+  type: 'page_contract';
+  at: string;
+  contract: 'blocks';
 }
 
 /** 带行号的记录；行号从 1 开始，等于 JSONL 文件里的行。 */

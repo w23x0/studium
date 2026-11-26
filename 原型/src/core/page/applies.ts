@@ -21,6 +21,8 @@ export class PageApplies {
     { received: () => void; done: (r: Applied) => void }
   >();
   private readonly early = new Map<string, { at: number; done?: Applied }>();
+  /** 等过没等到的（结果再来就是迟到的）。 */
+  private readonly gaveUp = new Set<string>();
 
   /** 等第 line 行的改动应用完；超时区分未确认收到和未交回应用结果。 */
   wait(loopId: string, line: number): Promise<ApplyResult> {
@@ -33,6 +35,8 @@ export class PageApplies {
       let received = got !== undefined;
       const giveUp = () => {
         this.waiting.delete(key);
+        this.gaveUp.add(key);
+        if (this.gaveUp.size > 500) this.gaveUp.delete(this.gaveUp.values().next().value ?? '');
         resolve({
           timeout: received ? 'result' : 'received',
           waitMs: received ? RESULT_MS : ACK_MS,
@@ -63,12 +67,22 @@ export class PageApplies {
     else if (!this.early.has(key)) this.early.set(key, { at: Date.now() });
   }
 
-  /** 浏览器交回应用结果。 */
-  done(loopId: string, line: number, errors: string[]): void {
+  /**
+   * 浏览器交回应用结果。返回 'late' = 工具已经等过、返回了（结果迟到，由调用方记进正本，下一轮告诉模型）。
+   */
+  done(loopId: string, line: number, errors: string[]): 'waited' | 'early' | 'late' {
     const key = keyOf(loopId, line);
     const w = this.waiting.get(key);
-    if (w !== undefined) w.done({ errors });
-    else this.early.set(key, { at: Date.now(), done: { errors } });
+    if (w !== undefined) {
+      w.done({ errors });
+      return 'waited';
+    }
+    if (this.gaveUp.has(key)) {
+      this.gaveUp.delete(key);
+      return 'late';
+    }
+    this.early.set(key, { at: Date.now(), done: { errors } });
+    return 'early';
   }
 
   private sweep(): void {
