@@ -34,6 +34,7 @@ import { useLearningViewport } from '../../hooks/use-learning-viewport.ts';
 import { usePanel } from '../../panel.ts';
 import { processGroups, processSummary } from '../../process-model.ts';
 import { useDark } from '../../theme.ts';
+import { useTextSize } from '../../text-size.ts';
 import { lastEditable } from '../../thread-model.ts';
 import { W } from '../../wording.ts';
 import { WP } from '../../wording-page.ts';
@@ -412,6 +413,7 @@ function PageFrame(props: {
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   const dark = useDark();
+  const [textSize] = useTextSize();
   const panel = usePanel();
   const [base, setBase] = useState<string | undefined>(undefined);
   // 小窗地址只算一次（之后换主题、开关都发消息，不换地址、不重载）
@@ -428,12 +430,13 @@ function PageFrame(props: {
       alive = false;
     };
   }, [loopId, onError]);
-  const initial = useRef({ dark, live });
+  const initial = useRef({ dark, live, textSize });
   useEffect(() => {
     if (base === undefined) return;
     const q = new URLSearchParams({
       theme: initial.current.dark ? 'dark' : 'light',
       live: initial.current.live ? '1' : '0',
+      size: String(initial.current.textSize),
     });
     setSrc(`${base}now/index.html?${q.toString()}`);
   }, [base]);
@@ -443,8 +446,8 @@ function PageFrame(props: {
   }, []);
 
   const marks = { marks: changes.marks, gone: changes.gone };
-  const latest = useRef({ marks, dark, live, view, editable, drafts, running });
-  latest.current = { marks, dark, live, view, editable, drafts, running };
+  const latest = useRef({ marks, dark, textSize, live, view, editable, drafts, running });
+  latest.current = { marks, dark, textSize, live, view, editable, drafts, running };
   /** 小窗还没画过的页面操作行（画好会各回一个 applied）。 */
   const pendingLines = useRef<number[]>([]);
   const postTree = useCallback(() => {
@@ -501,8 +504,8 @@ function PageFrame(props: {
       post({ kind: 'draft', drafts: latest.current.drafts, running: latest.current.running });
   }, [draftKey, running, post]);
   useEffect(() => {
-    if (ready.current) post({ kind: 'theme', dark });
-  }, [dark, post]);
+    if (ready.current) post({ kind: 'theme', dark, size: textSize });
+  }, [dark, textSize, post]);
   useEffect(() => {
     if (ready.current) post({ kind: 'live', live });
   }, [live, post]);
@@ -524,7 +527,7 @@ function PageFrame(props: {
         case 'ready': {
           ready.current = true;
           const l = latest.current;
-          post({ kind: 'theme', dark: l.dark });
+          post({ kind: 'theme', dark: l.dark, size: l.textSize });
           post({ kind: 'live', live: l.live });
           if (!restoredScroll.current) {
             restoredScroll.current = true;

@@ -856,7 +856,8 @@ export type PageFrameIn =
   /** 滚到这一块（搜索给 text：在块里找这段字）。 */
   | { kind: 'reveal'; id: string; text?: string }
   | { kind: 'restore-scroll'; y: number }
-  | { kind: 'theme'; dark: boolean }
+  /** size = 界面的文字大小（px，外观页里调的），页面跟着按比例变。 */
+  | { kind: 'theme'; dark: boolean; size?: number }
   /** 学习结束或在看旧的：不再递操作。 */
   | { kind: 'live'; live: boolean };
 

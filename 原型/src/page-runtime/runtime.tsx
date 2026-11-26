@@ -220,12 +220,20 @@ function setTheme(dark: boolean): void {
 }
 setTheme(params.get('theme') === 'dark');
 
+/** 界面上调的文字大小：改 <html> 的字号，页面里按 rem 定的字一起变（正文是 1rem）。 */
+function setTextSize(px: number | undefined): void {
+  const s = document.documentElement.style;
+  if (px === undefined || !Number.isFinite(px) || px < 10 || px > 32) s.removeProperty('font-size');
+  else s.fontSize = `${String(px)}px`;
+}
+setTextSize(Number(params.get('size') ?? '') || undefined);
+
 const BASE_CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--studium-bg); color: var(--studium-fg);
-  font: 16px/1.75 -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+  font: 1rem/1.75 -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
 }
 .page { max-width: 46rem; margin: 0 auto; padding: 1.25rem 1rem 2rem; display: flex; flex-direction: column; gap: 1.25rem; }
 .page > *, .studium-group-body > * { min-width: 0; }
@@ -1427,6 +1435,7 @@ window.addEventListener('message', (e) => {
       break;
     case 'theme':
       setTheme(m.dark);
+      setTextSize(m.size);
       break;
     case 'live':
       live = m.live;

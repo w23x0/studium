@@ -21,6 +21,7 @@ import { useRunning } from './hooks/use-running.ts';
 import { LayoutContext, isNarrow, useNarrow } from './layout.ts';
 import { MobileHome } from './components/mobile/home.tsx';
 import { SettingsTab } from './components/mobile/settings-tab.tsx';
+import { AppearancePage } from './components/mobile/appearance-page.tsx';
 import { TabBar } from './components/mobile/tab-bar.tsx';
 import { UsageTab } from './components/mobile/usage-tab.tsx';
 import { buildSidebar, withTitles } from './sidebar-model.ts';
@@ -244,13 +245,15 @@ export function App() {
     />
   );
   const sidebarVisible = !narrow && !collapsed;
-  // 手机版标题栏的返回：对话、新建项目回列表；资料、项目说明回项目对话；三个标签页本身没有返回
+  // 手机版标题栏的返回：对话、新建项目回列表；资料、项目说明回项目对话；外观回设置；三个标签页本身没有返回
   const back =
     !narrow || page === undefined || page === 'projects' || page === 'usage' || page === 'settings'
       ? undefined
       : (page === 'materials' || page === 'instructions') && projectId !== undefined
         ? () => openMain(projectId)
-        : () => go({ page: 'projects' });
+        : page === 'appearance'
+          ? () => go({ page: 'settings' })
+          : () => go({ page: 'projects' });
   const tab =
     narrow && (page === 'projects' || page === 'usage' || page === 'settings') ? page : undefined;
   // 用量页里项目的先后：最近活动的在前（与列表同一来源）
@@ -334,7 +337,12 @@ export function App() {
                   />
                 )}
                 {page === 'usage' && <UsageTab projects={recentProjects} onOpenChat={open} />}
-                {page === 'settings' && <SettingsTab />}
+                {page === 'settings' && (
+                  <SettingsTab onAppearance={() => go({ page: 'appearance' })} />
+                )}
+                {page === 'appearance' && (
+                  <AppearancePage onSettings={() => go({ page: 'settings' })} />
+                )}
                 {page === 'projects' && !narrow && (
                   <ProjectsPage
                     projects={projects}
