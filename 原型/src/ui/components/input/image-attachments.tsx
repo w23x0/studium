@@ -1,5 +1,7 @@
 import { CameraIcon, ImagePlusIcon, LoaderCircleIcon, XIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
+import { cn } from '@/lib/utils';
 import {
   IMAGE_TYPES,
   MAX_IMAGE_BYTES,
@@ -34,6 +36,8 @@ export function ImageAttachments(props: {
   onFiles: (files: File[]) => void;
   onRemove: (id: string) => void;
   compact?: boolean;
+  /** 只画预览（输入卡片顶上）或只画按钮（卡片底下那排）；不给两样都画。 */
+  part?: 'previews' | 'controls';
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
@@ -41,9 +45,13 @@ export function ImageAttachments(props: {
   const full = props.images.length >= MAX_MESSAGE_IMAGES;
   const button =
     'text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50';
+  const part = props.part ?? 'all';
   return (
-    <div className="flex flex-col gap-2" data-testid="image-attachments">
-      {props.images.length > 0 && (!props.compact || expanded) && (
+    <div
+      className={cn('flex gap-2', part === 'controls' ? 'items-center' : 'flex-col')}
+      data-testid={part === 'controls' ? 'image-controls' : 'image-attachments'}
+    >
+      {part !== 'controls' && props.images.length > 0 && (!props.compact || expanded) && (
         <div
           className="flex gap-2 overflow-x-auto overscroll-x-contain px-1 pt-1 pb-1"
           data-testid="image-previews"
@@ -51,7 +59,7 @@ export function ImageAttachments(props: {
           {props.images.map((image) => (
             <div
               key={image.id}
-              className="bg-muted relative flex w-18 shrink-0 flex-col rounded-lg border p-1 md:w-24"
+              className="bg-background/70 relative flex w-18 shrink-0 flex-col rounded-xl border p-1 md:w-24"
             >
               <a
                 href={props.api.url(image.id)}
@@ -71,79 +79,78 @@ export function ImageAttachments(props: {
               <button
                 type="button"
                 aria-label={`移除 ${image.name}`}
-                className="bg-background absolute -right-1 -top-1 flex size-7 items-center justify-center rounded-full border shadow-sm"
+                className="bg-popover text-muted-foreground hover:text-foreground absolute -end-1.5 -top-1.5 flex size-6 items-center justify-center rounded-full border shadow-sm"
                 onClick={() => props.onRemove(image.id)}
               >
-                <XIcon className="size-4" />
+                <XIcon className="size-3.5" />
               </button>
             </div>
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-1 px-0.5">
-        <input
-          ref={picker}
-          type="file"
-          accept={IMAGE_TYPES.join(',')}
-          multiple
-          className="hidden"
-          aria-label="选择图片"
-          onChange={(e) => {
-            const files = Array.from(e.currentTarget.files ?? []);
-            e.currentTarget.value = '';
-            if (files.length > 0) props.onFiles(files);
-          }}
-        />
-        <input
-          ref={camera}
-          type="file"
-          accept={IMAGE_TYPES.join(',')}
-          capture="environment"
-          className="hidden"
-          aria-label="拍照"
-          onChange={(e) => {
-            const files = Array.from(e.currentTarget.files ?? []);
-            e.currentTarget.value = '';
-            if (files.length > 0) props.onFiles(files);
-          }}
-        />
-        <button
-          type="button"
-          className={button}
-          disabled={props.busy || full}
-          onClick={() => picker.current?.click()}
-        >
-          <ImagePlusIcon className="size-4" />
-          选图片
-        </button>
-        <button
-          type="button"
-          className={button}
-          disabled={props.busy || full}
-          onClick={() => camera.current?.click()}
-        >
-          <CameraIcon className="size-4" />
-          拍照
-        </button>
-        {props.compact && props.images.length > 0 && (
-          <button
-            type="button"
-            className={button}
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
+      {part !== 'previews' && (
+        <div className="flex items-center gap-0.5">
+          <input
+            ref={picker}
+            type="file"
+            accept={IMAGE_TYPES.join(',')}
+            multiple
+            className="hidden"
+            aria-label="选择图片"
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = '';
+              if (files.length > 0) props.onFiles(files);
+            }}
+          />
+          <input
+            ref={camera}
+            type="file"
+            accept={IMAGE_TYPES.join(',')}
+            capture="environment"
+            className="hidden"
+            aria-label="拍照"
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = '';
+              if (files.length > 0) props.onFiles(files);
+            }}
+          />
+          <TooltipIconButton
+            tooltip="附图片（最多 4 张，每张 5 MB）"
+            side="top"
+            disabled={props.busy || full}
+            onClick={() => picker.current?.click()}
           >
-            {props.images.length} 张图片 · {expanded ? '收起' : '查看'}
-          </button>
-        )}
-        {props.busy ? (
-          <span className="text-muted-foreground flex items-center gap-1 text-xs">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            正在上传图片…
-          </span>
-        ) : !props.compact ? (
-          <span className="text-muted-foreground text-[0.65rem]">最多 4 张 · 每张 5 MB</span>
-        ) : null}
-      </div>
+            <ImagePlusIcon />
+          </TooltipIconButton>
+          <TooltipIconButton
+            tooltip="拍照"
+            side="top"
+            className="pointer-fine:hidden"
+            disabled={props.busy || full}
+            onClick={() => camera.current?.click()}
+          >
+            <CameraIcon />
+          </TooltipIconButton>
+          {props.compact && props.images.length > 0 && (
+            <button
+              type="button"
+              className={button}
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {props.images.length} 张图片 · {expanded ? '收起' : '查看'}
+            </button>
+          )}
+          {props.busy && (
+            <span className="text-muted-foreground flex items-center gap-1 px-1 text-xs">
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              正在上传…
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

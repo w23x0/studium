@@ -144,7 +144,7 @@ function Toc(props: { material: string }) {
   const { title, entries, material } = r.data;
   return (
     <div className="flex flex-col gap-3">
-      <h2 className="font-serif text-lg">{title}</h2>
+      <h2 className="text-base font-semibold">{title}</h2>
       <Section title={W.toc}>
         <ul className="flex flex-col">
           {entries.map((e, i) => (
@@ -236,7 +236,7 @@ export function SearchView(props: {
                       {`${h.num} ${h.title}`.trim()}
                     </span>
                   </span>
-                  <span className="line-clamp-3 font-serif">
+                  <span className="line-clamp-3">
                     {markTerms(h.snippet, props.q).map((s, j) =>
                       s.hit ? (
                         <mark

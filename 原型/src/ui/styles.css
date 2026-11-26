@@ -1,122 +1,275 @@
+/* 界面风格照 T3 Code（pingdotgg/t3code，MIT）：颜色层次、控件尺寸、玻璃面、对话正文排版都取自它的 apps/web/src/index.css，
+   按 Studium 用得到的删减。深浅色由 theme.ts 在 <html> 上标 .dark（跟系统时也标），这里只认 .dark。 */
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark, .dark *));
+@custom-variant light (&:not(.dark, .dark *));
 @custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
 @custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
+/* 触屏没有悬停：靠悬停才出现的按钮在触屏上一直显示 */
+@custom-variant any-hover {
+  @media (any-hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+:root {
+  --control-radius: 0.5rem;
+  --sidebar-width: 16.5rem;
+  --sidebar-icon-color: color-mix(in srgb, var(--sidebar-muted-foreground) 85%, var(--sidebar));
+  --glass-blur: 12px;
+  --glass-opacity: 80%;
+  --glass-saturation: 1.14;
+  --topbar-height: 52px;
+  --chat-content-max-width: 46rem;
+  --gutter: 0.75rem;
+  --app-scrollbar-thumb: rgb(217 217 217);
+  --app-scrollbar-thumb-hover: rgb(191 191 191);
+
+  @variant sm {
+    --gutter: 1.25rem;
+  }
+}
+
+@theme {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-serif: var(--font-sans);
+  --font-mono:
+    ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+}
 
 @theme inline {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: calc(1 / 0.6875);
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: calc(0.875 / 0.625);
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --color-zinc-25: oklch(99.2% 0 0);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--foreground);
-  --color-popover: var(--card);
+  --color-popover: var(--popover);
   --color-popover-foreground: var(--foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--muted);
+  --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-secondary-label: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--foreground);
+  --color-message: var(--message-surface);
+  --color-message-foreground: var(--foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
-  --color-input: var(--border);
+  --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-code: var(--code-background);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-surface-raised: var(--surface-raised);
   --color-sidebar: var(--sidebar);
-  /* 界面风格照 T3 Code（pingdotgg/t3code，MIT）：系统无衬线字体、冷灰中性色、蓝色强调、更小的圆角。 */
-  --font-sans:
-    -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
-  /* 不另用衬线体：标题与正文同一套无衬线 */
-  --font-serif: var(--font-sans);
-  --font-mono:
-    ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted-foreground: var(--sidebar-muted-foreground);
+  --color-sidebar-row-hover: var(--sidebar-row-hover);
+  --color-sidebar-row-active: var(--sidebar-row-active);
+  --color-sidebar-row-selected: var(--sidebar-row-selected);
+  --color-sidebar-border: var(--sidebar-border);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-}
+  --radius-2xl: calc(var(--radius) + 8px);
 
-/* 浅色：近白底、锌灰层次、蓝色强调（T3 Code 的取值）。 */
-:root {
-  --radius: 0.5rem;
-  --background: oklch(99.2% 0 0);
-  --foreground: var(--color-zinc-900);
-  --card: #ffffff;
-  --sidebar: var(--color-zinc-50);
-  --primary: oklch(0.488 0.217 264);
-  --primary-foreground: #ffffff;
-  --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
-  --accent: var(--color-zinc-100);
-  --destructive: var(--color-red-500);
-  --border: var(--color-zinc-200);
-  --ring: oklch(0.488 0.217 264);
-}
-
-/* 深色：纯黑底，卡片与侧栏略抬起，边线用白色低透明度。选了“深色”，或“跟系统”且系统是深色（theme.ts 在 <html> 上标 data-theme） */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --background: #000000;
-    --foreground: var(--color-neutral-100);
-    --card: color-mix(in srgb, var(--color-neutral-950) 97%, white);
-    --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, white);
-    --primary: oklch(0.571 0.21 264);
-    --primary-foreground: #ffffff;
-    --muted: rgb(255 255 255 / 3%);
-    --muted-foreground: var(--color-neutral-400);
-    --accent: rgb(255 255 255 / 6%);
-    --destructive: color-mix(in srgb, var(--color-red-500) 90%, white);
-    --border: rgb(255 255 255 / 8%);
-    --ring: oklch(0.571 0.21 264);
+  --animate-status-pulse: status-pulse 2s infinite;
+  @keyframes status-pulse {
+    0%,
+    40% {
+      opacity: 1;
+    }
+    50%,
+    90% {
+      opacity: 0.45;
+    }
+    100% {
+      opacity: 1;
+    }
   }
 }
-:root[data-theme='dark'] {
-  --background: #000000;
-  --foreground: var(--color-neutral-100);
-  --card: color-mix(in srgb, var(--color-neutral-950) 97%, white);
-  --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, white);
-  --primary: oklch(0.571 0.21 264);
-  --primary-foreground: #ffffff;
-  --muted: rgb(255 255 255 / 3%);
-  --muted-foreground: var(--color-neutral-400);
-  --accent: rgb(255 255 255 / 6%);
-  --destructive: color-mix(in srgb, var(--color-red-500) 90%, white);
-  --border: rgb(255 255 255 / 8%);
-  --ring: oklch(0.571 0.21 264);
+
+/* 浅色：近白底、锌灰层次、蓝色强调。 */
+:root {
+  color-scheme: light;
+  --radius: 0.5rem;
+  --background: var(--color-zinc-25);
+  --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
+  --foreground: var(--color-zinc-900);
+  --card: var(--color-white);
+  --popover: var(--color-white);
+  --primary: oklch(0.488 0.217 264);
+  --primary-foreground: var(--color-white);
+  --secondary: var(--color-zinc-50);
+  --muted: var(--color-zinc-50);
+  --muted-foreground: var(--color-zinc-500);
+  --message-surface: color-mix(in srgb, var(--color-zinc-200) 55%, var(--color-zinc-100));
+  --accent: var(--color-zinc-100);
+  --destructive: var(--color-red-500);
+  --destructive-foreground: var(--color-red-700);
+  --border: var(--color-zinc-200);
+  --input: var(--color-zinc-300);
+  --ring: var(--primary);
+  --info: var(--color-blue-500);
+  --info-foreground: var(--color-blue-700);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-700);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-700);
+  --sidebar: var(--color-zinc-50);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-muted-foreground: var(--muted-foreground);
+  --sidebar-row-hover: var(--color-zinc-100);
+  --sidebar-row-active: var(--color-white);
+  --sidebar-row-selected: var(--color-white);
+  --sidebar-border: var(--border);
+  --code-background: color-mix(in srgb, var(--card) 90%, var(--background));
 }
 
-/* 浏览器自带的滚动条、表单控件跟着深浅色走，深色时不出白条 */
-:root {
-  color-scheme: light dark;
-  scrollbar-color: var(--border) transparent;
-}
-:root[data-theme='light'] {
-  color-scheme: light;
-}
-:root[data-theme='dark'] {
+/* 深色：纯黑画布，卡片、弹层、输入框略抬起；分隔靠白色低透明度的边线。 */
+:root.dark {
   color-scheme: dark;
+  --background: #000;
+  --surface-raised: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+  --foreground: var(--color-neutral-100);
+  --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+  --popover: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+  --primary: oklch(0.571 0.21 264);
+  --secondary: rgb(255 255 255 / 3%);
+  --muted: rgb(255 255 255 / 3%);
+  --muted-foreground: var(--color-neutral-400);
+  --accent: rgb(255 255 255 / 5%);
+  --message-surface: color-mix(in srgb, var(--color-neutral-950) 88%, var(--color-white));
+  --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
+  --destructive-foreground: var(--color-red-400);
+  --border: rgb(255 255 255 / 8%);
+  --input: rgb(255 255 255 / 11%);
+  --info-foreground: var(--color-blue-400);
+  --success-foreground: var(--color-emerald-400);
+  --warning-foreground: var(--color-amber-400);
+  --sidebar: var(--card);
+  --sidebar-row-hover: rgb(255 255 255 / 5%);
+  --sidebar-row-active: rgb(255 255 255 / 8%);
+  --sidebar-row-selected: rgb(255 255 255 / 6%);
+  --app-scrollbar-thumb: rgb(255 255 255 / 30%);
+  --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
+  --glass-blur: 16px;
+  --glass-saturation: 1.08;
+}
+
+/* 玻璃面：输入框、弹层、菜单。浏览器不支持模糊时退成实色。 */
+@utility surface-glass {
+  background: color-mix(in srgb, var(--background) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--background) !important;
+  }
+}
+
+@utility dialog-glass {
+  background: color-mix(in srgb, var(--popover) 92%, transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border-color: color-mix(in srgb, var(--foreground) 10%, transparent);
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 45%);
+
+  @variant dark {
+    border-color: rgb(255 255 255 / 8%);
+    box-shadow:
+      inset 0 1px rgb(255 255 255 / 4%),
+      0 24px 72px -20px rgb(0 0 0 / 90%);
+  }
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--popover) !important;
+  }
+}
+
+@utility dialog-backdrop {
+  background: color-mix(in srgb, var(--background) 60%, transparent);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+
+  @variant dark {
+    background: color-mix(in srgb, var(--background) 64%, transparent);
+  }
+}
+
+@utility dropdown-glass {
+  background: color-mix(
+    in srgb,
+    var(--popover) 18%,
+    color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+  );
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--popover) !important;
+  }
+}
+
+/* 输入框的卡片：玻璃底 + 一圈很淡的描边（深色时再加一线高光）。 */
+@utility composer-surface {
+  position: relative;
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--card) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 8%),
+    var(--shadow-composer);
+
+  @variant dark {
+    background: color-mix(in srgb, var(--surface-raised) var(--glass-opacity), transparent);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 6%),
+      inset 0 1px rgb(255 255 255 / 3%),
+      0 14px 32px -18px rgb(0 0 0 / 75%);
+  }
 }
 
 @layer base {
   * {
-    @apply border-border;
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    background-color: var(--background);
   }
   body {
-    @apply bg-background text-foreground font-sans;
+    @apply text-foreground font-sans;
     margin: 0;
+    -webkit-font-smoothing: antialiased;
   }
-}
-
-/* 独立公式太长时在自己那一块里左右滑动，不撑破页面（手机上常见）；上下留白，积分上下限这类高出行框的不被裁掉 */
-.katex-display {
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding-block: 0.6em;
-}
-
-@layer base {
+  /* 图标线条略细一些（T3 Code 的做法） */
+  :where(svg.lucide[stroke-width='2']) {
+    stroke-width: 1.75;
+  }
   button,
   a,
   input,
@@ -126,7 +279,7 @@
   }
   :focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: 3px;
+    outline-offset: -2px;
   }
   button:not(:disabled),
   summary,
@@ -142,4 +295,33 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* 细滚动条 */
+:where(:not(iframe))::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+:where(:not(iframe))::-webkit-scrollbar-track {
+  background: transparent;
+}
+:where(:not(iframe))::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar-thumb);
+  border-radius: 3px;
+}
+:where(:not(iframe))::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+@supports not selector(::-webkit-scrollbar) {
+  :root {
+    scrollbar-width: thin;
+    scrollbar-color: var(--app-scrollbar-thumb) transparent;
+  }
+}
+
+/* 独立公式太长时在自己那一块里左右滑动，不撑破页面（手机上常见）；上下留白，积分上下限这类高出行框的不被裁掉 */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.6em;
 }

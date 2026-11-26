@@ -1,7 +1,8 @@
-// 左栏设置：内核与连接、外观、语言；模型、思考强度与额度在对话输入区。
+// 左栏底部的“设置”菜单：用量（当前项目）、内核与连接、外观、语言；模型、思考强度与额度在对话输入区。
 // MinerU 密钥：临时入口，填了写进 书库处理/.env（PDF 导入要用）。没做的（退出登录）不摆出来。
 import { useEffect, useState } from 'react';
 import {
+  BarChart3Icon,
   ChevronsUpDownIcon,
   GlobeIcon,
   KeyRoundIcon,
@@ -18,26 +19,22 @@ import {
   MenuSubmenuTrigger,
   MenuTrigger,
 } from '@/components/ui/menu';
-import { cn } from '@/lib/utils';
 import { ModelSettingsDialog } from '../model/settings.tsx';
+import { UsagePanel } from '../usage/usage-panel.tsx';
 import { api } from '../../api.ts';
 import { useTheme, type Theme } from '../../theme.ts';
 import { W } from '../../wording.ts';
 
 const S = W.sidebar;
 
-function Avatar() {
-  return (
-    <span className="bg-primary text-primary-foreground flex size-7 shrink-0 items-center justify-center rounded-full text-xs">
-      {S.account}
-    </span>
-  );
-}
-
 const THEMES: Theme[] = ['system', 'light', 'dark'];
 
-export function AccountMenu(props: { collapsed: boolean }) {
+export function AccountMenu(props: {
+  projectId: string | undefined;
+  onOpenChat: (id: string) => void;
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [theme, setTheme] = useTheme();
   const [mineru, setMineru] = useState<boolean | undefined>(undefined);
   useEffect(() => {
@@ -65,20 +62,19 @@ export function AccountMenu(props: { collapsed: boolean }) {
         <MenuTrigger
           data-testid="account-menu"
           aria-label={S.accountMenu}
-          className={cn(
-            'hover:bg-accent/60 data-popup-open:bg-accent/60 flex items-center gap-2 rounded-lg text-left',
-            props.collapsed ? 'justify-center p-1' : 'w-full px-2 py-1.5',
-          )}
+          className="text-sidebar-foreground/80 hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-popup-open:bg-sidebar-row-hover flex h-8 w-full items-center gap-2 rounded-(--control-radius) px-2.5 text-left text-sm"
         >
-          <Avatar />
-          {!props.collapsed && (
-            <>
-              <span className="flex-1 truncate">{S.accountMenu}</span>
-              <ChevronsUpDownIcon className="text-muted-foreground size-4" />
-            </>
-          )}
+          <SettingsIcon className="text-muted-foreground size-4" />
+          <span className="flex-1 truncate">设置</span>
+          <ChevronsUpDownIcon className="text-muted-foreground size-3.5" />
         </MenuTrigger>
-        <MenuContent side="top" align="start" className="min-w-52">
+        <MenuContent side="top" align="start" className="min-w-56">
+          {props.projectId !== undefined && (
+            <MenuItem data-testid="open-usage" onClick={() => setUsageOpen(true)}>
+              <BarChart3Icon />
+              <span>{W.usage.open}</span>
+            </MenuItem>
+          )}
           <MenuItem onClick={() => setSettingsOpen(true)}>
             <SettingsIcon />
             <span>内核与连接</span>
@@ -123,6 +119,16 @@ export function AccountMenu(props: { collapsed: boolean }) {
         </MenuContent>
       </Menu>
       {settingsOpen && <ModelSettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {usageOpen && props.projectId !== undefined && (
+        <UsagePanel
+          projectId={props.projectId}
+          onOpen={(id) => {
+            setUsageOpen(false);
+            props.onOpenChat(id);
+          }}
+          onClose={() => setUsageOpen(false)}
+        />
+      )}
     </>
   );
 }

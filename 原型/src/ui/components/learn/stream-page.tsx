@@ -57,7 +57,7 @@ export function StreamPage(props: LearnPageProps & { stream: LearnStream }) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div
-          className="mx-auto flex w-full max-w-[52rem] flex-col gap-4 px-4 py-4"
+          className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 px-(--gutter) py-4"
           data-testid="learn-stream"
         >
           <p className="text-muted-foreground text-sm" data-testid="old-loop-note">

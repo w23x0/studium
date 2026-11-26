@@ -92,7 +92,7 @@ export function ModelSettingsDialog({ onClose }: { onClose: () => void }) {
                     {account.label ? ` · ${account.label}` : ''}
                   </p>
                   {account.error && (
-                    <p role="alert" className="text-destructive text-xs">
+                    <p role="alert" className="text-destructive-foreground text-xs">
                       {account.error}
                     </p>
                   )}
@@ -171,7 +171,7 @@ export function ModelSettingsDialog({ onClose }: { onClose: () => void }) {
         </div>
       )}
       {(actionError || (data !== undefined && error)) && (
-        <p role="alert" className="text-destructive mt-3 text-sm">
+        <p role="alert" className="text-destructive-foreground mt-3 text-sm">
           {actionError || error}
         </p>
       )}

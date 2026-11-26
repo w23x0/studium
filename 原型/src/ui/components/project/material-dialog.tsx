@@ -118,7 +118,7 @@ export function MaterialDialog(props: {
         {action === 'owner' && (
           <fieldset disabled={busy} className="flex flex-col gap-3 text-sm">
             <legend className="sr-only">使用范围</legend>
-            <label className="flex min-h-10 cursor-pointer items-center gap-2">
+            <label className="flex pointer-coarse:min-h-10 cursor-pointer items-center gap-2">
               <input
                 type="radio"
                 name="material-owner"
@@ -128,7 +128,7 @@ export function MaterialDialog(props: {
               />
               所有项目都能使用
             </label>
-            <label className="flex min-h-10 cursor-pointer items-center gap-2">
+            <label className="flex pointer-coarse:min-h-10 cursor-pointer items-center gap-2">
               <input
                 type="radio"
                 name="material-owner"
@@ -168,7 +168,7 @@ export function MaterialDialog(props: {
               </div>
             )}
             {owner === 'project' && selected.length === 0 && (
-              <p className="text-destructive text-xs">至少选择一个项目。</p>
+              <p className="text-destructive-foreground text-xs">至少选择一个项目。</p>
             )}
             {owner === 'project' && selected.length > 0 && !selected.includes(props.projectId) && (
               <p className="text-muted-foreground text-xs">
@@ -178,7 +178,7 @@ export function MaterialDialog(props: {
           </fieldset>
         )}
         {error && (
-          <p role="alert" className="text-destructive text-sm break-words">
+          <p role="alert" className="text-destructive-foreground text-sm break-words">
             {error}
           </p>
         )}
@@ -186,7 +186,7 @@ export function MaterialDialog(props: {
           <Button
             type="button"
             variant="ghost"
-            className="h-10 px-4"
+            className="px-4"
             disabled={busy}
             onClick={props.onClose}
           >
@@ -195,7 +195,7 @@ export function MaterialDialog(props: {
           <Button
             type="submit"
             variant={action === 'delete' ? 'destructive' : 'default'}
-            className="h-10 px-4"
+            className="px-4"
             disabled={
               busy ||
               (action === 'owner' && owner === 'project' && selected.length === 0) ||

@@ -35,17 +35,17 @@ function InstructionsContent(props: InstructionsPageProps) {
     <div className="flex h-full min-h-0 flex-col" data-testid="project-instructions-page">
       {props.header}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl px-4 pt-7 pb-12 sm:px-7 sm:pt-9">
+        <div className="mx-auto w-full max-w-3xl px-(--gutter) pt-6 pb-16 sm:pt-10">
           <div className="mb-6 flex items-start justify-between gap-3">
             <div>
-              <h1 className="font-serif text-2xl sm:text-3xl">长期说明</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">长期说明</h1>
               <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed">
                 写下这个项目需要一直记住的要求与条件。也可以在项目对话里说“记住…”，由它代写。
               </p>
             </div>
             <Button
               variant="ghost"
-              className="h-10 shrink-0"
+              className="shrink-0"
               disabled={editor.loading || editor.saving}
               onClick={() => void editor.reload()}
               aria-label="刷新长期说明"
@@ -74,7 +74,7 @@ function InstructionsContent(props: InstructionsPageProps) {
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button
                   variant="outline"
-                  className="h-auto min-h-10 whitespace-normal"
+                  className="h-auto min-h-8 whitespace-normal"
                   disabled={editor.saving}
                   onClick={() => requestText(current.text)}
                 >
@@ -82,7 +82,7 @@ function InstructionsContent(props: InstructionsPageProps) {
                 </Button>
                 <Button
                   variant="ghost"
-                  className="h-auto min-h-10 whitespace-normal"
+                  className="h-auto min-h-8 whitespace-normal"
                   disabled={editor.saving}
                   onClick={editor.rebase}
                 >
@@ -131,7 +131,7 @@ function InstructionsContent(props: InstructionsPageProps) {
                 <span
                   className={cn(
                     'shrink-0 tabular-nums',
-                    tooLong ? 'text-destructive' : 'text-muted-foreground',
+                    tooLong ? 'text-destructive-foreground' : 'text-muted-foreground',
                   )}
                 >
                   {editor.text.trim().length.toLocaleString()} / {current.limit.toLocaleString()} 字
@@ -139,17 +139,22 @@ function InstructionsContent(props: InstructionsPageProps) {
               )}
             </div>
             {tooLong && (
-              <p className="text-destructive mt-2 text-sm">内容超过上限，请精简后再保存。</p>
+              <p className="text-destructive-foreground mt-2 text-sm">
+                内容超过上限，请精简后再保存。
+              </p>
             )}
             {editor.error && (
-              <p role="alert" className="text-destructive mt-3 text-sm leading-relaxed break-words">
+              <p
+                role="alert"
+                className="text-destructive-foreground mt-3 text-sm leading-relaxed break-words"
+              >
                 {editor.error}
               </p>
             )}
             <div className="mt-5 flex flex-wrap items-center gap-3">
               <Button
                 type="submit"
-                className="h-11 px-5"
+                className="px-5"
                 disabled={
                   current === undefined ||
                   !editor.dirty ||
@@ -165,7 +170,7 @@ function InstructionsContent(props: InstructionsPageProps) {
                 <Button
                   type="button"
                   variant="ghost"
-                  className="h-11"
+                  className=""
                   disabled={editor.saving}
                   onClick={() => requestText(current.text)}
                 >
@@ -232,10 +237,10 @@ function InstructionsContent(props: InstructionsPageProps) {
             当前有尚未保存的修改。继续会把选中的版本放进编辑框，替换这份草稿；不会直接保存。
           </p>
           <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <Button variant="ghost" className="h-10" onClick={() => setReplaceWith(undefined)}>
+            <Button variant="ghost" className="" onClick={() => setReplaceWith(undefined)}>
               取消
             </Button>
-            <Button className="h-10" onClick={() => useText(replaceWith)}>
+            <Button className="" onClick={() => useText(replaceWith)}>
               替换草稿
             </Button>
           </div>

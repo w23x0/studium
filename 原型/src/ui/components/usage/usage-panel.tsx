@@ -43,7 +43,7 @@ export function UsagePanel(props: {
         <h2 className="font-medium">{U.title}</h2>
         <QuotaBlock />
         {r.error !== undefined ? (
-          <p className="text-destructive text-xs">{r.error}</p>
+          <p className="text-destructive-foreground text-xs">{r.error}</p>
         ) : r.data === undefined ? (
           <p className="text-muted-foreground text-xs">{U.loading}</p>
         ) : tokenTotal(r.data.total) === 0 ? (

@@ -1,7 +1,6 @@
-// 由 assistant-ui 模板 0.0.121（MIT）的 thread.aui.tsx 删减而来：
-// 去掉分支、建议；文字改中文；版式往 Claude 桌面版靠。
-// 输入框换成自己的（components/input/composer.tsx）；生成中途能停（W12 §4.4）。
-// 鼠标移到消息上左下角显示时间（W12 §4.2）；停下后能改自己刚发的那句（W12 §4.4）；讨论串一张卡片带状态（§4.1）。
+// 由 assistant-ui 模板 0.0.121（MIT）的 thread.aui.tsx 删减而来；版式照 T3 Code 的对话时间线：
+// 正文一栏居中（46rem），学习者的话靠右放在浅灰气泡里，模型的话不加底色直接排；时间与“改这句”悬停时出现。
+// 输入框换成自己的（components/input/composer.tsx），浮在时间线底部；生成中途能停（W12 §4.4）；讨论串一张卡片带状态（§4.1）。
 import { MarkdownText } from '@/components/assistant-ui/markdown-text';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { cn } from '@/lib/utils';
@@ -11,7 +10,7 @@ import {
   ThreadPrimitive,
   useAuiState,
 } from '@assistant-ui/react';
-import { ArrowDownIcon, ArrowRightIcon, LoaderIcon, PencilIcon } from 'lucide-react';
+import { ArrowDownIcon, ArrowRightIcon, BookOpenIcon, LoaderIcon, PencilIcon } from 'lucide-react';
 import { CitationsProvider } from '@/components/sources/citation';
 import { InputComposer, type SendInput } from '@/components/input/composer';
 import type { PickedFile } from '@/files';
@@ -34,19 +33,12 @@ interface MessageMeta {
   activity?: string;
 }
 
-/** 消息左下角的时间：鼠标移上去才显示（W12 §4.2）；改过的标“改过”。 */
-const Stamp: FC<{ at?: string; edited?: true; align?: 'start' | 'end' }> = ({
-  at,
-  edited,
-  align,
-}) =>
+/** 消息下面的时间：鼠标移上去才显示（W12 §4.2，触屏一直显示）；改过的标“改过”。 */
+const Stamp: FC<{ at?: string; edited?: true }> = ({ at, edited }) =>
   at === undefined ? null : (
     <span
       data-testid="message-time"
-      className={cn(
-        'text-muted-foreground pointer-events-none text-[0.7rem] opacity-0 transition-opacity group-hover/message:opacity-100',
-        align === 'end' && 'self-start',
-      )}
+      className="text-muted-foreground pointer-coarse:opacity-100 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover/message:opacity-100"
     >
       {localMinute(at)}
       {edited === true ? ` · ${WT.edited}` : ''}
@@ -91,72 +83,73 @@ export const Thread: FC<{
 }) => {
   const isEmpty = useAuiState((s) => s.thread.messages.length === 0);
   const viewport = useStickToBottom(draftKey);
+  const composer = (
+    <>
+      {connectionStatus}
+      <InputComposer
+        {...(draftKey !== undefined ? { draftKey } : {})}
+        modelControls={modelControls}
+        placeholder={placeholder}
+        onSend={onSend}
+        running={running}
+        {...(onStop !== undefined ? { onStop } : {})}
+        {...(onFiles !== undefined ? { onOtherFiles: onFiles } : {})}
+        {...(contextTokens !== undefined ? { contextTokens } : {})}
+      />
+    </>
+  );
   return (
-    <ThreadPrimitive.Root
-      className="aui-root bg-background @container flex h-full flex-col"
-      style={{
-        ['--thread-max-width' as string]: '46rem',
-        ['--composer-radius' as string]: '1.25rem',
-      }}
-    >
+    <ThreadPrimitive.Root className="aui-root bg-background @container flex h-full min-h-0 flex-col">
       {header}
       <ThreadPrimitive.Viewport
         ref={viewport}
         turnAnchor="bottom"
         autoScroll={false}
-        className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
+        className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
       >
         <div
           className={cn(
-            'mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-8',
-            isEmpty && 'justify-center',
+            'mx-auto flex w-full max-w-(--chat-content-max-width) flex-1 flex-col px-(--gutter)',
+            isEmpty ? 'justify-center pb-[12vh]' : 'pt-4',
           )}
         >
           {isEmpty && (
-            <p className="font-serif text-foreground/90 mb-8 text-center text-2xl text-balance">
-              {welcome}
-            </p>
+            <div className="flex flex-col gap-6">
+              <h2 className="text-foreground text-center text-2xl font-semibold tracking-tight text-balance sm:text-[1.75rem]">
+                {welcome}
+              </h2>
+              <div className="flex flex-col gap-2">{composer}</div>
+            </div>
           )}
-          <div className="mb-14 flex flex-col gap-y-6 empty:hidden">
-            <ThreadPrimitive.Messages>
-              {({ message }) =>
-                message.role === 'user' ? (
-                  <UserMessage onEditLast={onEditLast} />
-                ) : message.role === 'system' ? (
-                  <SystemMessage />
-                ) : (
-                  <AssistantMessage />
-                )
-              }
-            </ThreadPrimitive.Messages>
-          </div>
-          <ThreadPrimitive.ViewportFooter
-            className={cn(
-              'bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6',
-              !isEmpty && 'sticky bottom-0 mt-auto',
-            )}
-          >
-            <ThreadPrimitive.ScrollToBottom asChild>
-              <TooltipIconButton
-                tooltip="回到底部"
-                variant="outline"
-                className="absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
-              >
-                <ArrowDownIcon />
-              </TooltipIconButton>
-            </ThreadPrimitive.ScrollToBottom>
-            {connectionStatus}
-            <InputComposer
-              {...(draftKey !== undefined ? { draftKey } : {})}
-              modelControls={modelControls}
-              placeholder={placeholder}
-              onSend={onSend}
-              running={running}
-              {...(onStop !== undefined ? { onStop } : {})}
-              {...(onFiles !== undefined ? { onOtherFiles: onFiles } : {})}
-              {...(contextTokens !== undefined ? { contextTokens } : {})}
-            />
-          </ThreadPrimitive.ViewportFooter>
+          {!isEmpty && (
+            <>
+              <div className="flex flex-col gap-y-5 pb-10">
+                <ThreadPrimitive.Messages>
+                  {({ message }) =>
+                    message.role === 'user' ? (
+                      <UserMessage onEditLast={onEditLast} />
+                    ) : message.role === 'system' ? (
+                      <SystemMessage />
+                    ) : (
+                      <AssistantMessage />
+                    )
+                  }
+                </ThreadPrimitive.Messages>
+              </div>
+              <ThreadPrimitive.ViewportFooter className="from-background via-background/95 sticky bottom-0 mt-auto flex flex-col gap-2 bg-linear-to-t to-transparent pt-3 pb-3 sm:pb-4">
+                <ThreadPrimitive.ScrollToBottom asChild>
+                  <TooltipIconButton
+                    tooltip="回到底部"
+                    variant="outline"
+                    className="surface-glass absolute -top-10 z-10 size-8 self-center rounded-full shadow-sm disabled:invisible"
+                  >
+                    <ArrowDownIcon />
+                  </TooltipIconButton>
+                </ThreadPrimitive.ScrollToBottom>
+                {composer}
+              </ThreadPrimitive.ViewportFooter>
+            </>
+          )}
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -172,17 +165,17 @@ const AssistantMessage: FC = () => {
   return (
     <MessagePrimitive.Root
       data-role="assistant"
-      className="group/message fade-in animate-in relative flex scroll-mt-16 flex-col gap-1 duration-150"
+      className="group/message fade-in animate-in relative flex scroll-mt-16 flex-col gap-1.5 duration-150"
     >
       <div
         data-testid="assistant-message"
-        className="font-serif text-foreground px-1 text-[1.05rem] leading-relaxed wrap-break-word"
+        className="text-foreground/90 min-w-0 text-sm leading-relaxed wrap-break-word"
       >
         {text.trim() === '' && !done ? (
           // 还没出字：一行“正在做什么”（程序从工具调用得出，W12 §4.5），没调工具时写“在写…”
           <span
             data-testid="thinking"
-            className="text-muted-foreground flex items-center gap-1.5 font-sans text-sm"
+            className="text-muted-foreground flex items-center gap-1.5 text-sm"
           >
             <LoaderIcon className="size-3.5 animate-spin" />
             {meta.activity ?? WT.writing}
@@ -195,7 +188,7 @@ const AssistantMessage: FC = () => {
           </CitationsProvider>
         )}
         <MessagePrimitive.Error>
-          <ErrorPrimitive.Root className="border-destructive bg-destructive/10 text-destructive mt-2 rounded-md border p-3 text-sm">
+          <ErrorPrimitive.Root className="border-destructive/30 bg-destructive/8 text-destructive-foreground mt-2 rounded-lg border px-3 py-2 text-sm">
             <ErrorPrimitive.Message className="line-clamp-2" />
           </ErrorPrimitive.Root>
         </MessagePrimitive.Error>
@@ -221,14 +214,14 @@ const UserMessage: FC<{ onEditLast: ((text: string) => Promise<void>) | undefine
   return (
     <MessagePrimitive.Root
       data-role="user"
-      className="group/message fade-in animate-in flex scroll-mt-16 flex-col items-end gap-1 px-1 duration-150"
+      className="group/message fade-in animate-in flex scroll-mt-16 flex-col items-end gap-1 duration-150"
     >
       {editing !== undefined ? (
-        <div className="flex w-full max-w-[85%] flex-col gap-1.5" data-testid="edit-last">
+        <div className="flex w-full max-w-[80%] flex-col gap-1.5" data-testid="edit-last">
           <textarea
             value={editing}
             rows={Math.min(8, Math.max(2, editing.split('\n').length))}
-            className="bg-card focus:border-foreground/30 w-full rounded-xl border px-3 py-2 outline-none"
+            className="composer-surface w-full px-3.5 py-2.5 text-sm leading-relaxed outline-none"
             onChange={(e) => setEditing(e.target.value)}
           />
           <div className="flex justify-end gap-2 text-xs">
@@ -258,40 +251,42 @@ const UserMessage: FC<{ onEditLast: ((text: string) => Promise<void>) | undefine
               {WT.editSave}
             </button>
           </div>
-          {editError !== undefined && <p className="text-destructive text-xs">{editError}</p>}
+          {editError !== undefined && (
+            <p className="text-destructive-foreground text-xs">{editError}</p>
+          )}
         </div>
       ) : (
         <div
           data-testid="user-message"
-          className="bg-muted text-foreground relative max-w-[85%] rounded-(--composer-radius) px-4 py-2.5 whitespace-pre-wrap wrap-break-word"
+          className="bg-message text-message-foreground relative max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-break-word"
         >
           <MessagePrimitive.Parts />
           {meta.reaction !== undefined && (
             <span
               data-testid="reaction"
-              className="bg-card absolute -bottom-3 left-2 rounded-full border px-1.5 text-sm shadow-xs"
+              className="bg-popover absolute -bottom-3 start-2 rounded-full border px-1.5 text-sm shadow-xs"
             >
               {meta.reaction}
             </span>
           )}
         </div>
       )}
-      <div className="flex w-full max-w-[85%] items-center gap-2">
-        <Stamp
-          {...(meta.at !== undefined ? { at: meta.at } : {})}
-          {...(meta.edited ? { edited: meta.edited } : {})}
-        />
+      <div className="flex w-full max-w-[80%] items-center justify-end gap-2 pe-1">
         {meta.editable === true && onEditLast !== undefined && editing === undefined && (
           <button
             type="button"
             data-testid="edit-last-open"
-            className="text-muted-foreground hover:text-foreground ms-auto flex items-center gap-1 text-xs"
+            className="text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-sm text-xs"
             onClick={() => setEditing(text)}
           >
             <PencilIcon className="size-3" />
             {WT.edit}
           </button>
         )}
+        <Stamp
+          {...(meta.at !== undefined ? { at: meta.at } : {})}
+          {...(meta.edited ? { edited: meta.edited } : {})}
+        />
       </div>
     </MessagePrimitive.Root>
   );
@@ -305,29 +300,33 @@ const SystemMessage: FC = () => {
   const { card } = useMeta();
   const open = useOpenSession();
   return (
-    <MessagePrimitive.Root data-role="system" className="px-1">
+    <MessagePrimitive.Root data-role="system">
       {card !== undefined ? (
         <button
           type="button"
           data-testid="thread-card"
-          className="bg-card hover:bg-accent/60 text-foreground inline-flex max-w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-sm shadow-xs transition-colors"
+          className="bg-card/60 hover:bg-accent/60 text-foreground flex w-full max-w-md items-center gap-3 rounded-xl border px-3 py-2.5 text-left shadow-xs transition-colors"
           onClick={() => open(card.sessionId)}
         >
-          <span className="min-w-0 truncate">{card.title}</span>
-          {card.group !== undefined && (
-            <span
-              data-testid="thread-card-status"
-              className="bg-muted text-muted-foreground shrink-0 rounded-full px-1.5 text-[0.7rem]"
-            >
-              {W.threads[card.group]}
+          <span className="bg-background text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg border shadow-xs">
+            <BookOpenIcon className="size-4" />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-sm font-medium">{card.title}</span>
+            <span className="text-muted-foreground text-xs">
+              讨论串
+              {card.group !== undefined && (
+                <span data-testid="thread-card-status"> · {W.threads[card.group]}</span>
+              )}
             </span>
-          )}
-          <ArrowRightIcon className="text-muted-foreground size-3.5 shrink-0" />
+          </span>
+          <ArrowRightIcon className="text-muted-foreground size-4 shrink-0" />
         </button>
       ) : (
-        <div className="text-muted-foreground flex items-center gap-2 text-sm">
-          <span className="bg-border h-px w-4" />
-          {text}
+        <div className="text-muted-foreground flex items-center gap-3 text-xs">
+          <span className="bg-border h-px flex-1" />
+          <span className="shrink-0">{text}</span>
+          <span className="bg-border h-px flex-1" />
         </div>
       )}
     </MessagePrimitive.Root>

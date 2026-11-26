@@ -1,4 +1,4 @@
-// 输入框（照 Claude 的输入框）：打字；学习页选中页面上的一段，就在光标处多一个引用块，和文字排在一起，只显示开头（11-06）。
+// 输入框（样子照 T3 Code 的输入卡片：玻璃底、圆角 16px，下面一排是附件、模型、上下文大小、停止与发送）：打字；学习页选中页面上的一段，就在光标处多一个引用块，和文字排在一起，只显示开头（11-06）。
 // 主对话能把文件拖进来上传。
 import {
   ArrowUpIcon,
@@ -236,6 +236,51 @@ export function InputComposer(props: {
     }
   };
 
+  const stopButton = props.running === true && props.onStop !== undefined && (
+    <TooltipIconButton
+      tooltip={WT.stop}
+      side="top"
+      variant="outline"
+      size="icon"
+      className="size-8 rounded-full"
+      aria-label={WT.stop}
+      data-testid="stop"
+      disabled={stopping}
+      onClick={() => {
+        setStopping(true);
+        void props
+          .onStop?.()
+          .catch((e: unknown) => {
+            if (mounted.current) setNotice(e instanceof Error ? e.message : String(e));
+          })
+          .finally(() => {
+            if (mounted.current) setStopping(false);
+          });
+      }}
+    >
+      <SquareIcon className="size-3 fill-current" />
+    </TooltipIconButton>
+  );
+  const sendButton = (
+    <TooltipIconButton
+      tooltip={W.send}
+      side="top"
+      variant="default"
+      size="icon"
+      className="size-8 rounded-full"
+      aria-label={W.send}
+      data-testid="send"
+      disabled={!canSend}
+      onClick={() => void send()}
+    >
+      {sending ? (
+        <LoaderCircleIcon className="size-4 animate-spin" />
+      ) : (
+        <ArrowUpIcon className="size-4" />
+      )}
+    </TooltipIconButton>
+  );
+
   return (
     <div
       className="relative flex w-full flex-col"
@@ -264,187 +309,169 @@ export function InputComposer(props: {
       <div
         data-composer-main
         className={cn(
-          'border-foreground/15 focus-within:border-foreground/30 bg-card flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border p-2 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-[border-color] md:p-3',
-          dragging && 'border-primary border-dashed',
+          'composer-surface flex w-full cursor-text flex-col transition-shadow',
+          dragging && 'ring-primary ring-2 ring-dashed',
         )}
+        onClick={(e) => {
+          // 点卡片空白处也把光标放进输入
+          if (e.target === e.currentTarget) area.current?.focus();
+        }}
       >
-        {props.images !== undefined && (
-          <ImageAttachments
-            images={attachments.images}
-            busy={attachments.uploading}
-            api={props.images}
-            onFiles={(files) => {
-              void attachments.add(files);
-            }}
-            onRemove={attachments.remove}
-            compact={props.compact === true}
-          />
-        )}
-        {upload !== undefined && (
-          <div className="flex flex-wrap items-center gap-1 px-0.5">
-            <input
-              ref={filePicker}
-              type="file"
-              multiple
-              className="hidden"
-              aria-label="选择文件"
-              onChange={(e) => {
-                const files = pickedFiles(e.currentTarget.files ?? []);
-                e.currentTarget.value = '';
-                if (files.length > 0) void addFiles(() => files);
+        {props.images !== undefined && attachments.images.length > 0 && (
+          <div className="px-2.5 pt-2.5">
+            <ImageAttachments
+              part="previews"
+              images={attachments.images}
+              busy={attachments.uploading}
+              api={props.images}
+              onFiles={(files) => {
+                void attachments.add(files);
               }}
-            />
-            <input
-              ref={(el) => {
-                folderPicker.current = el;
-                el?.setAttribute('webkitdirectory', '');
-              }}
-              type="file"
-              multiple
-              className="hidden"
-              aria-label="选择文件夹"
-              onChange={(e) => {
-                const files = pickedFiles(e.currentTarget.files ?? []);
-                e.currentTarget.value = '';
-                if (files.length > 0) void addFiles(() => files);
-              }}
-            />
-            <button
-              type="button"
-              disabled={uploading}
-              className="text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50"
-              onClick={() => filePicker.current?.click()}
-            >
-              <PaperclipIcon className="size-4" />
-              选文件
-            </button>
-            <button
-              type="button"
-              disabled={uploading}
-              className="text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50"
-              onClick={() => folderPicker.current?.click()}
-            >
-              <FolderOpenIcon className="size-4" />
-              选文件夹
-            </button>
-          </div>
-        )}
-        {dragging && <p className="text-primary px-1.5 text-sm">{W.dropHere}</p>}
-        {notice !== undefined &&
-          (typeof notice !== 'string' ? (
-            <div className="px-1.5 text-xs">{notice}</div>
-          ) : (
-            <p className="text-destructive px-1.5 text-xs">{notice}</p>
-          ))}
-        <div className="flex items-end gap-2">
-          <div className="relative min-w-0 flex-1">
-            {empty && (
-              <span className="text-muted-foreground/70 pointer-events-none absolute inset-x-1.5 top-1 truncate text-base leading-6">
-                {props.placeholder}
-              </span>
-            )}
-            <div
-              ref={area}
-              role="textbox"
-              aria-multiline="true"
-              aria-label="输入"
-              tabIndex={0}
-              contentEditable
-              suppressContentEditableWarning
-              data-testid="composer-input"
-              className={cn(
-                'min-h-8 w-full overflow-y-auto overscroll-contain px-1.5 py-1 text-base leading-6 break-words whitespace-pre-wrap outline-none',
-                props.compact ? 'max-h-16' : 'max-h-24 md:max-h-48',
-              )}
-              onInput={sync}
-              onClick={(e) => {
-                const button = (e.target as Element).closest('[data-quote-remove]');
-                if (button === null) return;
-                button.closest('[data-quote]')?.remove();
-                sync();
-                area.current?.focus();
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                if (e.shiftKey || coarse()) {
-                  // 换行要保住光标与撤销，contentEditable 目前只有这条路
-                  // eslint-disable-next-line @typescript-eslint/no-deprecated
-                  document.execCommand('insertLineBreak');
-                  sync();
-                  return;
-                }
-                void send();
-              }}
-              onPaste={(e) => {
-                // 文字与附件分别接住；粘贴文件时不丢掉同一次粘贴中的文字。
-                e.preventDefault();
-                const text = e.clipboardData.getData('text/plain');
-                if (text !== '') {
-                  // eslint-disable-next-line @typescript-eslint/no-deprecated
-                  document.execCommand('insertText', false, text);
-                  sync();
-                }
-                const files = pickedFiles(e.clipboardData.files);
-                if (files.length > 0) receiveFiles(files);
-              }}
+              onRemove={attachments.remove}
+              compact={props.compact === true}
             />
           </div>
-          {props.running === true && props.onStop !== undefined && (
-            <TooltipIconButton
-              tooltip={WT.stop}
-              side="bottom"
-              type="button"
-              variant="outline"
-              size="icon"
-              className="size-10 shrink-0 rounded-lg"
-              aria-label={WT.stop}
-              data-testid="stop"
-              disabled={stopping}
-              onClick={() => {
-                setStopping(true);
-                void props
-                  .onStop?.()
-                  .catch((e: unknown) => {
-                    if (mounted.current) setNotice(e instanceof Error ? e.message : String(e));
-                  })
-                  .finally(() => {
-                    if (mounted.current) setStopping(false);
-                  });
-              }}
-            >
-              <SquareIcon className="size-3.5 fill-current" />
-            </TooltipIconButton>
+        )}
+        {(dragging || notice !== undefined) && (
+          <div className="flex flex-col gap-1 px-3.5 pt-2.5">
+            {dragging && <p className="text-primary text-sm">{W.dropHere}</p>}
+            {notice !== undefined &&
+              (typeof notice !== 'string' ? (
+                <div className="text-xs">{notice}</div>
+              ) : (
+                <p className="text-destructive-foreground text-xs">{notice}</p>
+              ))}
+          </div>
+        )}
+        <div className="relative min-w-0 px-3.5 pt-3 pb-1">
+          {empty && (
+            <span className="text-muted-foreground/70 pointer-events-none absolute inset-x-3.5 top-3 truncate text-[0.9375rem] leading-6">
+              {props.placeholder}
+            </span>
           )}
-          <TooltipIconButton
-            tooltip={W.send}
-            side="bottom"
-            type="button"
-            variant="default"
-            size="icon"
-            className="size-10 shrink-0 rounded-lg"
-            aria-label={W.send}
-            disabled={!canSend}
-            onClick={() => void send()}
-          >
-            {sending ? (
-              <LoaderCircleIcon className="size-4 animate-spin" />
-            ) : (
-              <ArrowUpIcon className="size-4" />
+          <div
+            ref={area}
+            role="textbox"
+            aria-multiline="true"
+            aria-label="输入"
+            tabIndex={0}
+            contentEditable
+            suppressContentEditableWarning
+            data-testid="composer-input"
+            className={cn(
+              'min-h-6 w-full overflow-y-auto overscroll-contain text-[0.9375rem] leading-6 break-words whitespace-pre-wrap outline-none pointer-coarse:text-base',
+              props.compact ? 'max-h-16' : 'max-h-28 md:max-h-52',
             )}
-          </TooltipIconButton>
+            onInput={sync}
+            onClick={(e) => {
+              const button = (e.target as Element).closest('[data-quote-remove]');
+              if (button === null) return;
+              button.closest('[data-quote]')?.remove();
+              sync();
+              area.current?.focus();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              if (e.shiftKey || coarse()) {
+                // 换行要保住光标与撤销，contentEditable 目前只有这条路
+                // eslint-disable-next-line @typescript-eslint/no-deprecated
+                document.execCommand('insertLineBreak');
+                sync();
+                return;
+              }
+              void send();
+            }}
+            onPaste={(e) => {
+              // 文字与附件分别接住；粘贴文件时不丢掉同一次粘贴中的文字。
+              e.preventDefault();
+              const text = e.clipboardData.getData('text/plain');
+              if (text !== '') {
+                // eslint-disable-next-line @typescript-eslint/no-deprecated
+                document.execCommand('insertText', false, text);
+                sync();
+              }
+              const files = pickedFiles(e.clipboardData.files);
+              if (files.length > 0) receiveFiles(files);
+            }}
+          />
         </div>
-      </div>
-      <div className={cn('flex items-start justify-between gap-3', props.compact && 'hidden')}>
-        <div className="min-w-0 flex-1">{props.modelControls}</div>
-        {props.contextTokens !== undefined && (
-          <p
-            data-testid="context-size"
-            className="text-muted-foreground shrink-0 px-2 pt-2 text-xs"
-          >
-            {W.usage.context(props.contextTokens)}
-          </p>
-        )}
+        <div className="flex items-center gap-1 px-2 pt-1 pb-2">
+          {props.images !== undefined && (
+            <ImageAttachments
+              part="controls"
+              images={attachments.images}
+              busy={attachments.uploading}
+              api={props.images}
+              onFiles={(files) => {
+                void attachments.add(files);
+              }}
+              onRemove={attachments.remove}
+              compact={props.compact === true}
+            />
+          )}
+          {upload !== undefined && (
+            <>
+              <input
+                ref={filePicker}
+                type="file"
+                multiple
+                className="hidden"
+                aria-label="选择文件"
+                onChange={(e) => {
+                  const files = pickedFiles(e.currentTarget.files ?? []);
+                  e.currentTarget.value = '';
+                  if (files.length > 0) void addFiles(() => files);
+                }}
+              />
+              <input
+                ref={(el) => {
+                  folderPicker.current = el;
+                  el?.setAttribute('webkitdirectory', '');
+                }}
+                type="file"
+                multiple
+                className="hidden"
+                aria-label="选择文件夹"
+                onChange={(e) => {
+                  const files = pickedFiles(e.currentTarget.files ?? []);
+                  e.currentTarget.value = '';
+                  if (files.length > 0) void addFiles(() => files);
+                }}
+              />
+              <TooltipIconButton
+                tooltip="选文件（放进项目资料）"
+                side="top"
+                disabled={uploading}
+                onClick={() => filePicker.current?.click()}
+              >
+                <PaperclipIcon />
+              </TooltipIconButton>
+              <TooltipIconButton
+                tooltip="选文件夹（放进项目资料）"
+                side="top"
+                disabled={uploading}
+                onClick={() => folderPicker.current?.click()}
+              >
+                <FolderOpenIcon />
+              </TooltipIconButton>
+            </>
+          )}
+          <div className={cn('min-w-0 flex-1', props.compact && 'hidden')}>
+            {props.modelControls}
+          </div>
+          {props.compact === true && <div className="flex-1" />}
+          {props.contextTokens !== undefined && !props.compact && (
+            <span
+              data-testid="context-size"
+              className="text-muted-foreground hidden shrink-0 px-1 text-xs tabular-nums sm:inline"
+            >
+              {W.usage.context(props.contextTokens)}
+            </span>
+          )}
+          {stopButton}
+          {sendButton}
+        </div>
       </div>
     </div>
   );

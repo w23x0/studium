@@ -92,17 +92,17 @@ function MaterialsPageContent(props: MaterialsPageProps) {
     <div className="flex h-full min-h-0 flex-col" data-testid="project-materials-page">
       {props.header}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-4 pt-7 pb-12 sm:px-7 sm:pt-9">
+        <div className="mx-auto w-full max-w-4xl px-(--gutter) pt-6 pb-16 sm:pt-10">
           <div className="mb-6 flex items-start justify-between gap-3">
             <div>
-              <h1 className="font-serif text-2xl sm:text-3xl">资料</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">资料</h1>
               <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed">
                 配着学的参考资料，以及你以前的笔记和学习记录。
               </p>
             </div>
             <Button
               variant="ghost"
-              className="h-10 shrink-0"
+              className="shrink-0"
               disabled={refreshing}
               onClick={() => void reload()}
               aria-label="刷新资料"
@@ -127,7 +127,7 @@ function MaterialsPageContent(props: MaterialsPageProps) {
             <div className="mt-4 flex flex-col gap-1 text-sm leading-relaxed" aria-live="polite">
               {notice && <p className="text-muted-foreground">{notice}</p>}
               {(error || actionError) && (
-                <p role="alert" className="text-destructive break-words">
+                <p role="alert" className="text-destructive-foreground break-words">
                   {actionError || error}
                 </p>
               )}
@@ -143,7 +143,7 @@ function MaterialsPageContent(props: MaterialsPageProps) {
                     <p
                       className={cn(
                         'mt-1 text-xs leading-relaxed',
-                        item.problem ? 'text-destructive' : 'text-muted-foreground',
+                        item.problem ? 'text-destructive-foreground' : 'text-muted-foreground',
                       )}
                     >
                       {item.problem || '等待处理，稍后会自动更新。'}
@@ -161,9 +161,9 @@ function MaterialsPageContent(props: MaterialsPageProps) {
                   type="button"
                   aria-pressed={filter === item.value}
                   className={cn(
-                    'min-h-10 rounded-lg px-3 text-sm transition-colors',
+                    'h-8 rounded-md px-3 text-sm transition-colors pointer-coarse:min-h-10',
                     filter === item.value
-                      ? 'bg-primary/10 text-primary font-medium'
+                      ? 'bg-accent text-foreground font-medium'
                       : 'text-muted-foreground hover:bg-accent/60',
                   )}
                   onClick={() => setFilter(item.value)}
@@ -174,7 +174,7 @@ function MaterialsPageContent(props: MaterialsPageProps) {
             </div>
             {materials.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="bg-card flex min-h-10 w-full max-w-xs items-center gap-2 rounded-lg border px-3">
+                <label className="bg-card flex pointer-coarse:min-h-10 w-full max-w-xs items-center gap-2 rounded-lg border px-3">
                   <SearchIcon className="text-muted-foreground size-4 shrink-0" />
                   <input
                     aria-label="搜索资料名称"
@@ -205,7 +205,7 @@ function MaterialsPageContent(props: MaterialsPageProps) {
               {(filter !== 'all' || query !== '') && (
                 <Button
                   variant="ghost"
-                  className="h-10"
+                  className=""
                   onClick={() => {
                     setFilter('all');
                     setQuery('');
@@ -303,7 +303,9 @@ function UploadHistoryRow(props: {
               ? '当前不在本项目的资料列表中'
               : '等待处理'}
       </p>
-      {item.problem && <p className="text-destructive text-xs break-words">{item.problem}</p>}
+      {item.problem && (
+        <p className="text-destructive-foreground text-xs break-words">{item.problem}</p>
+      )}
     </div>
   );
 }

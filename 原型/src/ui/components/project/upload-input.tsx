@@ -48,13 +48,13 @@ export function ProjectUpload(props: {
       }}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Button className="h-10 px-4" disabled={busy} onClick={() => fileInput.current?.click()}>
+        <Button className="px-4" disabled={busy} onClick={() => fileInput.current?.click()}>
           {busy ? <LoaderCircleIcon className="animate-spin" /> : <UploadIcon />}
           {busy ? '正在上传…' : '上传文件'}
         </Button>
         <Button
           variant="outline"
-          className="h-10 px-4"
+          className="px-4"
           disabled={busy}
           onClick={() => folderInput.current?.click()}
         >
@@ -92,7 +92,7 @@ export function ProjectUpload(props: {
         }}
       />
       {error && (
-        <p role="alert" className="text-destructive mt-3 text-sm break-words">
+        <p role="alert" className="text-destructive-foreground mt-3 text-sm break-words">
           {error}
         </p>
       )}

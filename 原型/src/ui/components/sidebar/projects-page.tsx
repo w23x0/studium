@@ -9,10 +9,23 @@ import { shortTime } from '../../evidence-model.ts';
 import { useActivity } from '../../hooks/use-sidebar.ts';
 import { buildSidebar, isPinned } from '../../sidebar-model.ts';
 import { W } from '../../wording.ts';
-import { rowActions } from './sidebar.tsx';
-import { RowMenu } from './sidebar-row.tsx';
+import { RowMenu, type RowActions } from './sidebar-row.tsx';
 
 const S = W.sidebar;
+
+function rowActions(
+  p: { id: string; title: string },
+  view: SidebarView,
+  onAct: (req: SidebarActionRequest) => void,
+): RowActions {
+  return {
+    pinned: isPinned(view, { kind: 'project', id: p.id }),
+    currentTitle: p.title,
+    removeHint: S.removeProjectHint,
+    onAct: (action, title) =>
+      onAct({ kind: 'project', id: p.id, action, ...(title !== undefined ? { title } : {}) }),
+  };
+}
 
 export function ProjectsPage(props: {
   projects: ProjectSummary[];
@@ -47,22 +60,24 @@ export function ProjectsPage(props: {
     <div data-testid="projects-page" className="flex h-full flex-col">
       {props.header}
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 pt-8 pb-16">
-          <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-semibold tracking-tight">{S.allProjects}</h1>
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-(--gutter) pt-6 pb-16 sm:pt-10">
+          <div className="flex items-end gap-3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <h2 className="text-2xl font-semibold tracking-tight">{S.allProjects}</h2>
+              <p className="text-muted-foreground text-sm">
+                回到正在学的内容，或从一个新问题开始。
+              </p>
+            </div>
             <Button className="ms-auto" size="sm" onClick={props.onNewProject}>
               <PlusIcon />
               {S.newProjectLong}
             </Button>
           </div>
-          <p className="text-muted-foreground -mt-3 text-sm">
-            回到正在学的内容，或从一个新问题开始。
-          </p>
           {data.projects.length === 0 ? (
             props.loaded && (
               <div
                 data-testid="projects-empty"
-                className="text-muted-foreground rounded-xl border border-dashed px-4 py-8 text-center text-sm"
+                className="text-muted-foreground rounded-xl border border-dashed px-4 py-10 text-center text-sm"
               >
                 {S.noProjects}
               </div>
@@ -81,7 +96,7 @@ export function ProjectsPage(props: {
                         <div
                           data-testid="project-card"
                           className={cn(
-                            'bg-card group relative flex h-full flex-wrap items-start gap-2 rounded-2xl border p-3 shadow-xs transition-colors',
+                            'bg-card group/row relative flex h-full flex-wrap items-start gap-2 rounded-xl border p-2 shadow-xs/5 transition-colors',
                             menuOpen ? 'border-foreground/20' : 'hover:border-foreground/20',
                           )}
                           onContextMenu={(e) => {
@@ -91,7 +106,7 @@ export function ProjectsPage(props: {
                         >
                           <button
                             type="button"
-                            className="flex min-w-0 flex-1 flex-col gap-1 px-3 py-2 text-left"
+                            className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 py-2 text-left"
                             onClick={() => props.onOpenProject(p.id)}
                           >
                             <span className="flex items-center gap-2 font-medium">
@@ -110,15 +125,17 @@ export function ProjectsPage(props: {
                             )}
                           </button>
                           <div className="pt-1.5 pe-1">{trigger}</div>
-                          <div className="text-muted-foreground w-full border-t px-3 pt-3 pb-1 text-xs">
+                          <div className="text-muted-foreground w-full border-t px-2.5 pt-2.5 pb-0.5 text-xs">
                             {threads.length} 个讨论串
                           </div>
                           {recent && (
                             <button
-                              className="hover:bg-accent/50 mx-1 flex w-full flex-col gap-1 rounded-lg px-2 py-3 text-left"
+                              className="hover:bg-accent flex w-full flex-col gap-1 rounded-lg px-2.5 py-2.5 text-left"
                               onClick={() => props.onOpenChat(recent.id)}
                             >
-                              <span className="text-primary text-xs">继续学习 →</span>
+                              <span className="text-info-foreground text-xs font-medium">
+                                继续学习 →
+                              </span>
                               <span className="line-clamp-2 text-sm font-medium">
                                 {recent.title}
                               </span>

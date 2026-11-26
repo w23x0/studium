@@ -6,7 +6,8 @@
 //   选中页面上的文字收进输入框（带块名与他当时看到的版本）。
 // 小窗只建一次：树、标记、正在写的块、换浅色 / 深色都发消息给它，不换 key、不重载。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from 'lucide-react';
+import { ChevronRightIcon, LoaderIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { InputComposer, type ComposerHandle } from '@/components/input/composer';
 import { PlainMarkdown } from '@/components/assistant-ui/markdown-text';
 import { ConnectionStatus } from '../input/connection-status.tsx';
@@ -76,9 +77,8 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
       data-testid="learn-page"
       data-page="env"
     >
-      <div className="shrink-0">
+      <div className={cn('shrink-0 border-b', compact && 'hidden')}>
         <TopBar
-          hideNavigation={compact}
           crumbs={[
             {
               label: props.projectTitle || W.projectHome,
@@ -108,7 +108,7 @@ export function EnvPage(props: LearnPageProps & { stream: LearnStream }) {
         onError={onError}
       />
       <div className="max-h-[60%] shrink-0 overflow-y-auto overscroll-contain border-t">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2 md:pb-3">
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2 px-(--gutter) pt-2.5 pb-3 sm:pb-4">
           {!running && failed !== undefined && <FailureNotice notice={failed.notice} />}
           <InputStatus records={records} running={running} />
           <LastWords records={records} running={running} draft={props.stream.draft} />
@@ -157,7 +157,10 @@ function FailureNotice({ notice }: { notice: string | undefined }) {
   const compact = notice?.replace(/\s+/g, ' ').trim();
   if (compact === undefined || compact.length <= 120)
     return (
-      <p className="text-destructive text-sm" data-testid="learn-failed">
+      <p
+        className="border-destructive/30 bg-destructive/8 text-destructive-foreground rounded-lg border px-3 py-2 text-sm"
+        data-testid="learn-failed"
+      >
         {WP.failed(compact)}
       </p>
     );
@@ -180,7 +183,10 @@ function FailureNotice({ notice }: { notice: string | undefined }) {
     }
   }
   return (
-    <details className="text-destructive text-sm" data-testid="learn-failed">
+    <details
+      className="border-destructive/30 bg-destructive/8 text-destructive-foreground rounded-lg border px-3 py-2 text-sm"
+      data-testid="learn-failed"
+    >
       <summary className="cursor-pointer">
         <span className="text-xs underline">这一轮没跑成 · 查看完整错误</span>
         <span className="line-clamp-2">
@@ -210,14 +216,12 @@ function ProcessStrip(props: { stream: LearnStream }) {
     <div className="flex flex-col gap-1.5" data-testid="learn-process">
       <button
         type="button"
-        className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 self-start text-xs"
+        className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 self-start rounded-sm text-xs"
         onClick={() => setOpen((o) => !o)}
       >
-        {open ? (
-          <ChevronDownIcon className="size-3.5" />
-        ) : (
-          <ChevronRightIcon className="size-3.5" />
-        )}
+        <ChevronRightIcon
+          className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')}
+        />
         {running ? (
           <span className="flex items-center gap-1.5" data-testid="learn-activity">
             <LoaderIcon className="size-3.5 animate-spin" />
@@ -228,7 +232,10 @@ function ProcessStrip(props: { stream: LearnStream }) {
         )}
       </button>
       {open && (
-        <div ref={box} className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto">
+        <div
+          ref={box}
+          className="bg-card/50 flex max-h-[40vh] flex-col gap-2 overflow-y-auto rounded-xl border p-3"
+        >
           {groups.map((g) => (
             <ProcessFold
               key={g.line}
@@ -267,7 +274,7 @@ function LastWords(props: { records: NumberedRecord[]; running: boolean; draft: 
   if (text.trim() === '') return null;
   return (
     <div
-      className="bg-muted/40 max-h-28 overflow-y-auto rounded-lg px-3 py-2 text-sm md:max-h-48"
+      className="bg-card/60 text-foreground/90 max-h-28 overflow-y-auto rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-xs md:max-h-48"
       data-testid="learn-last-words"
     >
       <PlainMarkdown text={text} streaming={streaming} />
@@ -300,10 +307,24 @@ function InputStatus(props: { records: NumberedRecord[]; running: boolean }) {
   const s = useMemo(() => inputStatus(records, running), [records, running]);
   if (s === undefined) return null;
   return (
-    <p className="text-muted-foreground truncate text-xs" data-testid="learn-input-status">
-      <span className="text-foreground">{s.state}</span>
-      {s.detail !== '' && ` · ${s.detail}`}
-      {s.text !== '' && <span className="ms-1">「{s.text}」</span>}
+    <p
+      className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs"
+      data-testid="learn-input-status"
+    >
+      <span
+        className={cn(
+          'shrink-0 rounded-full px-1.5 py-px font-medium',
+          s.state === '处理中'
+            ? 'bg-info/10 text-info-foreground'
+            : s.state === '失败'
+              ? 'bg-destructive/10 text-destructive-foreground'
+              : 'bg-accent text-foreground/80',
+        )}
+      >
+        {s.state}
+      </span>
+      {s.detail !== '' && <span className="shrink-0">{s.detail}</span>}
+      {s.text !== '' && <span className="min-w-0 truncate">「{s.text}」</span>}
     </p>
   );
 }
@@ -581,7 +602,7 @@ function PageFrame(props: {
   }, [loopId, post, postTree, postReveal, onError, panel]);
 
   if (src === undefined) {
-    return <p className="text-muted-foreground p-4 text-sm">{WP.pageLoading}</p>;
+    return <p className="text-muted-foreground min-h-0 flex-1 p-4 text-sm">{WP.pageLoading}</p>;
   }
   return (
     <iframe

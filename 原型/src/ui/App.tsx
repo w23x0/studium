@@ -1,5 +1,5 @@
-// 外壳：左栏 · 中间一页（全部项目 / 新建项目 / 某个对话）· 右边：讨论串（在项目的对话里）或依据面板。
-// 现在在哪写进地址（#/…），刷新、后退回原处；窄屏时左栏变抽屉、面板盖满全屏（界面说明 §1.1、§1.5）。
+// 外壳（照 T3 Code）：左栏（项目文件夹，里面是项目对话与讨论串）· 中间一页（全部项目 / 新建项目 / 某个对话 / 资料 / 项目说明）·
+// 右边临时打开的依据面板。现在在哪写进地址（#/…），刷新、后退回原处；窄屏时左栏变抽屉、面板盖满全屏（界面说明 §1.1、§1.5）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../shared/protocol.ts';
@@ -12,9 +12,10 @@ import { LearnPage } from './components/learn/learn-page.tsx';
 import { NewProject } from './components/sidebar/new-project.tsx';
 import { Sidebar } from './components/sidebar/sidebar.tsx';
 import { ProjectsPage } from './components/sidebar/projects-page.tsx';
-import { ThreadsPanel } from './components/threads-panel.tsx';
-import { ProjectNavigationContext, TopBar } from './components/top-bar.tsx';
+import { TopBar } from './components/top-bar.tsx';
+import { ProjectActions } from './components/project-actions.tsx';
 import { useActivity, useSidebarView } from './hooks/use-sidebar.ts';
+import { useSetting } from './settings.ts';
 import { LayoutContext, useNarrow } from './layout.ts';
 import { buildSidebar, withTitles } from './sidebar-model.ts';
 import { threadStatus } from './threads-model.ts';
@@ -22,8 +23,6 @@ import { OpenSessionContext } from './open-session.ts';
 import { PanelContext, ProjectContext, type PanelApi, type PanelTarget } from './panel.ts';
 import { formatRoute, parseRoute, sameRoute, type Route } from './route.ts';
 import { W } from './wording.ts';
-import { readLastChats, rememberChat } from './workspace-nav.ts';
-import { ProjectNavigation } from './components/project-navigation.tsx';
 import { ProjectMaterialsPage } from './components/project/materials-page.tsx';
 import { ProjectInstructionsPage } from './components/project/instructions-page.tsx';
 
@@ -57,7 +56,7 @@ export function App() {
   >();
   const revealRequest = useRef(0);
   const narrow = useNarrow();
-  const [lastChats, setLastChats] = useState<Record<string, string>>(readLastChats);
+  const [collapsed, setCollapsed] = useSetting('sidebarCollapsed');
   const fail = useCallback((e: unknown) => {
     setError(e instanceof Error ? e.message : String(e));
   }, []);
@@ -172,9 +171,11 @@ export function App() {
 
   const project = projects.find((p) => p.mainSessionId === projectId);
   const currentSession = sessions.find((s) => s.sessionId === current);
+  // 旧的讨论串列表页（#/p/<项目>/threads）并进了左栏：进来就回项目对话
   useEffect(() => {
-    if (projectId && current) setLastChats((prev) => rememberChat(prev, projectId, current));
-  }, [projectId, current]);
+    if (route?.page === 'threads')
+      go({ page: 'chat', projectId: route.projectId, current: route.projectId });
+  }, [route, go]);
   const titleOf = useCallback(
     (id: string) => sessions.find((s) => s.sessionId === id)?.title,
     [sessions],
@@ -223,33 +224,20 @@ export function App() {
   );
 
   const top = panel.stack.at(-1);
-  const previousChat = sessions.find(
-    (x) => x.sessionId === (projectId ? lastChats[projectId] : undefined),
-  );
-  const navigation =
-    projectId && route ? (
-      <ProjectNavigation
-        projectId={projectId}
-        route={route}
-        onGo={go}
-        returnTo={
-          previousChat
-            ? {
-                id: previousChat.sessionId,
-                title: previousChat.kind === 'main' ? '项目对话' : previousChat.title,
-              }
-            : undefined
-        }
-      />
-    ) : null;
   const projectHeader = (label: string) => (
     <TopBar
       crumbs={[
         { label: project?.title || '项目', onClick: () => projectId && openMain(projectId) },
         { label },
       ]}
+      right={
+        projectId !== undefined ? (
+          <ProjectActions projectId={projectId} page={page} onGo={go} />
+        ) : undefined
+      }
     />
   );
+  const sidebarVisible = narrow ? navOpen : !collapsed;
 
   const sidebarEl = (
     <Sidebar
@@ -262,164 +250,157 @@ export function App() {
       onOpenChat={open}
       onOpenProjects={() => go({ page: 'projects' })}
       onNewProject={() => go({ page: 'new' })}
-      drawer={narrow}
+      onOpenPage={(pid, p) => go({ page: p, projectId: pid })}
+      onThreadDeleted={(id) => {
+        if (current === id && projectId !== undefined) openMain(projectId);
+        refresh().catch(fail);
+      }}
+      onError={fail}
+      {...(!narrow ? { onCollapse: () => setCollapsed(true) } : {})}
     />
   );
 
   return (
-    <LayoutContext.Provider value={{ narrow, openNav: () => setNavOpen(true) }}>
+    <LayoutContext.Provider
+      value={{
+        narrow,
+        sidebarVisible,
+        openNav: () => (narrow ? setNavOpen(true) : setCollapsed(false)),
+      }}
+    >
       <OpenSessionContext.Provider value={open}>
         <PanelContext.Provider value={panelApi}>
           <ProjectContext.Provider value={projectId}>
-            <ProjectNavigationContext.Provider value={navigation}>
-              <div className="flex h-dvh">
-                {!narrow && sidebarEl}
-                {narrow && navOpen && (
-                  <div className="fixed inset-0 z-40 flex" data-testid="nav-drawer">
+            <div className="flex h-dvh">
+              {!narrow && !collapsed && sidebarEl}
+              {narrow && navOpen && (
+                <div className="fixed inset-0 z-40 flex" data-testid="nav-drawer">
+                  <div className="animate-in slide-in-from-left flex h-full shadow-xl duration-200">
                     {sidebarEl}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={W.sidebar.collapse}
+                    className="dialog-backdrop flex-1"
+                    onClick={() => setNavOpen(false)}
+                  />
+                </div>
+              )}
+              <main className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col">
+                {error !== undefined && (
+                  <div
+                    role="alert"
+                    className="border-destructive/30 bg-destructive/8 text-destructive-foreground flex items-start justify-between gap-3 border-b px-4 py-2 text-sm"
+                  >
+                    <span className="min-w-0 break-words">{error}</span>
                     <button
                       type="button"
-                      aria-label={W.sidebar.collapse}
-                      className="flex-1 bg-black/30"
-                      onClick={() => setNavOpen(false)}
-                    />
+                      className="shrink-0 text-xs underline-offset-2 hover:underline"
+                      onClick={() => setError(undefined)}
+                    >
+                      关闭
+                    </button>
                   </div>
                 )}
-                <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  {error !== undefined && (
-                    <div
-                      role="alert"
-                      className="flex justify-between bg-red-100 px-4 py-2 text-sm text-red-800"
-                    >
-                      {error}
-                      <button onClick={() => setError(undefined)}>关闭</button>
-                    </div>
-                  )}
-                  {page === 'projects' && (
-                    <ProjectsPage
-                      projects={projects}
-                      sessions={rawSessions}
-                      view={sidebar.view}
-                      loaded={loaded}
-                      header={<TopBar crumbs={[{ label: W.sidebar.allProjects }]} />}
-                      onAct={(req) => void sidebar.act(req)}
-                      onOpenProject={openMain}
-                      onOpenChat={open}
-                      onNewProject={() => go({ page: 'new' })}
-                    />
-                  )}
-                  {page === 'new' && (
-                    <NewProject
-                      header={
-                        <TopBar
-                          crumbs={[
-                            {
-                              label: W.sidebar.allProjects,
-                              onClick: () => go({ page: 'projects' }),
-                            },
-                            { label: W.sidebar.newProjectLong },
-                          ]}
-                        />
-                      }
-                      onCreated={(id) => {
-                        refresh()
-                          .then(() => openMain(id))
-                          .catch(fail);
-                      }}
-                      onError={fail}
-                    />
-                  )}
-                  {projectId && page === 'materials' && (
-                    <ProjectMaterialsPage
-                      key={projectId}
-                      projectId={projectId}
-                      header={projectHeader('资料')}
-                      onOpenOriginal={(material) => panelApi.show({ kind: 'original', material })}
-                    />
-                  )}
-                  {projectId && page === 'instructions' && (
-                    <ProjectInstructionsPage
-                      key={projectId}
-                      projectId={projectId}
-                      header={projectHeader('项目说明')}
-                    />
-                  )}
-                  {projectId && page === 'threads' && (
-                    <div className="flex min-h-0 flex-1 flex-col">
-                      {projectHeader('讨论串')}
-                      <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 py-6 md:px-8">
-                        <div className="mb-6">
-                          <h1 className="text-2xl font-semibold tracking-tight">讨论串</h1>
-                          <p className="text-muted-foreground mt-2 text-sm">
-                            每个问题有自己的学习现场。打开之前的讨论继续，或回项目对话聊一个新问题。
-                          </p>
-                        </div>
-                        <ThreadsPanel
-                          projectId={projectId}
-                          sessions={sessions}
-                          current={lastChats[projectId]}
-                          onOpen={open}
-                          onClose={() => openMain(projectId)}
-                          onDeleted={() => {
-                            refresh().catch(fail);
-                          }}
-                          onError={fail}
-                          workspace
-                        />
-                      </div>
-                    </div>
-                  )}
-                  {current !== undefined &&
-                    projectId !== undefined &&
-                    page === 'chat' &&
-                    // 列表读回来、认得出是哪种对话再画（不把还没认出的当学习对话显示）
-                    project !== undefined &&
-                    (currentSession?.kind === 'loop' ? (
-                      // 学习对话（旧的也在竖流里只读显示，W19）
-                      <LearnPage
-                        key={current}
-                        sessionId={current}
-                        {...(pageReveal?.sessionId === current ? { reveal: pageReveal } : {})}
-                        title={currentSession.title}
-                        projectTitle={project.title}
-                        headerExtra={null}
-                        onError={fail}
-                        onProject={() => openMain(projectId)}
-                      />
-                    ) : current === projectId ? (
-                      <Conversation
-                        key={current}
-                        sessionId={current}
-                        projectId={projectId}
-                        projectTitle={project.title}
-                        titleOf={titleOf}
-                        statusOf={statusOf}
-                        headerExtra={null}
-                        onError={fail}
-                        onProject={() => openMain(projectId)}
-                      />
-                    ) : null)}
-                </main>
-                {panel.open && top !== undefined && (
-                  <aside
-                    className={cn(
-                      'bg-sidebar flex shrink-0 flex-col',
-                      narrow
-                        ? 'fixed inset-0 z-50'
-                        : // 面板里都是看书的（资料、原文、原件页面），放宽一些
-                          'w-[min(44rem,50vw)] border-s',
-                    )}
-                  >
-                    <EvidencePanel
-                      target={top}
-                      canBack={panel.stack.length > 1}
-                      onBack={() => setPanel((p) => ({ ...p, stack: p.stack.slice(0, -1) }))}
-                      onClose={() => setPanel((p) => ({ ...p, open: false }))}
-                    />
-                  </aside>
+                {page === 'projects' && (
+                  <ProjectsPage
+                    projects={projects}
+                    sessions={rawSessions}
+                    view={sidebar.view}
+                    loaded={loaded}
+                    header={<TopBar crumbs={[{ label: W.sidebar.allProjects }]} />}
+                    onAct={(req) => void sidebar.act(req)}
+                    onOpenProject={openMain}
+                    onOpenChat={open}
+                    onNewProject={() => go({ page: 'new' })}
+                  />
                 )}
-              </div>
-            </ProjectNavigationContext.Provider>
+                {page === 'new' && (
+                  <NewProject
+                    header={
+                      <TopBar
+                        crumbs={[
+                          {
+                            label: W.sidebar.allProjects,
+                            onClick: () => go({ page: 'projects' }),
+                          },
+                          { label: W.sidebar.newProjectLong },
+                        ]}
+                      />
+                    }
+                    onCreated={(id) => {
+                      refresh()
+                        .then(() => openMain(id))
+                        .catch(fail);
+                    }}
+                    onError={fail}
+                  />
+                )}
+                {projectId && page === 'materials' && (
+                  <ProjectMaterialsPage
+                    key={projectId}
+                    projectId={projectId}
+                    header={projectHeader('资料')}
+                    onOpenOriginal={(material) => panelApi.show({ kind: 'original', material })}
+                  />
+                )}
+                {projectId && page === 'instructions' && (
+                  <ProjectInstructionsPage
+                    key={projectId}
+                    projectId={projectId}
+                    header={projectHeader('项目说明')}
+                  />
+                )}
+                {current !== undefined &&
+                  projectId !== undefined &&
+                  page === 'chat' &&
+                  // 列表读回来、认得出是哪种对话再画（不把还没认出的当学习对话显示）
+                  project !== undefined &&
+                  (currentSession?.kind === 'loop' ? (
+                    // 学习对话（旧的也在竖流里只读显示，W19）
+                    <LearnPage
+                      key={current}
+                      sessionId={current}
+                      {...(pageReveal?.sessionId === current ? { reveal: pageReveal } : {})}
+                      title={currentSession.title}
+                      projectTitle={project.title}
+                      headerExtra={<ProjectActions projectId={projectId} page={page} onGo={go} />}
+                      onError={fail}
+                      onProject={() => openMain(projectId)}
+                    />
+                  ) : current === projectId ? (
+                    <Conversation
+                      key={current}
+                      sessionId={current}
+                      projectId={projectId}
+                      projectTitle={project.title}
+                      titleOf={titleOf}
+                      statusOf={statusOf}
+                      headerExtra={<ProjectActions projectId={projectId} page={page} onGo={go} />}
+                      onError={fail}
+                      onProject={() => openMain(projectId)}
+                    />
+                  ) : null)}
+              </main>
+              {panel.open && top !== undefined && (
+                <aside
+                  className={cn(
+                    'bg-background flex shrink-0 flex-col',
+                    narrow
+                      ? 'fixed inset-0 z-50'
+                      : // 面板里都是看书的（资料、原文、原件页面），放宽一些
+                        'w-[min(44rem,48vw)] border-s',
+                  )}
+                >
+                  <EvidencePanel
+                    target={top}
+                    canBack={panel.stack.length > 1}
+                    onBack={() => setPanel((p) => ({ ...p, stack: p.stack.slice(0, -1) }))}
+                    onClose={() => setPanel((p) => ({ ...p, open: false }))}
+                  />
+                </aside>
+              )}
+            </div>
           </ProjectContext.Provider>
         </PanelContext.Provider>
       </OpenSessionContext.Provider>

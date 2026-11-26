@@ -1,4 +1,17 @@
 import { useCallback, useState } from 'react';
+import { ChevronDownIcon, PencilIcon, RotateCcwIcon, SparklesIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuLabel,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '@/components/ui/menu';
+import { Modal } from '@/components/input/modal';
 import { api } from '../../api.ts';
 import type { ConversationModelSettings, ModelSelection } from '../../../shared/model-settings.ts';
 import { useModelSettings } from './use-model-settings.ts';
@@ -15,12 +28,10 @@ const EFFORT: Record<string, string> = {
   max: '最高',
 };
 const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', pi: 'pi' } as const;
-const selectClass = 'bg-background max-w-48 rounded border px-1.5 py-1 text-xs disabled:opacity-50';
 
 export function ConversationControls({ sessionId }: { sessionId: string }) {
   const read = useCallback(() => api.conversationModel(sessionId), [sessionId]);
   const { data, error, reload } = useModelSettings<ConversationModelSettings>(read, sessionId);
-  const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [customModel, setCustomModel] = useState('');
@@ -41,10 +52,10 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
   };
   if (data === undefined)
     return (
-      <div className="text-muted-foreground px-2 pt-2 text-xs">
-        {error || '正在读取模型设置…'}
+      <div className="text-muted-foreground flex h-7 items-center px-1 text-xs">
+        {error || '正在读取模型…'}
         {error && (
-          <button className="ml-2 underline" onClick={() => void reload()}>
+          <button className="ms-2 underline" onClick={() => void reload()}>
             重试
           </button>
         )}
@@ -60,138 +71,139 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
   const effort = data.selection.effort ?? 'default';
   const apiMode = data.connection.mode === 'api';
   const efforts = apiMode ? data.efforts : (selected?.efforts ?? []);
+  const label = selected?.label ?? data.current?.model ?? (model || ENGINE_LABEL[data.engine]);
+  const problem = saveError || error || data.error;
   return (
     <div
-      className="flex flex-col gap-2 px-2 pt-2 text-xs"
+      className="flex min-w-0 items-center gap-1.5 text-xs"
       data-testid="conversation-model-controls"
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        className="text-muted-foreground hover:text-foreground flex max-w-full items-center gap-2 self-start rounded-md py-1 text-left"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <span className="size-1.5 shrink-0 rounded-full bg-primary" />
-        <span className="truncate">
-          {data.current?.model ?? selected?.label ?? (model || ENGINE_LABEL[data.engine])}
-        </span>
-        <span className="shrink-0">· 思考 {EFFORT[effort] ?? effort}</span>
-        <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span>
-      </button>
-      {expanded && (
-        <>
-          <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span title="服务最后报告的实际模型">当前：{data.current?.model ?? '尚未运行'}</span>
-            <label className="flex items-center gap-1">
-              模型
-              <select
-                aria-label="切换模型"
-                className={selectClass}
-                value={model}
-                disabled={saving || data.models.length === 0}
-                onChange={(e) => {
-                  const next = data.models.find((m) => m.id === e.target.value);
-                  if (next !== undefined)
-                    void save({
-                      model: next.id,
-                      effort: next.efforts.includes(effort) ? effort : 'default',
-                    });
-                }}
-              >
-                {selected === undefined && (
-                  <option value={model}>{model || (apiMode ? '请选择模型' : '内核默认')}</option>
-                )}
-                {data.models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {apiMode && (
-              <button
-                type="button"
-                className="underline"
-                disabled={saving}
-                onClick={() => {
-                  setCustomModel(model);
-                  setEditingModel(!editingModel);
-                }}
-              >
-                手填模型 ID
-              </button>
-            )}
-            <label className="flex items-center gap-1">
-              思考
-              <select
-                aria-label="思考强度"
-                className={selectClass}
-                value={effort}
-                disabled={saving || !model || efforts.length === 0}
-                onChange={(e) => {
-                  if (model) void save({ model, effort: e.target.value });
-                }}
-              >
-                <option value="default">自动</option>
-                {effort !== 'default' && !efforts.includes(effort) && (
-                  <option value={effort}>{EFFORT[effort] ?? effort}</option>
-                )}
-                {efforts.map((e) => (
-                  <option key={e} value={e}>
-                    {EFFORT[e] ?? e}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              className="hover:text-foreground underline underline-offset-2"
-              disabled={saving}
-              onClick={() => void save({})}
+      <Menu>
+        <MenuTrigger
+          disabled={saving}
+          aria-label="模型与思考强度"
+          className="text-muted-foreground hover:bg-accent hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium disabled:opacity-60"
+        >
+          <SparklesIcon className="size-3.5 shrink-0" />
+          <span className="truncate">{label}</span>
+          <span className="text-muted-foreground/70 shrink-0 font-normal">
+            {EFFORT[effort] ?? effort}
+          </span>
+          <ChevronDownIcon className="size-3 shrink-0 opacity-70" />
+        </MenuTrigger>
+        <MenuContent side="top" align="start" className="min-w-60">
+          <MenuLabel>
+            {ENGINE_LABEL[data.engine]} · 当前实际：{data.current?.model ?? '尚未运行'}
+          </MenuLabel>
+          {data.models.length > 0 && (
+            <MenuRadioGroup
+              value={model}
+              onValueChange={(v) => {
+                const next = data.models.find((m) => m.id === v);
+                if (next !== undefined)
+                  void save({
+                    model: next.id,
+                    effort: next.efforts.includes(effort) ? effort : 'default',
+                  });
+              }}
             >
-              恢复默认
-            </button>
-          </div>
-          {apiMode && editingModel && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                className="bg-background min-w-0 flex-1 rounded border px-2 py-1"
-                aria-label="API 模型 ID"
-                value={customModel}
-                onChange={(e) => setCustomModel(e.target.value)}
-                placeholder="服务商提供的准确模型 ID"
-              />
-              <button
-                type="button"
-                disabled={saving || !customModel.trim()}
-                className="rounded border px-2 py-1"
-                onClick={() => void save({ model: customModel.trim(), effort: 'default' })}
-              >
-                应用
-              </button>
-            </div>
-          )}
-          {apiMode && !model && (
-            <p className="text-muted-foreground">
-              请先选择模型；第一次选择的模型也作为此 API 下新对话的默认模型。
-            </p>
+              {data.models.map((m) => (
+                <MenuRadioItem key={m.id} value={m.id}>
+                  {m.label}
+                </MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
           )}
           {apiMode && (
-            <p className="text-muted-foreground">思考强度默认自动；可用强度由 API 服务决定。</p>
+            <MenuItem
+              onClick={() => {
+                setCustomModel(model);
+                setEditingModel(true);
+              }}
+            >
+              <PencilIcon />
+              手填模型 ID…
+            </MenuItem>
           )}
-        </>
-      )}
+          <MenuSeparator />
+          <MenuLabel>思考强度</MenuLabel>
+          <MenuRadioGroup
+            value={effort}
+            onValueChange={(v) => {
+              if (model) void save({ model, effort: v as string });
+            }}
+          >
+            <MenuRadioItem value="default" disabled={!model}>
+              自动
+            </MenuRadioItem>
+            {effort !== 'default' && !efforts.includes(effort) && (
+              <MenuRadioItem value={effort}>{EFFORT[effort] ?? effort}</MenuRadioItem>
+            )}
+            {efforts.map((e) => (
+              <MenuRadioItem key={e} value={e} disabled={!model}>
+                {EFFORT[e] ?? e}
+              </MenuRadioItem>
+            ))}
+          </MenuRadioGroup>
+          <MenuSeparator />
+          <MenuItem onClick={() => void save({})}>
+            <RotateCcwIcon />
+            恢复默认
+          </MenuItem>
+          {apiMode && (
+            <p className="text-muted-foreground max-w-60 px-2 py-1 text-xs">
+              {model
+                ? '可用的思考强度由 API 服务决定。'
+                : '请先选择模型；第一次选的也作为此 API 下新对话的默认模型。'}
+            </p>
+          )}
+        </MenuContent>
+      </Menu>
       {data.pending && (
-        <p className="text-muted-foreground">
-          已选择 {ENGINE_LABEL[data.engine]}，模型与强度在下一轮生效。
-        </p>
+        <span className="text-muted-foreground truncate">
+          已换成 {ENGINE_LABEL[data.engine]}，下一轮生效
+        </span>
       )}
-      {(error || saveError || data.error) && (
-        <p role="alert" className="text-destructive">
-          {saveError || error || data.error}
-          <button className="ml-2 underline" onClick={() => void reload()}>
+      {problem && (
+        <span role="alert" className="text-destructive-foreground truncate">
+          {problem}
+          <button className="ms-1.5 underline" onClick={() => void reload()}>
             重试
           </button>
-        </p>
+        </span>
+      )}
+      {editingModel && (
+        <Modal
+          label="手填模型 ID"
+          onClose={() => setEditingModel(false)}
+          className="w-[26rem] max-w-full p-5"
+        >
+          <form
+            className="flex flex-col gap-3 text-sm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (customModel.trim()) void save({ model: customModel.trim(), effort: 'default' });
+            }}
+          >
+            <h2 className="text-base font-semibold">手填模型 ID</h2>
+            <input
+              autoFocus
+              className="bg-background border-input focus:border-ring h-9 rounded-lg border px-3 outline-none"
+              aria-label="API 模型 ID"
+              value={customModel}
+              onChange={(e) => setCustomModel(e.target.value)}
+              placeholder="服务商提供的准确模型 ID"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setEditingModel(false)}>
+                取消
+              </Button>
+              <Button type="submit" size="sm" disabled={saving || !customModel.trim()}>
+                应用
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );

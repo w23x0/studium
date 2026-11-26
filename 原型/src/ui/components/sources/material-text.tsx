@@ -11,7 +11,7 @@ export function MaterialText(props: { text: string; className?: string }) {
   return (
     <div
       className={cn(
-        'font-serif leading-relaxed whitespace-pre-wrap',
+        'leading-relaxed whitespace-pre-wrap',
         s.heading && 'font-semibold',
         props.className,
       )}

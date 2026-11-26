@@ -96,7 +96,7 @@ export function SearchDialog(props: {
         </>
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b px-4 py-4 pe-10">
+          <div className="flex items-center gap-2 border-b px-4 py-3 pe-10">
             <SearchIcon className="text-muted-foreground size-4 shrink-0" />
             <input
               autoFocus
@@ -196,7 +196,7 @@ export function SearchDialog(props: {
               </p>
             )}
             {error && (
-              <p role="alert" className="text-destructive px-3 py-3">
+              <p role="alert" className="text-destructive-foreground px-3 py-3">
                 {error}
               </p>
             )}
@@ -207,7 +207,7 @@ export function SearchDialog(props: {
                 {results.hits.map((h) => (
                   <button
                     key={`${h.sessionId}:${h.kind === 'page' ? h.target.path : String(h.line)}`}
-                    className="hover:bg-accent/60 flex flex-col gap-1.5 rounded-lg px-3 py-3 text-left"
+                    className="hover:bg-accent flex flex-col gap-1.5 rounded-md px-2.5 py-2.5 text-left"
                     onClick={() => openHit(h)}
                   >
                     <span className="text-muted-foreground text-xs">
@@ -246,7 +246,7 @@ export function SearchDialog(props: {
 function Section(props: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-1 pb-3">
-      <h2 className="text-muted-foreground px-3 pt-3 pb-1 text-xs">{props.title}</h2>
+      <h2 className="text-muted-foreground px-2.5 pt-2 pb-1 text-xs font-medium">{props.title}</h2>
       {props.children}
     </section>
   );
@@ -255,7 +255,7 @@ function Hit(props: { icon: ReactNode; title: string; sub?: string; onClick: () 
   return (
     <button
       type="button"
-      className="hover:bg-accent/60 flex items-center gap-2 rounded-lg px-3 py-2.5 text-left [&_svg]:size-4 [&_svg]:shrink-0"
+      className="hover:bg-accent flex h-9 items-center gap-2 rounded-md px-2.5 text-left [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
       onClick={props.onClick}
     >
       {props.icon}

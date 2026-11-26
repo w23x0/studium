@@ -1,4 +1,5 @@
-// 左栏（与全部项目页）里的一行：点开；右键或悬停出现的“⋯”菜单——重命名、置顶 / 取消置顶、删除（只从列表藏起来）。
+// 左栏（与全部项目页）一行的“⋯”菜单：前面可以放这一行自己的几项（项目：资料、项目说明；讨论串：结束），
+// 后面是共用的重命名、置顶 / 取消置顶、删除。删除有两种：项目只从列表藏起来；讨论串真删（删前确认，不能撤销）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EllipsisIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -17,6 +18,8 @@ export interface RowActions {
   /** 删除前的确认里说清删掉意味着什么。 */
   removeHint: string;
   onAct: (action: SidebarAction, title?: string) => void;
+  /** 给了就用它来删（讨论串：真删），不给就只从列表藏起来。 */
+  remove?: { title: string; hint: string; go: string; run: () => Promise<void> };
 }
 
 /**
@@ -26,6 +29,8 @@ export interface RowActions {
 export function RowMenu(props: {
   actions: RowActions;
   label: string;
+  /** 放在共用几项前面的、这一行自己的菜单项。 */
+  items?: ReactNode;
   children: (row: { openMenu: () => void; menuOpen: boolean; trigger: ReactNode }) => ReactNode;
   triggerClassName?: string;
 }) {
@@ -36,9 +41,12 @@ export function RowMenu(props: {
     <MenuTrigger
       aria-label={`${props.label}：${S.more}`}
       data-testid="row-menu"
+      onClick={(e) => e.stopPropagation()}
       className={cn(
-        'text-muted-foreground hover:text-foreground hover:bg-accent flex size-6 shrink-0 items-center justify-center rounded-md',
-        open ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+        'text-muted-foreground hover:text-foreground hover:bg-sidebar-row-hover flex size-6 shrink-0 items-center justify-center rounded-md',
+        open
+          ? 'opacity-100'
+          : 'pointer-coarse:opacity-100 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100',
         props.triggerClassName,
       )}
     >
@@ -50,6 +58,12 @@ export function RowMenu(props: {
       <Menu open={open} onOpenChange={setOpen}>
         {props.children({ openMenu: () => setOpen(true), menuOpen: open, trigger })}
         <MenuContent align="start" side="bottom">
+          {props.items !== undefined && (
+            <>
+              {props.items}
+              <MenuSeparator />
+            </>
+          )}
           <MenuItem onClick={() => setDialog('rename')}>
             <PencilIcon />
             {S.rename}
@@ -60,7 +74,7 @@ export function RowMenu(props: {
           </MenuItem>
           <MenuSeparator />
           <MenuItem destructive onClick={() => setDialog('remove')}>
-            <Trash2Icon className="text-destructive" />
+            <Trash2Icon />
             {S.remove}
           </MenuItem>
         </MenuContent>
@@ -75,31 +89,73 @@ export function RowMenu(props: {
           }}
         />
       )}
-      {dialog === 'remove' && (
-        <Modal label={S.removeTitle} onClose={() => setDialog(undefined)} className="w-96 p-5">
-          <div className="flex flex-col gap-3 text-sm">
-            <h2 className="font-medium">{S.removeTitle}</h2>
-            <p className="text-muted-foreground">{actions.removeHint}</p>
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setDialog(undefined)}>
-                {S.cancel}
-              </Button>
-              <Button
-                variant="destructive"
-                size="sm"
-                data-testid="confirm-remove"
-                onClick={() => {
-                  setDialog(undefined);
-                  actions.onAct('hide');
-                }}
-              >
-                {S.removeGo}
-              </Button>
-            </div>
-          </div>
-        </Modal>
-      )}
+      {dialog === 'remove' &&
+        (actions.remove !== undefined ? (
+          <ConfirmDialog
+            title={actions.remove.title}
+            hint={actions.remove.hint}
+            go={actions.remove.go}
+            onClose={() => setDialog(undefined)}
+            onConfirm={actions.remove.run}
+          />
+        ) : (
+          <ConfirmDialog
+            title={S.removeTitle}
+            hint={actions.removeHint}
+            go={S.removeGo}
+            onClose={() => setDialog(undefined)}
+            onConfirm={() => {
+              actions.onAct('hide');
+              return Promise.resolve();
+            }}
+          />
+        ))}
     </>
+  );
+}
+
+/** 删之前问一句：标题、说明、取消 / 确定。确定在跑时按钮不能再点；出错留在框里。 */
+export function ConfirmDialog(props: {
+  title: string;
+  hint: string;
+  go: string;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  return (
+    <Modal label={props.title} onClose={props.onClose} className="w-[26rem] max-w-full p-5">
+      <div className="flex flex-col gap-2 text-sm">
+        <h2 className="text-base font-semibold">{props.title}</h2>
+        <p className="text-muted-foreground">{props.hint}</p>
+        {error !== undefined && <p className="text-destructive-foreground text-xs">{error}</p>}
+        <div className="mt-3 flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={props.onClose}>
+            {S.cancel}
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            data-testid="confirm-remove"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError(undefined);
+              props
+                .onConfirm()
+                .then(props.onClose)
+                .catch((e: unknown) => {
+                  setError(e instanceof Error ? e.message : String(e));
+                  setBusy(false);
+                });
+            }}
+          >
+            {props.go}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -117,7 +173,7 @@ function RenameDialog(props: {
   }, []);
   const ok = text.trim() !== '';
   return (
-    <Modal label={S.renameTitle} onClose={props.onClose} className="w-96 p-5">
+    <Modal label={S.renameTitle} onClose={props.onClose} className="w-[26rem] max-w-full p-5">
       <form
         className="flex flex-col gap-3 text-sm"
         onSubmit={(e) => {
@@ -125,11 +181,11 @@ function RenameDialog(props: {
           if (ok) props.onSave(text.trim());
         }}
       >
-        <h2 className="font-medium">{S.renameTitle}</h2>
+        <h2 className="text-base font-semibold">{S.renameTitle}</h2>
         <input
           ref={input}
           aria-label={S.renameTitle}
-          className="bg-background focus:border-foreground/30 w-full rounded-lg border px-3 py-1.5 outline-none"
+          className="bg-background border-input focus:border-ring h-9 w-full rounded-lg border px-3 outline-none"
           value={text}
           maxLength={100}
           onChange={(e) => setText(e.target.value)}
@@ -144,51 +200,5 @@ function RenameDialog(props: {
         </div>
       </form>
     </Modal>
-  );
-}
-
-/** 左栏里的一行：图标 · 名字（下面可有一行小字）· 悬停出现的“⋯”。 */
-export function SidebarRow(props: {
-  active: boolean;
-  onClick: () => void;
-  icon?: ReactNode;
-  title: string;
-  sub?: string;
-  actions: RowActions;
-  testId?: string;
-}) {
-  return (
-    <RowMenu actions={props.actions} label={props.title}>
-      {({ openMenu, menuOpen, trigger }) => (
-        <div
-          data-testid={props.testId}
-          className={cn(
-            'group flex items-center gap-1 rounded-md pe-1',
-            props.active ? 'bg-accent' : menuOpen ? 'bg-accent/60' : 'hover:bg-accent/60',
-          )}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openMenu();
-          }}
-        >
-          <button
-            type="button"
-            className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
-            onClick={props.onClick}
-          >
-            {props.icon}
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate">{props.title}</span>
-              {props.sub !== undefined && props.sub !== '' && (
-                <span className="text-muted-foreground truncate text-[0.7rem] leading-tight">
-                  {props.sub}
-                </span>
-              )}
-            </span>
-          </button>
-          {trigger}
-        </div>
-      )}
-    </RowMenu>
   );
 }

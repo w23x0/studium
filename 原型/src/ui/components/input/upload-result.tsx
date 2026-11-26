@@ -35,7 +35,7 @@ export function UploadResult(props: { projectId: string; items: UploadItemView[]
           <span key={`${x.upload}/${x.file}`} className="flex flex-wrap items-center gap-x-2">
             <span className="text-foreground">{x.file}</span>
             {x.problem !== undefined ? (
-              <span className="text-destructive">{x.problem}</span>
+              <span className="text-destructive-foreground">{x.problem}</span>
             ) : (
               <>
                 <span>
@@ -75,7 +75,7 @@ export function UploadResult(props: { projectId: string; items: UploadItemView[]
           </span>
         );
       })}
-      {error !== undefined && <span className="text-destructive">{error}</span>}
+      {error !== undefined && <span className="text-destructive-foreground">{error}</span>}
     </div>
   );
 }

@@ -16,18 +16,14 @@ export function EvidencePanel(props: {
 }) {
   return (
     <div data-testid="evidence-panel" className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2 text-sm">
+      <header className="flex h-(--topbar-height) shrink-0 items-center gap-1 border-b px-2 text-sm">
         {props.canBack && (
-          <TooltipIconButton tooltip={W.panelBack} className="size-7" onClick={props.onBack}>
+          <TooltipIconButton tooltip={W.panelBack} onClick={props.onBack}>
             <ChevronLeftIcon />
           </TooltipIconButton>
         )}
         <span className="ms-1 truncate font-medium">{panelTitle(props.target)}</span>
-        <TooltipIconButton
-          tooltip={W.panelClose}
-          className="ms-auto size-7"
-          onClick={props.onClose}
-        >
+        <TooltipIconButton tooltip={W.panelClose} className="ms-auto" onClick={props.onClose}>
           <XIcon />
         </TooltipIconButton>
       </header>

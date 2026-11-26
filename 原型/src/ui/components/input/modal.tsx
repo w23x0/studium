@@ -1,4 +1,4 @@
-// 简单的浮层：盖住整页，点背景或按 Esc 关上。
+// 简单的浮层：盖住整页，点背景或按 Esc 关上。样子照 T3 Code 的对话框（玻璃面、模糊背景）。
 import { XIcon } from 'lucide-react';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -65,7 +65,7 @@ export function Modal(props: {
       role="dialog"
       aria-modal="true"
       aria-label={props.label}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -74,14 +74,14 @@ export function Modal(props: {
         ref={dialog}
         tabIndex={-1}
         className={cn(
-          'bg-background relative max-h-full overflow-auto rounded-2xl p-4 shadow-xl',
+          'dialog-glass relative max-h-full overflow-auto rounded-2xl border p-4',
           props.className,
         )}
       >
         <button
           type="button"
           aria-label={W.close}
-          className="text-muted-foreground hover:text-foreground absolute top-2 right-2 rounded-md p-1"
+          className="text-muted-foreground hover:text-foreground hover:bg-accent absolute end-2 top-2 flex size-7 items-center justify-center rounded-md"
           onClick={onClose}
         >
           <XIcon className="size-4" />

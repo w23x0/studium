@@ -47,7 +47,7 @@
 - `src/core/index/`：派生索引（SQLite），删掉可从正本重建。`src/core/log/`：正本读写（一个写者、只追加、fsync）、数据目录锁与版本 `data-dir.ts`。
 - `scripts/drive.ts` + `scripts/drive/`：驱动工具（`驱动.md`）；核心侧 `src/core/http/drive-routes.ts`（等全项目安静、带行号原文、页面内容），类型 `src/shared/protocol-drive.ts`；副本在 `var-drive/<名字>/`。
 - `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net` 与 `STUDIUM_PUBLIC_HOSTS` 中明确列出的域名）、口令、HTTP 命令 + SSE 事件。
-- `src/ui/`：React + Vite + assistant-ui。学习页 `components/learn/`：`env-page.tsx` 块页面（页面小窗占满，下方是处理状态、它这一轮最后在页面之外说的话（`LastWords`）、过程记录一行与输入框；流式的工具参数从 `hooks/use-session-stream.ts` 的 `tools` 来）、`stream-page.tsx` 旧学习只读；讨论串工作区 `threads-panel.tsx`；项目资料与说明 `components/project/`，固定导航 `project-navigation.tsx`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
+- `src/ui/`：React + Vite + assistant-ui，样子照 T3 Code（pingdotgg/t3code，MIT；颜色与控件尺寸在 `styles.css`，按钮、菜单、提示在 `components/ui/`）。学习页 `components/learn/`：`env-page.tsx` 块页面（页面小窗占满，下方是处理状态、它这一轮最后在页面之外说的话（`LastWords`）、过程记录一行与输入框；流式的工具参数从 `hooks/use-session-stream.ts` 的 `tools` 来）、`stream-page.tsx` 旧学习只读；左栏 `components/sidebar/`（项目文件夹里列项目对话与讨论串，`sidebar.tsx`；行的菜单 `sidebar-row.tsx`）；标题栏 `top-bar.tsx` 与右边的资料 / 项目说明按钮 `project-actions.tsx`；项目资料与说明 `components/project/`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
 - `scripts/`：检查、hooks、独立审查、备份、截图。新写的工单放 `工单/`。`dist/`：构建产物，不进 git。
 
 ## 正本记录

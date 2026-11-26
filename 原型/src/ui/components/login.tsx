@@ -107,7 +107,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
   return (
     <main className="bg-background flex min-h-dvh items-center justify-center px-6 py-12">
       <section className="w-full max-w-sm">
-        <p className="font-serif text-3xl">Studium</p>
+        <p className="text-2xl font-semibold tracking-tight">Studium</p>
         <form
           className="mt-8 flex flex-col gap-4"
           onSubmit={(e) => {
@@ -129,13 +129,13 @@ export function LoginGate({ children }: { children: ReactNode }) {
               placeholder="输入口令或粘贴原来的访问链接"
               aria-describedby="login-help login-error"
               aria-invalid={error !== ''}
-              className="bg-card focus:border-ring rounded-xl border px-3 py-3 outline-none"
+              className="bg-card border-input focus:border-ring h-10 rounded-lg border px-3 outline-none"
             />
           </label>
           <p id="login-help" className="text-muted-foreground text-xs leading-relaxed">
             登录后会记住这台设备，下次直接打开即可。
           </p>
-          <p id="login-error" role="alert" className="text-destructive text-sm">
+          <p id="login-error" role="alert" className="text-destructive-foreground text-sm">
             {error}
           </p>
           <Button type="submit" size="lg" disabled={busy || input.trim() === ''}>

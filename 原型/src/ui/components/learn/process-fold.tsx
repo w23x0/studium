@@ -65,7 +65,7 @@ function ItemView({ item }: { item: ProcessItem }) {
       return (
         <p className="font-mono text-[0.7rem] break-all">
           {item.text}
-          {item.failed && <span className="text-destructive"> {WP.processFailed}</span>}
+          {item.failed && <span className="text-destructive-foreground"> {WP.processFailed}</span>}
         </p>
       );
   }

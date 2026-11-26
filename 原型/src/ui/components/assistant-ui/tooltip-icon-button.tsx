@@ -1,5 +1,4 @@
-// 来自 assistant-ui 模板 0.0.121（MIT），按需改动。
-
+// 带悬停提示的图标按钮（原出 assistant-ui 模板 0.0.121，MIT；样子换成 T3 Code 的幽灵按钮）。
 import { type ComponentPropsWithRef, forwardRef } from 'react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -12,23 +11,23 @@ export type TooltipIconButtonProps = ComponentPropsWithRef<typeof Button> & {
 };
 
 export const TooltipIconButton = forwardRef<HTMLButtonElement, TooltipIconButtonProps>(
-  ({ children, tooltip, side = 'bottom', className, ...rest }, ref) => {
+  ({ children, tooltip, side = 'bottom', className, variant, size, ...rest }, ref) => {
     return (
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger
             render={
               <Button
-                variant="ghost"
-                size="icon"
+                variant={variant ?? 'ghost-muted'}
+                size={size ?? 'icon-sm'}
                 {...rest}
-                className={cn('aui-button-icon size-6 p-1 active:scale-90', className)}
+                className={cn(className)}
                 ref={ref}
               />
             }
           >
             {children}
-            <span className="aui-sr-only sr-only">{tooltip}</span>
+            <span className="sr-only">{tooltip}</span>
           </TooltipTrigger>
           <TooltipContent side={side}>{tooltip}</TooltipContent>
         </Tooltip>

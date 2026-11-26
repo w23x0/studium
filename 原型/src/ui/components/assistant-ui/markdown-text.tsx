@@ -57,7 +57,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   };
 
   return (
-    <div className="aui-code-header-root border-border/50 bg-muted/50 mt-3 flex items-center justify-between rounded-t-xl border border-b-0 px-3.5 py-1.5 text-xs">
+    <div className="aui-code-header-root bg-code mt-3 flex items-center justify-between rounded-t-[0.6rem] border border-b-0 px-3.5 py-1.5 text-xs">
       <span className="aui-code-header-language text-muted-foreground font-medium lowercase">
         {language}
       </span>
@@ -120,7 +120,10 @@ const mdComponents = {
     />
   ),
   p: ({ className, ...props }) => (
-    <p className={cn('aui-md-p my-3 leading-relaxed first:mt-0 last:mb-0', className)} {...props} />
+    <p
+      className={cn('aui-md-p my-[0.65rem] leading-relaxed first:mt-0 last:mb-0', className)}
+      {...props}
+    />
   ),
   a: ({ className, href, ...props }) => {
     const cite = citationIndex(href);
@@ -128,7 +131,7 @@ const mdComponents = {
     return (
       <a
         className={cn(
-          'aui-md-a text-primary hover:text-primary/80 underline underline-offset-2',
+          'aui-md-a text-info-foreground underline-offset-2 hover:underline',
           className,
         )}
         href={href}
@@ -138,17 +141,14 @@ const mdComponents = {
   },
   blockquote: ({ className, ...props }) => (
     <blockquote
-      className={cn(
-        'aui-md-blockquote border-muted-foreground/30 text-muted-foreground my-3 border-s-2 ps-4',
-        className,
-      )}
+      className={cn('aui-md-blockquote my-[0.65rem] border-s-2 border-current/35 ps-3', className)}
       {...props}
     />
   ),
   ul: ({ className, ...props }) => (
     <ul
       className={cn(
-        'aui-md-ul marker:text-muted-foreground my-3 ms-5 list-disc [&>li]:mt-1',
+        'aui-md-ul marker:text-muted-foreground my-[0.65rem] ms-5 list-disc [&>li]:mt-1',
         className,
       )}
       {...props}
@@ -157,14 +157,14 @@ const mdComponents = {
   ol: ({ className, ...props }) => (
     <ol
       className={cn(
-        'aui-md-ol marker:text-muted-foreground my-3 ms-5 list-decimal [&>li]:mt-1',
+        'aui-md-ol marker:text-muted-foreground my-[0.65rem] ms-6 list-decimal [&>li]:mt-1',
         className,
       )}
       {...props}
     />
   ),
   hr: ({ className, ...props }) => (
-    <hr className={cn('aui-md-hr border-muted-foreground/20 my-3', className)} {...props} />
+    <hr className={cn('aui-md-hr border-border my-5', className)} {...props} />
   ),
   table: ({ className, ...props }) => (
     <div className="aui-md-table-wrapper my-3 overflow-x-auto">
@@ -213,7 +213,7 @@ const mdComponents = {
   pre: ({ className, ...props }) => (
     <pre
       className={cn(
-        'aui-md-pre border-border/50 bg-muted/30 overflow-x-auto rounded-t-none rounded-b-xl border border-t-0 p-3.5 text-[13px] leading-relaxed',
+        'aui-md-pre bg-code overflow-x-auto rounded-t-none rounded-b-[0.6rem] border border-t-0 p-3.5 font-mono text-[0.8rem] leading-relaxed',
         className,
       )}
       {...props}
@@ -225,7 +225,7 @@ const mdComponents = {
       <code
         className={cn(
           !isCodeBlock &&
-            'aui-md-inline-code bg-muted rounded-md px-1.5 py-0.5 font-mono text-[0.85em]',
+            'aui-md-inline-code bg-code rounded-[0.3rem] border px-1 py-px font-mono text-[0.85em]',
           className,
         )}
         {...props}
@@ -264,7 +264,7 @@ const plainComponents: Components = {
   pre: ({ className, ...props }) => (
     <pre
       className={cn(
-        'aui-md-pre border-border/50 bg-muted/30 my-3 overflow-x-auto rounded-xl border p-3.5 text-[13px] leading-relaxed',
+        'aui-md-pre bg-code my-[0.65rem] overflow-x-auto rounded-[0.6rem] border p-3.5 font-mono text-[0.8rem] leading-relaxed',
         className,
       )}
       {...props}
@@ -274,7 +274,7 @@ const plainComponents: Components = {
     <code
       className={cn(
         className === undefined &&
-          'aui-md-inline-code bg-muted rounded-md px-1.5 py-0.5 font-mono text-[0.85em]',
+          'aui-md-inline-code bg-code rounded-[0.3rem] border px-1 py-px font-mono text-[0.85em]',
         className,
       )}
       {...props}

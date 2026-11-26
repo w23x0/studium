@@ -39,7 +39,7 @@ export function MaterialRow(props: {
       className="flex min-w-0 gap-3 border-b py-5 last:border-b-0"
       data-testid="project-material"
     >
-      <span className="text-primary bg-primary/7 mt-0.5 hidden size-10 shrink-0 items-center justify-center rounded-lg sm:flex">
+      <span className="text-muted-foreground bg-accent mt-0.5 hidden size-10 shrink-0 items-center justify-center rounded-lg sm:flex">
         {m.learned ? <FileTextIcon className="size-5" /> : <BookOpenIcon className="size-5" />}
       </span>
       <div className="min-w-0 flex-1">
@@ -62,26 +62,30 @@ export function MaterialRow(props: {
             </MenuTrigger>
             <MenuContent align="end" className="min-w-44">
               <MenuItem
-                className="min-h-10"
+                className="pointer-coarse:min-h-10"
                 disabled={processing || m.missing === true}
                 onClick={() => props.onAction('classify')}
               >
                 <FileTextIcon /> 修改分类
               </MenuItem>
               <MenuItem
-                className="min-h-10"
+                className="pointer-coarse:min-h-10"
                 disabled={m.missing === true}
                 onClick={() => props.onAction('owner')}
               >
                 <UsersIcon /> 谁能使用
               </MenuItem>
               {problem && !processing && m.missing !== true && (
-                <MenuItem className="min-h-10" onClick={props.onRetry}>
+                <MenuItem className="pointer-coarse:min-h-10" onClick={props.onRetry}>
                   <RefreshCwIcon /> 重新处理
                 </MenuItem>
               )}
               <MenuSeparator />
-              <MenuItem className="min-h-10" destructive onClick={() => props.onAction('delete')}>
+              <MenuItem
+                className="pointer-coarse:min-h-10"
+                destructive
+                onClick={() => props.onAction('delete')}
+              >
                 <Trash2Icon /> 删除资料
               </MenuItem>
             </MenuContent>
@@ -96,7 +100,7 @@ export function MaterialRow(props: {
           <span
             className={cn(
               'inline-flex items-center gap-1.5 text-xs',
-              problem ? 'text-destructive' : 'text-muted-foreground',
+              problem ? 'text-destructive-foreground' : 'text-muted-foreground',
             )}
           >
             {processing && <LoaderCircleIcon className="size-3.5 animate-spin" />}
@@ -115,7 +119,7 @@ export function MaterialRow(props: {
           {m.missing !== true && (
             <button
               type="button"
-              className="text-primary min-h-9 underline-offset-4 hover:underline"
+              className="text-info-foreground underline-offset-4 hover:underline"
               onClick={() => panel.show({ kind: 'materials', material: m.material })}
             >
               阅读
@@ -124,7 +128,7 @@ export function MaterialRow(props: {
           {props.onOpenOriginal !== undefined && (
             <button
               type="button"
-              className="text-primary min-h-9 underline-offset-4 hover:underline"
+              className="text-info-foreground underline-offset-4 hover:underline"
               onClick={() => props.onOpenOriginal?.(m.material)}
             >
               看原件
@@ -133,7 +137,7 @@ export function MaterialRow(props: {
           {problem && !processing && m.missing !== true && (
             <button
               type="button"
-              className="text-primary min-h-9 underline-offset-4 hover:underline disabled:opacity-50"
+              className="text-info-foreground underline-offset-4 hover:underline disabled:opacity-50"
               disabled={props.busy}
               onClick={props.onRetry}
             >
@@ -142,7 +146,7 @@ export function MaterialRow(props: {
           )}
         </div>
         {m.problems !== undefined && m.problems.length > 0 && (
-          <div className="text-destructive mt-1 text-sm leading-relaxed break-words">
+          <div className="text-destructive-foreground mt-1 text-sm leading-relaxed break-words">
             {m.problems.map((text, index) => (
               <p key={`${index}:${text}`}>{text}</p>
             ))}
