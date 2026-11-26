@@ -113,43 +113,46 @@ export const Thread: FC<{
             isEmpty ? 'justify-center pb-[12vh]' : 'pt-4',
           )}
         >
-          {isEmpty && (
-            <div className="flex flex-col gap-6">
-              <h2 className="text-foreground text-center text-2xl font-semibold tracking-tight text-balance sm:text-[1.75rem]">
-                {welcome}
-              </h2>
-              <div className="flex flex-col gap-2">{composer}</div>
+          {/* 空对话时标题在上、输入框居中；有了消息输入框贴底。输入框始终在树里同一个位置，切换时不重新挂载 */}
+          {isEmpty ? (
+            <h2 className="text-foreground mb-6 text-center text-2xl font-semibold tracking-tight text-balance sm:text-[1.75rem]">
+              {welcome}
+            </h2>
+          ) : (
+            <div className="flex flex-col gap-y-5 pb-10">
+              <ThreadPrimitive.Messages>
+                {({ message }) =>
+                  message.role === 'user' ? (
+                    <UserMessage onEditLast={onEditLast} />
+                  ) : message.role === 'system' ? (
+                    <SystemMessage />
+                  ) : (
+                    <AssistantMessage />
+                  )
+                }
+              </ThreadPrimitive.Messages>
             </div>
           )}
-          {!isEmpty && (
-            <>
-              <div className="flex flex-col gap-y-5 pb-10">
-                <ThreadPrimitive.Messages>
-                  {({ message }) =>
-                    message.role === 'user' ? (
-                      <UserMessage onEditLast={onEditLast} />
-                    ) : message.role === 'system' ? (
-                      <SystemMessage />
-                    ) : (
-                      <AssistantMessage />
-                    )
-                  }
-                </ThreadPrimitive.Messages>
-              </div>
-              <ThreadPrimitive.ViewportFooter className="from-background via-background/95 sticky bottom-0 mt-auto flex flex-col gap-2 bg-linear-to-t to-transparent pt-3 pb-3 sm:pb-4">
-                <ThreadPrimitive.ScrollToBottom asChild>
-                  <TooltipIconButton
-                    tooltip="回到底部"
-                    variant="outline"
-                    className="surface-glass absolute -top-10 z-10 size-8 self-center rounded-full shadow-sm disabled:invisible"
-                  >
-                    <ArrowDownIcon />
-                  </TooltipIconButton>
-                </ThreadPrimitive.ScrollToBottom>
-                {composer}
-              </ThreadPrimitive.ViewportFooter>
-            </>
-          )}
+          <ThreadPrimitive.ViewportFooter
+            className={cn(
+              'flex flex-col gap-2',
+              !isEmpty &&
+                'from-background via-background/95 sticky bottom-0 mt-auto bg-linear-to-t to-transparent pt-3 pb-3 sm:pb-4',
+            )}
+          >
+            {!isEmpty && (
+              <ThreadPrimitive.ScrollToBottom asChild>
+                <TooltipIconButton
+                  tooltip="回到底部"
+                  variant="outline"
+                  className="surface-glass absolute -top-10 z-10 size-8 self-center rounded-full shadow-sm disabled:invisible"
+                >
+                  <ArrowDownIcon />
+                </TooltipIconButton>
+              </ThreadPrimitive.ScrollToBottom>
+            )}
+            {composer}
+          </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>

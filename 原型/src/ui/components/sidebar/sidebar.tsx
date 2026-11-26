@@ -1,7 +1,7 @@
 // 左栏（照 T3 Code 的左栏）：顶上品牌名与搜索、新建项目、收起；中间是项目，一个项目一个可折叠的文件夹，
 // 里面是项目对话与讨论串（开着的在前，已结束的收在“已结束”下面）；底部设置与用量。
 // 点文件夹的头只折叠 / 展开；点里面的行打开那个对话。项目和讨论串各有“⋯”菜单。
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ChevronRightIcon,
   FilesIcon,
@@ -67,6 +67,12 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps) {
   const [searching, setSearching] = useState(false);
+  // 行尾的相对时间每分钟重算一次（闲着不动时“刚刚”也会变成“3 分钟”）
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
   const activity = useActivity();
   const running = useRunning();
   const data = useMemo(
@@ -269,10 +275,20 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
   const isCurrent = ctx.active.projectId === item.id && ctx.active.page !== 'projects';
   const [open, setOpen] = useFolderOpen(item.id, isCurrent);
   const [showEnded, setShowEnded] = useState(false);
-  const threads = ctx.chats.filter((c) => c.projectId === item.id && c.chatKind === 'loop');
+  // 置顶的讨论串已在上面的置顶区，文件夹里不再列一遍（免得同一个对话两行同时高亮）
+  const threads = ctx.chats.filter(
+    (c) =>
+      c.projectId === item.id &&
+      c.chatKind === 'loop' &&
+      !isPinned(ctx.view, { kind: 'session', id: c.id }),
+  );
   const main = ctx.chats.find((c) => c.projectId === item.id && c.chatKind === 'main');
   const openThreads = threads.filter((t) => !ctx.ended.has(t.id));
   const endedThreads = threads.filter((t) => ctx.ended.has(t.id));
+  // 正打开的是已结束的那条：自动展开“已结束”，左栏里能看到当前在哪
+  const endedShown =
+    showEnded ||
+    endedThreads.some((t) => ctx.active.page === 'chat' && ctx.active.current === t.id);
   const busy = threads.some((t) => ctx.running[t.id]) || ctx.running[item.id] === true;
   return (
     <li data-testid="sidebar-project" className="mt-1 list-none first:mt-0">
@@ -343,19 +359,19 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
             <li className="list-none">
               <button
                 type="button"
-                aria-expanded={showEnded}
+                aria-expanded={endedShown}
                 data-testid="sidebar-ended-toggle"
                 className="text-muted-foreground hover:text-foreground flex h-7 w-full items-center gap-1 rounded-md ps-9 text-xs"
-                onClick={() => setShowEnded((x) => !x)}
+                onClick={() => setShowEnded(!endedShown)}
               >
                 {T.ended} · {endedThreads.length}
                 <ChevronRightIcon
-                  className={cn('size-3 transition-transform', showEnded && 'rotate-90')}
+                  className={cn('size-3 transition-transform', endedShown && 'rotate-90')}
                 />
               </button>
             </li>
           )}
-          {showEnded && endedThreads.map((t) => <ThreadRow key={t.id} item={t} ctx={ctx} />)}
+          {endedShown && endedThreads.map((t) => <ThreadRow key={t.id} item={t} ctx={ctx} />)}
         </ul>
       )}
     </li>
@@ -430,9 +446,10 @@ function ChatRow(props: {
           )}
           <span
             className={cn(
-              'text-muted-foreground flex min-w-8 shrink-0 justify-end text-xs tabular-nums',
-              props.trigger !== undefined && 'group-hover/row:hidden pointer-coarse:hidden',
-              props.menuOpen === true && 'hidden',
+              'text-muted-foreground flex min-w-8 shrink-0 justify-end text-xs tabular-nums transition-opacity',
+              props.trigger !== undefined &&
+                'group-focus-within/row:opacity-0 group-hover/row:opacity-0 pointer-coarse:opacity-100!',
+              props.menuOpen === true && 'opacity-0',
             )}
           >
             {props.running ? (
@@ -445,10 +462,11 @@ function ChatRow(props: {
           </span>
         </button>
         {props.trigger !== undefined && (
+          // 悬停或用键盘移到这一行时盖在时间上；触屏没有悬停，排在时间后面一直显示
           <span
             className={cn(
-              'hidden group-hover/row:flex pointer-coarse:flex',
-              props.menuOpen === true && 'flex',
+              'pointer-coarse:static pointer-coarse:opacity-100 absolute inset-y-0 end-1 flex items-center opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100',
+              props.menuOpen === true && 'opacity-100',
             )}
           >
             {props.trigger}

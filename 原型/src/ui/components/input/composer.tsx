@@ -78,6 +78,7 @@ export function InputComposer(props: {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [imagesExpanded, setImagesExpanded] = useState(false);
   const attachments = useImageDraft(props.draftKey, props.images, (message) => setNotice(message));
   const area = useRef<HTMLDivElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -221,11 +222,12 @@ export function InputComposer(props: {
     }
     uploadBusy.current = true;
     setUploading(true);
-    setNotice('正在读取文件…');
+    setNotice(<span className="text-muted-foreground">正在读取文件…</span>);
     try {
       const files = await collect();
       if (files.length === 0) throw new Error('没有读到文件，请选择文件或含文件的文件夹。');
-      if (mounted.current) setNotice(W.filesUploading(files.length));
+      if (mounted.current)
+        setNotice(<span className="text-muted-foreground">{W.filesUploading(files.length)}</span>);
       const result = await upload(files);
       if (mounted.current) setNotice(result);
     } catch (err) {
@@ -329,6 +331,8 @@ export function InputComposer(props: {
               }}
               onRemove={attachments.remove}
               compact={props.compact === true}
+              expanded={imagesExpanded}
+              onExpandedChange={setImagesExpanded}
             />
           </div>
         )}
@@ -408,6 +412,8 @@ export function InputComposer(props: {
               }}
               onRemove={attachments.remove}
               compact={props.compact === true}
+              expanded={imagesExpanded}
+              onExpandedChange={setImagesExpanded}
             />
           )}
           {upload !== undefined && (

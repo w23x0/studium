@@ -165,9 +165,14 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
         </span>
       )}
       {problem && (
-        <span role="alert" className="text-destructive-foreground truncate">
-          {problem}
-          <button className="ms-1.5 underline" onClick={() => void reload()}>
+        <span
+          role="alert"
+          className="text-destructive-foreground flex min-w-0 items-center gap-1.5"
+        >
+          <span className="truncate" title={problem}>
+            {problem}
+          </span>
+          <button className="shrink-0 underline" onClick={() => void reload()}>
             重试
           </button>
         </span>

@@ -16,6 +16,7 @@ import { TopBar } from './components/top-bar.tsx';
 import { ProjectActions } from './components/project-actions.tsx';
 import { useActivity, useSidebarView } from './hooks/use-sidebar.ts';
 import { useSetting } from './settings.ts';
+import { useRunning } from './hooks/use-running.ts';
 import { LayoutContext, useNarrow } from './layout.ts';
 import { buildSidebar, withTitles } from './sidebar-model.ts';
 import { threadStatus } from './threads-model.ts';
@@ -63,6 +64,8 @@ export function App() {
   const sidebar = useSidebarView(fail);
   // 窄屏抽屉关着时也订阅活动；离开学习页再回项目列表无需刷新。
   const activity = useActivity();
+  // 左栏收起或抽屉关着时也一直听“在跑没有”，打开左栏时转圈是对的
+  useRunning();
   /** 对话改过的名字叠上去（左栏“重命名”）。 */
   const sessions = useMemo(
     () =>

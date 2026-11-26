@@ -38,10 +38,15 @@ export function ImageAttachments(props: {
   compact?: boolean;
   /** 只画预览（输入卡片顶上）或只画按钮（卡片底下那排）；不给两样都画。 */
   part?: 'previews' | 'controls';
+  /** 紧凑时预览收没收起：预览与按钮分开画时由外面同一份状态管。 */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [ownExpanded, setOwnExpanded] = useState(false);
+  const expanded = props.expanded ?? ownExpanded;
+  const setExpanded = props.onExpandedChange ?? setOwnExpanded;
   const full = props.images.length >= MAX_MESSAGE_IMAGES;
   const button =
     'text-muted-foreground hover:bg-accent flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-50';
