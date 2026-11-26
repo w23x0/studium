@@ -17,6 +17,17 @@
 - 独立审查剩下没修的：设置菜单里没有额度行（旧版就没有，界面说明 §2.x 写着有）；手机宽度下不显示上下文大小。
 - 之前开着的照旧：教学连贯性没验证；`移出的规矩.md` 待审。
 
+## 移动端交接（他会另开会话，只说一句“做移动端 UI”）
+
+- **他用 iPhone**，网页从 Safari 打开（经 tailscale，见 `原型/公网访问.md`）。
+- **单独设计，当 App 版来做**：手机和网页是两个独立的界面，按各自环境取舍，像 T3 Code、Claude 那样网页和 App 各是一套。不是把桌面版压窄，也不是从桌面版一项项删。
+- **不全照搬 T3 Code**：他会发 T3 Code 和 Claude 两个手机 App 的截图，agent 自己判断用哪边的做法。
+- **不做 iOS 独有的前端**：比如液态玻璃（Liquid Glass）一类 iOS 特有的视觉，网页上不去模仿。
+- **能读的代码**：T3 Code 手机端在 `pingdotgg/t3code` 的 `apps/mobile`（Expo / React Native，不能直接搬，可读懂再翻成网页）。我们这边窄屏判断在 `原型/src/ui/layout.ts` 的 `useNarrow`，外壳在 `App.tsx`，学习页的 `compact` 管软键盘。
+- **做法**：在单独的 worktree 里改（正式服务重启会跑 `npm start` 重建界面）；用 `npm run drive -- up <名字> --from /home/w23x/Studium/原型/var --no-browser --build` 起副本，按 390px 宽截图看；`npm run check` 过了、确认正式服务没对话在跑、`npm run backup` 之后再合进 main、重启服务。
+- 顺手看：手机软键盘一直没真机验证；手机宽度下输入框不显示上下文大小。
+
 ## 下次从哪接
 
-他要继续谈待讨论的任务，先读 `任务线路.md` §1。
+- 做移动端：读上面一节。
+- 谈待讨论的任务：读 `任务线路.md` §1。
