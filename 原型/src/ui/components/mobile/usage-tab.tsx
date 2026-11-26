@@ -117,7 +117,7 @@ function QuotaCard({ w }: { w: QuotaWindow }) {
         <span className="text-muted-foreground text-xs tabular-nums">{U.quotaUsed(used)}</span>
       </div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
-        <span className="text-[2.25rem] leading-none font-semibold tracking-tight tabular-nums">
+        <span className="text-[1.875rem] leading-9 font-semibold tracking-tight tabular-nums">
           {String(Math.round(left))}%
         </span>
         <span className="text-muted-foreground text-[0.9375rem]">{M.left}</span>

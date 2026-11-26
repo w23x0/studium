@@ -36,6 +36,12 @@
   @variant sm {
     --gutter: 1.25rem;
   }
+
+  /* 手机版照 T3 Code 手机 App 的字体：西文与数字用 DM Sans，中文落到系统字体（iPhone 上是苹方）；字间距不另加 */
+  @media (max-width: 767px) {
+    --font-sans:
+      'DM Sans Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif;
+  }
 }
 
 @theme {

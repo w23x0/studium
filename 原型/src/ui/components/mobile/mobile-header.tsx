@@ -100,7 +100,7 @@ export function LargeTitle(props: { title: string; right?: ReactNode; children?:
   return (
     <header className="bg-background/85 relative z-20 shrink-0 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-2 backdrop-blur-md">
       <div className="flex min-h-11 items-center gap-2">
-        <h1 className="text-foreground min-w-0 flex-1 truncate text-[1.75rem] leading-9 font-semibold tracking-tight">
+        <h1 className="text-foreground min-w-0 flex-1 truncate text-[1.625rem] leading-8 font-semibold tracking-tight">
           {props.title}
         </h1>
         {props.right}

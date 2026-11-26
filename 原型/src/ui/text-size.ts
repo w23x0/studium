@@ -1,16 +1,15 @@
 // 文字大小（照 T3 Code 手机 App 的外观页）：只存在这台浏览器里（localStorage）。改的是 <html> 的字号，
 // 界面上按 rem 定的字和间距一起按比例变；学习页的页面小窗另收一份（env-page 递过去）。
-// 标准大小手机上是 18（他嫌 16 太小，照 T3 Code / Claude 手机 App 的字号），宽屏是 16；没调过就跟着屏幕走。
+// 标准 16（与 T3 Code 手机 App 的默认正文同大）。
 import { useCallback, useSyncExternalStore } from 'react';
-import { isNarrow } from './layout.ts';
 
 const KEY = 'studium-text-size';
-export const TEXT_SIZES = { min: 14, max: 22 } as const;
+export const TEXT_SIZES = { min: 13, max: 20 } as const;
 const BROWSER_DEFAULT = 16;
 
-/** 这块屏幕的标准字号（px）。 */
+/** 标准字号（px）。 */
 export function normalTextSize(): number {
-  return isNarrow() ? 18 : 16;
+  return BROWSER_DEFAULT;
 }
 const listeners = new Set<() => void>();
 
@@ -37,10 +36,9 @@ function apply(): void {
   for (const fn of listeners) fn();
 }
 
-/** 页面一打开就照存的字号标好；别的标签页改了、手机横竖屏换了宽窄跟着变。 */
+/** 页面一打开就照存的字号标好；别的标签页改了跟着变。 */
 export function initTextSize(): void {
   apply();
-  window.matchMedia('(max-width: 767px)').addEventListener('change', apply);
   window.addEventListener('storage', (e) => {
     if (e.key === KEY) apply();
   });

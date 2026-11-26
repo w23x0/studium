@@ -121,7 +121,10 @@ const mdComponents = {
   ),
   p: ({ className, ...props }) => (
     <p
-      className={cn('aui-md-p my-[0.65rem] leading-relaxed first:mt-0 last:mb-0', className)}
+      className={cn(
+        'aui-md-p my-[0.65rem] leading-relaxed first:mt-0 last:mb-0 max-md:leading-[1.4375]',
+        className,
+      )}
       {...props}
     />
   ),
@@ -202,7 +205,7 @@ const mdComponents = {
     />
   ),
   li: ({ className, ...props }) => (
-    <li className={cn('aui-md-li leading-relaxed', className)} {...props} />
+    <li className={cn('aui-md-li leading-relaxed max-md:leading-[1.4375]', className)} {...props} />
   ),
   strong: ({ className, ...props }) => (
     <strong className={cn('aui-md-strong font-semibold', className)} {...props} />

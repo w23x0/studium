@@ -1,4 +1,4 @@
-// 设置 → 外观（照 T3 Code 手机 App 的外观页）：上面一段示例字，下面文字大小的滑杆（14–22px，标准手机 18、宽屏 16），再下面深浅色。
+// 设置 → 外观（照 T3 Code 手机 App 的外观页）：上面一段示例字，下面文字大小的滑杆（13–20px，标准 16），再下面深浅色。
 // 字号改的是整个界面（按 rem 一起缩放），学习页的页面也跟着变；只存在这台浏览器里。
 import type { CSSProperties, ReactNode } from 'react';
 import { CaseSensitiveIcon, SunMoonIcon } from 'lucide-react';
@@ -34,7 +34,7 @@ export function AppearancePage(props: { onSettings: () => void }) {
             <div className="px-4 pt-3 pb-4">
               <div className="flex items-center gap-3.5">
                 <CaseSensitiveIcon className="text-foreground/80 size-6 shrink-0" />
-                <span className="flex-1 text-[1.0625rem]">{M.size}</span>
+                <span className="flex-1 text-base">{M.size}</span>
                 <span
                   className="text-muted-foreground text-[0.9375rem] tabular-nums"
                   data-testid="text-size-value"

@@ -78,16 +78,16 @@ function Row(props: {
   const body = (
     <>
       <span className="text-foreground/80 shrink-0 [&_svg]:size-5.5">{props.icon}</span>
-      <span className="min-w-0 flex-1 truncate text-[1.0625rem]">{props.label}</span>
+      <span className="min-w-0 flex-1 truncate text-base">{props.label}</span>
       {props.value !== undefined && (
-        <span className="text-muted-foreground shrink-0 text-[0.9375rem]">{props.value}</span>
+        <span className="text-muted-foreground shrink-0 text-sm">{props.value}</span>
       )}
       {props.onClick !== undefined && (
         <ChevronRightIcon className="text-muted-foreground/60 size-5 shrink-0" />
       )}
     </>
   );
-  const cls = 'flex h-14 w-full items-center gap-3.5 px-4 text-left';
+  const cls = 'flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left';
   return props.onClick !== undefined ? (
     <button type="button" className={cn(cls, 'active:bg-foreground/5')} onClick={props.onClick}>
       {body}

@@ -172,7 +172,7 @@ const AssistantMessage: FC = () => {
     >
       <div
         data-testid="assistant-message"
-        className="text-foreground/90 min-w-0 text-sm leading-relaxed wrap-break-word"
+        className="text-foreground/90 min-w-0 text-sm leading-relaxed wrap-break-word max-md:text-base max-md:leading-[1.4375]"
       >
         {text.trim() === '' && !done ? (
           // 还没出字：一行“正在做什么”（程序从工具调用得出，W12 §4.5），没调工具时写“在写…”
@@ -261,7 +261,7 @@ const UserMessage: FC<{ onEditLast: ((text: string) => Promise<void>) | undefine
       ) : (
         <div
           data-testid="user-message"
-          className="bg-message text-message-foreground relative max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-break-word"
+          className="bg-message text-message-foreground relative max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-break-word max-md:text-base max-md:leading-[1.4375]"
         >
           <MessagePrimitive.Parts />
           {meta.reaction !== undefined && (

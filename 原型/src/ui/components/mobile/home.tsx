@@ -133,7 +133,7 @@ export function MobileHome(props: MobileHomeProps) {
             <MenuTrigger
               data-testid="mobile-filter"
               aria-label={M.filter}
-              className="m-float text-foreground/80 data-popup-open:text-foreground flex h-9 max-w-full min-w-0 items-center gap-1.5 rounded-full ps-4 pe-3 text-[0.9375rem]"
+              className="m-float text-foreground/80 data-popup-open:text-foreground flex h-9 max-w-full min-w-0 items-center gap-1.5 rounded-full ps-4 pe-3 text-[0.9375rem] leading-none"
             >
               <span className="truncate">{project?.title ?? M.allProjects}</span>
               <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
@@ -247,13 +247,13 @@ function Section(props: {
           type="button"
           aria-expanded={open}
           data-testid={`${props.testId}-toggle`}
-          className="flex h-9 w-full items-center gap-3 px-4 text-left"
+          className="flex h-9 w-full items-center gap-3 px-5 text-left"
           onClick={props.onToggle}
         >
           {head}
         </button>
       ) : (
-        <div className="flex h-9 items-center gap-3 px-4">{head}</div>
+        <div className="flex h-9 items-center gap-3 px-5">{head}</div>
       )}
       {open && (
         <ul data-testid={props.testId} className="flex flex-col">
@@ -356,7 +356,7 @@ function RowBody(props: {
         type="button"
         data-testid="mobile-row"
         className={cn(
-          'flex w-full items-start gap-3 px-4 py-2.5 text-left select-none [-webkit-touch-callout:none] active:bg-accent',
+          'flex w-full items-start gap-3 px-5 py-2.5 text-left select-none [-webkit-touch-callout:none] active:bg-accent',
           props.pressed && 'bg-accent',
         )}
         onPointerDown={press.onPointerDown}
@@ -369,12 +369,16 @@ function RowBody(props: {
           if (!press.wasLongPress()) props.onOpen();
         }}
       >
-        <ProjectMonogram id={props.projectId} title={props.projectTitle} className="mt-0.5" />
+        <ProjectMonogram
+          id={props.projectId}
+          title={props.projectTitle}
+          className="mt-px size-[1.375rem] rounded-[0.3125rem] text-[0.625rem]"
+        />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-baseline gap-2">
             <span
               className={cn(
-                'min-w-0 flex-1 truncate text-[1.0625rem] leading-7',
+                'min-w-0 flex-1 truncate text-base leading-[1.4375rem]',
                 props.dim ? 'text-foreground/55' : 'text-foreground font-medium',
               )}
             >
@@ -382,7 +386,7 @@ function RowBody(props: {
             </span>
             <span
               className={cn(
-                'flex shrink-0 items-center gap-1 text-sm tabular-nums',
+                'flex shrink-0 items-center gap-1 text-[0.8125rem] tabular-nums',
                 props.running ? 'text-info-foreground' : 'text-muted-foreground',
               )}
             >
@@ -390,7 +394,7 @@ function RowBody(props: {
               {relativeTime(props.at)}
             </span>
           </span>
-          <span className="text-muted-foreground flex min-w-0 items-center gap-1 text-[0.8125rem] leading-5">
+          <span className="text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1 text-[0.8125rem] leading-[1.0625rem]">
             {props.pinned && <PinIcon className="size-3 shrink-0" />}
             <span className="truncate">{props.sub}</span>
           </span>
