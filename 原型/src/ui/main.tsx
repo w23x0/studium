@@ -4,7 +4,6 @@ import { App } from './App.tsx';
 import { LoginGate } from './components/login.tsx';
 import { initTheme } from './theme.ts';
 import { initTextSize } from './text-size.ts';
-import '@fontsource-variable/dm-sans';
 import './styles.css';
 
 initTheme();
