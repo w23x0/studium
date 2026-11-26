@@ -6,7 +6,7 @@ import type { NumberedRecord } from '../shared/records.ts';
 export type ProcessItem =
   | { kind: 'thought'; text: string }
   | { kind: 'step'; text: string; failed: boolean }
-  /** 块页面：模型在页面工具之外写的普通文字（不上页面，学习对话 §11.3）。 */
+  /** 块页面：模型在页面工具之外写的普通文字（不上页面，块页面 §3）。 */
   | { kind: 'said'; text: string };
 
 export interface ProcessGroup {

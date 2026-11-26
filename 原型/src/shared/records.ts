@@ -501,7 +501,7 @@ export interface PageChange {
   unplace?: string[];
 }
 
-// ───────────── 块页面（11-26，`docs/设计/会话/学习对话.md` §11.2–§11.6）─────────────
+// ───────────── 块页面（11-26，`原型/块页面.md` §2–§6）─────────────
 
 /** 块在父亲里的位置：parent = 组的名字（'' = 页面本身），after = 排在哪个兄弟后面（null = 最前）。 */
 export interface PagePos {
