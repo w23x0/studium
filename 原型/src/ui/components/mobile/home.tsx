@@ -1,7 +1,7 @@
 // 手机版的“对话”标签（照 T3 Code 手机 App 的首页）：大标题与搜索、只看哪个项目的筛选，下面一条列表：
 // 置顶 · 在跑 · 最近（各项目的项目对话与开着的讨论串，最近活动的在前）· 已结束（默认收起）。
 // 每行前面是项目的小色块，点了进那个对话；长按出菜单（改名、置顶、结束、删除；项目对话那行管的是项目）。
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -38,6 +38,9 @@ import { ProjectMonogram } from './monogram.tsx';
 
 const M = W.mobile;
 const FILTER_KEY = 'studium-mobile-filter';
+/** 列表滚到哪了、“已结束”展开没有：进对话再返回时回到原处（只在这次打开的页面里记）。 */
+let savedScroll = 0;
+let savedShowEnded = false;
 
 export interface MobileHomeProps {
   projects: ProjectSummary[];
@@ -63,7 +66,11 @@ function readFilter(): string {
 
 export function MobileHome(props: MobileHomeProps) {
   const [searching, setSearching] = useState(false);
-  const [showEnded, setShowEnded] = useState(false);
+  const [showEnded, setShowEndedState] = useState(savedShowEnded);
+  const setShowEnded = (v: boolean) => {
+    savedShowEnded = v;
+    setShowEndedState(v);
+  };
   const [filter, setFilterState] = useState(readFilter);
   const setFilter = (id: string) => {
     setFilterState(id);
@@ -115,6 +122,10 @@ export function MobileHome(props: MobileHomeProps) {
   }, [data, scope, running, ended]);
 
   const rowCtx: RowCtx = { ...props, running, ended };
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroller.current !== null) scroller.current.scrollTop = savedScroll;
+  }, []);
   const empty =
     groups.pinned.length + groups.running.length + groups.recent.length + groups.ended.length === 0;
 
@@ -152,7 +163,13 @@ export function MobileHome(props: MobileHomeProps) {
         </div>
       </LargeTitle>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(var(--tabbar-height)+max(var(--safe-bottom),0.75rem)+1.5rem)]">
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          savedScroll = e.currentTarget.scrollTop;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(var(--tabbar-height)+max(var(--safe-bottom),0.75rem)+1.5rem)]"
+      >
         {empty ? (
           <p className="text-muted-foreground px-6 pt-16 text-center text-[0.9375rem]">
             {scope === undefined ? M.empty : M.emptyFiltered}

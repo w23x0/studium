@@ -38,6 +38,7 @@ import type { ModelSettings } from '../model/settings.ts';
 import { pageBase, pageFileRoute } from './page-routes.ts';
 import { driveRoute } from './drive-routes.ts';
 import { screenRoute } from './screen-routes.ts';
+import { endBody, etagOf } from './compress.ts';
 import { sidebarRoute } from './sidebar-routes.ts';
 import type { SidebarStore } from '../sidebar.ts';
 
@@ -547,16 +548,28 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       send(res, 403, { error: '路径越界' });
       return;
     }
+    // 打包出来的 assets/ 文件名里带内容指纹，浏览器可以一直留着；首页每次问一下变没变（没变回 304）
+    let body: Buffer;
+    let html = false;
     try {
-      const body = await readFile(file);
-      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-      res.end(body);
+      body = await readFile(file);
     } catch {
       // 前端路由：不认识的路径都回 index.html
-      const index = await readFile(join(opts.uiDir, 'index.html'));
-      res.writeHead(200, { 'content-type': MIME['.html'] });
-      res.end(index);
+      body = await readFile(join(opts.uiDir, 'index.html'));
+      html = true;
     }
+    const type = html ? MIME['.html'] : (MIME[extname(file)] ?? 'application/octet-stream');
+    const immutable = !html && rel.replace(/\\/g, '/').startsWith('/assets/');
+    endBody(
+      res,
+      200,
+      {
+        'content-type': type,
+        'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+      },
+      body,
+      { etag: etagOf(body) },
+    );
   }
 
   /**
@@ -572,12 +585,18 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       }
       try {
         const body = await readFile(join(opts.pageRuntimeDir, 'runtime.js'));
-        res.writeHead(200, {
-          'content-type': MIME['.js'],
-          'access-control-allow-origin': '*',
-          'cache-control': 'no-cache',
-        });
-        res.end(body);
+        // 每次问一下变没变：没变回 304，不再传整份（约 1MB）
+        endBody(
+          res,
+          200,
+          {
+            'content-type': MIME['.js'],
+            'access-control-allow-origin': '*',
+            'cache-control': 'no-cache',
+          },
+          body,
+          { etag: etagOf(body) },
+        );
       } catch {
         send(res, 404, { error: '底座没构建；运行 npm start' });
       }
@@ -594,12 +613,17 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     }
     try {
       const body = await readFile(file);
-      res.writeHead(200, {
-        'content-type': MIME[extname(file)] ?? 'application/octet-stream',
-        'access-control-allow-origin': '*',
-        'cache-control': 'max-age=86400',
-      });
-      res.end(body);
+      endBody(
+        res,
+        200,
+        {
+          'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+          'access-control-allow-origin': '*',
+          'cache-control': 'max-age=86400',
+        },
+        body,
+        { etag: etagOf(body) },
+      );
     } catch {
       send(res, 404, { error: '没有这个文件' });
     }
@@ -650,8 +674,8 @@ const MIME: Record<string, string> = {
 };
 
 function send(res: ServerResponse, status: number, body: object | ErrorResponse): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(body));
+  // 大的（对话记录动辄几百 KB）压缩后再送
+  endBody(res, status, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify(body));
 }
 
 function hostAllowed(

@@ -5,6 +5,7 @@
 // · /page/<学习 id>/<钥>/<now | at-行号>/<路径>：辅助文件（脚本、数据、图、style.css），HTML 块里的相对路径从 now/ 算。
 // 钥由核心口令按学习 id 算（小窗拿不到核心口令；有钥只能读这次学习的页面）。带内容安全策略头：脚本、样式、图、fetch 只放
 // 这条路径与 /page-lib/，不联网。
+import { endBody } from './compress.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -121,14 +122,18 @@ export async function pageFileRoute(
       notFound(res);
       return true;
     }
-    res.writeHead(200, {
-      'content-type': mime.mime,
-      'access-control-allow-origin': '*',
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'private, max-age=31536000, immutable',
-      'content-security-policy': policyHeader,
-    });
-    res.end(body);
+    endBody(
+      res,
+      200,
+      {
+        'content-type': mime.mime,
+        'access-control-allow-origin': '*',
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, max-age=31536000, immutable',
+        'content-security-policy': policyHeader,
+      },
+      body,
+    );
     return true;
   }
   const at = /^at-(\d+)$/.exec(ver);
@@ -158,16 +163,20 @@ export async function pageFileRoute(
     return true;
   }
   const body = await o.studium.screenStore.file(loopId, f.hash);
-  res.writeHead(200, {
-    'content-type': PAGE_TYPES[pageExt(path)]?.mime ?? 'application/octet-stream',
-    // 小窗不同源（opaque）：模块脚本、fetch、字体都按跨源取
-    'access-control-allow-origin': '*',
-    'x-content-type-options': 'nosniff',
-    'cache-control': at !== null ? 'private, max-age=31536000, immutable' : 'no-store',
-    // 每个文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
-    'content-security-policy': policyHeader,
-  });
-  res.end(body);
+  endBody(
+    res,
+    200,
+    {
+      'content-type': PAGE_TYPES[pageExt(path)]?.mime ?? 'application/octet-stream',
+      // 小窗不同源（opaque）：模块脚本、fetch、字体都按跨源取
+      'access-control-allow-origin': '*',
+      'x-content-type-options': 'nosniff',
+      'cache-control': at !== null ? 'private, max-age=31536000, immutable' : 'no-store',
+      // 每个文件都带：别的 .html / .svg 被嵌进来或被直接打开时，同样只能取本页文件
+      'content-security-policy': policyHeader,
+    },
+    body,
+  );
   return true;
 }
 

@@ -202,9 +202,15 @@ export function App() {
     },
     [go, projectId],
   );
+  const sessionsRef = useRef(rawSessions);
+  sessionsRef.current = rawSessions;
   const open = useCallback(
     (id: string, target?: WorkspacePageTarget) => {
-      // 新开的对话可能还不在列表里：先刷新再切过去
+      // 列表里有就马上切过去（手机上每次先等列表回来很慢）；新开的对话可能还不在列表里：先刷新再切过去
+      if (sessionsRef.current.some((s) => s.sessionId === id)) {
+        showSession(id, sessionsRef.current, target);
+        return;
+      }
       refresh()
         .then((list) => showSession(id, list, target))
         .catch(fail);

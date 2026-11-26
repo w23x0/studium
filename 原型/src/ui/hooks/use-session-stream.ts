@@ -1,4 +1,5 @@
 // 对话共用的订阅与恢复：完整记录与实时事件按行号合并，迟到的快照不盖掉新运行状态。
+// 打开过的对话，记录留在内存里（最近 20 个）：再打开先画出来，后台只取新增的行（正本只追加），不再清空重下、不挂“正在同步”。
 import { useEffect, useRef, useState } from 'react';
 import type { NumberedRecord } from '../../shared/records.ts';
 import { api, subscribeResync } from '../api.ts';
@@ -39,6 +40,25 @@ const empty = (): StreamState => ({
   recoveryError: undefined,
 });
 
+/** 打开过的对话最后一次的记录（离开时留下，再进来先用它）。 */
+const CACHE_LIMIT = 20;
+const cache = new Map<string, NumberedRecord[]>();
+function remember(sessionId: string, records: NumberedRecord[]): void {
+  cache.delete(sessionId);
+  cache.set(sessionId, records);
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function fromCache(sessionId: string): StreamState {
+  const records = cache.get(sessionId);
+  if (records === undefined || records.length === 0) return empty();
+  return { ...empty(), records, loaded: true, recovering: false };
+}
+
 function mergeRecords(a: NumberedRecord[], b: NumberedRecord[]): NumberedRecord[] {
   const rows = new Map(a.map((r) => [r.line, r]));
   for (const row of b) rows.set(row.line, row);
@@ -49,13 +69,13 @@ export function useSessionStream(
   sessionId: string,
   onError: (error: unknown) => void,
 ): SessionStream {
-  const [state, setState] = useState<StreamState>(empty);
+  const [state, setState] = useState<StreamState>(() => fromCache(sessionId));
   const errorHandler = useRef(onError);
   errorHandler.current = onError;
   const reload = useRef<() => void>(() => undefined);
   useEffect(() => {
     let alive = true;
-    let current = empty();
+    let current = fromCache(sessionId);
     let inFlight = false;
     let again = false;
     let controller: AbortController | undefined;
@@ -68,6 +88,7 @@ export function useSessionStream(
       if (!alive) return;
       current = { ...current, ...patch };
       setState(current);
+      if (patch.records !== undefined && current.loaded) remember(sessionId, current.records);
     };
     publish({});
 
@@ -80,8 +101,10 @@ export function useSessionStream(
       suppressStream = true;
       const version = runningVersion;
       controller = new AbortController();
+      // 手上已有记录时在后台补，不显示“正在同步”
+      const known = current.loaded ? (current.records.at(-1)?.line ?? 0) : 0;
       publish({
-        recovering: true,
+        recovering: known === 0,
         waitingForContent: false,
         recoveryError: undefined,
         draft: '',
@@ -93,9 +116,10 @@ export function useSessionStream(
         const result = await api.records(
           sessionId,
           AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+          known > 0 ? known + 1 : undefined,
         );
         if (!alive) return;
-        snapshotLine = result.records.at(-1)?.line ?? 0;
+        snapshotLine = result.records.at(-1)?.line ?? known;
         const running = runningVersion === version ? result.running : current.running;
         // 快照可能比这条事件连接更早看到完整回复；旧增量读完前不能再次拼到正文。
         suppressStream = lastRecordEvent <= snapshotLine;

@@ -224,8 +224,12 @@ export const api = {
   sidebar: () => call<SidebarResponse>('/sidebar'),
   sidebarAct: (req: SidebarActionRequest) =>
     call<SidebarResponse>('/sidebar', { method: 'POST', body: JSON.stringify(req) }),
-  records: (id: string, signal?: AbortSignal) =>
-    call<RecordsResponse>(`/sessions/${id}/records`, signal !== undefined ? { signal } : {}),
+  /** from：只要这一行起（含）的记录（正本只追加，手上已有的不用再拿）。 */
+  records: (id: string, signal?: AbortSignal, from?: number) =>
+    call<RecordsResponse>(
+      `/sessions/${id}/records${from !== undefined && from > 1 ? `?from=${String(from)}` : ''}`,
+      signal !== undefined ? { signal } : {},
+    ),
   /** 不是竖流开的旧学习只读看：每个组件最后一版。 */
   oldComponents: (loopId: string) => call<OldComponentsResponse>(`/sessions/${loopId}/screens`),
   /** 生成中途停止（W12 §4.4）。 */
