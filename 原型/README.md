@@ -1,9 +1,9 @@
 # 原型 · 写代码的地图
 
 > 查设计意图读 `../docs/设计/` 下的相关条目，查技术选型和界面安排分别读 `../docs/设计/实现选型.md` 和 `界面说明.md`。核对某次表现要看当时运行的版本。
-> 这页只写现在的样子。某样东西是怎么来的、为什么，查 `更新记录.md` 和 `git log`（旧工单 11-26 已删，在标签 `archive/清理前-11-26`）；标“试验中”的是 agent 还没验证完的。
+> 这页只写现在的样子。某样东西是怎么来的、为什么，查 `更新记录.md` 和 `git log`（旧工单 11-26 已删，在标签 `archive/清理前-11-26`）。
 
-> 11-26 学习页改成块页面（agent 自定、不是设计，`块页面.md`）：页面是一棵块树，模型用 `page`（动作 + 目标 + 内容）改、`page_read` 读；每轮只附别人造成的事，不附整页。W25 的顺序表与普通输出自动上页已撤。
+> 11-26 学习页改成块页面（见[块页面](块页面.md)）：页面是一棵块树，模型用 `page`（动作 + 目标 + 内容）改、`page_read` 读；每轮只附别人造成的事，不附整页。W25 的顺序表与普通输出自动上页已撤。
 
 ## 开发说明
 
@@ -47,7 +47,7 @@
 - `scripts/drive.ts` + `scripts/drive/`：驱动工具（`驱动.md`）；核心侧 `src/core/http/drive-routes.ts`（等全项目安静、带行号原文、页面内容），类型 `src/shared/protocol-drive.ts`；副本在 `var-drive/<名字>/`。
 - `src/core/http/`：本地服务，只绑 127.0.0.1（手机经 `tailscale serve` 进来，Host 认 `*.ts.net` 与 `STUDIUM_PUBLIC_HOSTS` 中明确列出的域名）、口令、HTTP 命令 + SSE 事件。响应经 `compress.ts` 的 `endBody`：文字类超过 1KB 就 gzip；界面首页与页面底座带 etag（没变回 304），`assets/` 带指纹长期缓存。
 - `src/ui/`：React + Vite + assistant-ui，样子照 T3 Code（pingdotgg/t3code，MIT；颜色与控件尺寸在 `styles.css`，按钮、菜单、提示在 `components/ui/`）。手机版（窄屏）是另一套外壳，在 `components/mobile/`（对话列表、底部标签栏、用量、设置、`MobileHeader`；`TopBar` 与 `Modal` 在窄屏自动换成手机样子，界面说明 §4）。学习页 `components/learn/`：`env-page.tsx` 块页面（页面小窗占满，下方是处理状态、它这一轮最后在页面之外说的话（`LastWords`）、过程记录一行与输入框；流式的工具参数从 `hooks/use-session-stream.ts` 的 `tools` 来；它把打开过的对话记录留在内存里（最近 20 个），再打开先画、后台按 `from` 只取新增行）、`stream-page.tsx` 旧学习只读；左栏 `components/sidebar/`（项目文件夹里列项目对话与讨论串，`sidebar.tsx`；行的菜单 `sidebar-row.tsx`）；标题栏 `top-bar.tsx` 与右边的资料 / 项目说明按钮 `project-actions.tsx`；项目资料与说明 `components/project/`；资料与出处 `components/evidence/`、`components/sources/`；额度与用量 `components/usage/`；过程记录 `process-model.ts`；可单测的纯转换 `thread-model.ts`；`route.ts` `layout.ts` `theme.ts` `files.ts`。
-- `scripts/`：检查、独立审查、备份、截图。新写的工单放 `工单/`。`dist/`：构建产物，不进 git。
+- `scripts/`：检查、独立审查、备份、截图。`dist/`：构建产物，不进 git。
 
 ## 正本记录
 
@@ -77,7 +77,7 @@
 
 ## 真模型
 
-- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的（custom / snapshot:false，重启续接与整理分叉采用当前版本；前缀变更可能影响缓存及旧思考，消息历史保留）；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`；SDK 输出流结束或抛错会使连接失效，下一轮按最新凭据重建，普通一轮报错仍可复用连接。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。 Opus 5.5 把一轮里工具调用之前写的文字作为过程说明放进思考块返回（现在取的是概要），不会成为 `assistant_message`、不上页面；块页面里要给学习者看的内容都经页面工具放上页面；最后一次工具调用之后写的那段话提示词压不住（11-26 驱动副本实测），显示在输入框上方、不上页面。Claude 适配器把工具参数的流式片段交成 `tool_input_delta`，界面据此边写边显示块。
+- Claude：走本机订阅（先 `claude` 登录一次）。Agent SDK 不读 CLAUDE.md 与设置（`settingSources: []`），系统提示用我们自己的（custom / snapshot:false，重启续接与整理分叉采用当前版本；前缀变更可能影响缓存及旧思考，消息历史保留）；思考概要存进 `model_raw`。学习对话开六个内置工具（读写、搜索、命令）套沙盒，另开 WebSearch / WebFetch（沙盒里的命令不联网）；导入会话带沙盒、不联网；主对话不给内置工具。学习者在生成中途说的话排到这一轮之后；停止走 SDK 的 `interrupt`；SDK 输出流结束或抛错会使连接失效，下一轮按最新凭据重建，普通一轮报错仍可复用连接。我们自己的密钥不进模型那边的环境。SDK 自己的会话文件在 `~/.claude/projects/` 下，只作续接用。 Opus 5.5 把一轮里工具调用之前写的文字作为过程说明放进思考块返回（现在取的是概要），不会成为 `assistant_message`、不上页面；页面工具的内容显示在块中，最后一次工具调用之后的普通文字显示在输入框上方。Claude 适配器把工具参数的流式片段交成 `tool_input_delta`，界面据此边写边显示块。
 - Codex / GPT：见 `Codex接入.md`。设置里选内核，首次默认 Claude。
 - pi（试验中）：接 Claude / Codex 之外的模型（DeepSeek、GPT API 等），用 `@earendil-works/pi-coding-agent` 的开发包。模型写作 `服务商/模型 id`；Key 与默认模型读 pi 自己的配置（`~/.pi/agent/`，终端里 `pi` → `/login`）；`anthropic`、`openai-codex` 两家不列（订阅只在官方客户端用）。不套沙盒：通用工具直接在工作区跑，命令的环境去掉密钥；不读 AGENTS.md、技能、扩展，系统提示用我们自己的（pi 会在末尾加一段 `<cwd>`）。联网靠 `STUDIUM_PI_MCP` 指的 MCP 配置（实际取工具时才读取，格式同 mcpServers，可多一项 `tools` 按远端原名只开几个工具；注册时按服务隔离名称、支持分页）。运行时提示补充无沙盒的实际边界与联网工具是否可用，实际系统提示与工具另记 `model_raw.pi_context`；过程记录和上下文导出识别 pi 的消息。会话文件在 `<数据>/pi/sessions/`，续接前检查历史，缺失或为空则报错；临时分支只在内存里运行，不回写原文件。
 
@@ -89,7 +89,7 @@
 
 ## 正式使用中
 
-产品负责人拿原型真学，但它不是要保可用的服务（11-26 他明说）：要守的只有数据不能删掉重来。
+本机服务使用学习者的正式数据，更新时须保留已有记录。
 
 - 核心由用户级 systemd 跑（`~/.config/systemd/user/studium.service`，额外变量在 `~/.config/studium.env`）；日志与带口令的地址看 `journalctl --user -u studium`；不要另起 `npm start`（数据目录锁会挡住后起的那个）。
 - 更新：`git pull` → `npm ci`（依赖变了才要）→ `systemctl --user restart studium`；保险先 `npm run backup`。
