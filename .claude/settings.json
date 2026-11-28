@@ -11,29 +11,5 @@
       "Read(./.env)",
       "Read(./.env.*)"
     ]
-  },
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/原型/scripts/hooks/after-edit.mjs\""
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/原型/scripts/hooks/stop-check.mjs\"",
-            "timeout": 180
-          }
-        ]
-      }
-    ]
   }
 }

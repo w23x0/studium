@@ -18,7 +18,7 @@ import type { Import } from '../../shared/protocol-learned.ts';
 import { freshMaterialId, originalFingerprint } from '../knowledge/materials.ts';
 import { isNotFound } from './session-log.ts';
 
-/** 当前数据目录的版本（`原型/CLAUDE.md`「存放处」）；单子与记录的形状变了就加一，同时在 MIGRATIONS 里写迁移。 */
+/** 当前数据目录的版本（`原型/README.md`「存放处」）；单子与记录的形状变了就加一，同时在 MIGRATIONS 里写迁移。 */
 export const DATA_VERSION = '4';
 
 /**
