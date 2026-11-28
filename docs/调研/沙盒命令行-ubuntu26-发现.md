@@ -1,6 +1,6 @@
 # 沙盒里 Bash 跑不起来（Ubuntu 26.04）· 发现
 
-> 状态：已决（11-02 按 C 修了本机，见文末）；原为待定（10-26 本机诊断，Opus 子代理只读完成；**不作产品结论**；产品负责人决定先不修）。
+10-26 在本机诊断问题，11-02 在同一台机器上采用方案 C，结果见文末。
 > 起因：10-26 产品负责人本机试跑，学习对话与检索子代理的 Bash 一跑就报错，模型改用 Read / Glob / Grep 绕过，未造成损失。
 
 ## 症状
@@ -17,7 +17,7 @@
 | 对照实验 | 单独跑 helper 成功；套 `/usr/bin/bwrap` 报同一错；套复制到别处的 bwrap 成功——唯一变量是这份配置 |
 | 上游 | anthropics/claude-code #43454、#81799、#101946 等；维护者 08 月复现，到 2.1.304 未修。官方沙盒文档只讲 24.04 的配置，没提 26.04 |
 
-## 候选方案（均未执行）
+## 10-26 考虑过的方案
 
 | 方案 | 做法 | sudo | 备注 |
 | --- | --- | --- | --- |
@@ -36,15 +36,9 @@
 | 项 | 内容 |
 | --- | --- |
 | 改了什么 | `bwrap-userns-restrict` 软链进 `/etc/apparmor.d/disable/`（本机原来没有这个目录，要先建）并卸载；新建 `/etc/apparmor.d/bwrap`：`profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }`，载入 |
-| 查过 | `aa-status` 里 `unpriv_bwrap` 没了；`/usr/bin/bwrap … --unshare-user -- unshare --user --map-root-user` 能起（嵌套 userns）。没用真模型跑沙盒命令（产品负责人自己试） |
+| 查过 | `aa-status` 里 `unpriv_bwrap` 没了；`/usr/bin/bwrap … --unshare-user -- unshare --user --map-root-user` 能起（嵌套 userns）。当时没有用真模型跑沙盒命令 |
 | 撤销 | 卸载并删掉 `/etc/apparmor.d/bwrap`、删 disable 里的软链、重新载入 `bwrap-userns-restrict` |
 | 别的设备 | 跑 Studium 核心的 Ubuntu 26.04 机器各做一次；上游修好后可撤 |
-
-## 以后看
-
-- 上游修好后 A 可撤。
-- 学习对话真需要跑命令时（跑代码、画图）再回来选方案；目前没出现。
-- 原型沙盒配置位置：`原型/src/core/model/claude-agent-sdk.ts` 124–152 行、`原型/src/core/sandbox.ts` 89、134 行起。
 
 ## 来源
 

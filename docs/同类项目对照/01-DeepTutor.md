@@ -1,6 +1,6 @@
 # 01 · DeepTutor
 
-> 状态：待定（2026-10-01 看完，一个会话）。**参考材料，不作产品结论**。
+> 2026-10-01 的项目对照。
 > 对象：[HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor)，读的版本 ef2d9e5（2026-09-27，v1.6.12），本地 `~/参考项目/DeepTutor`；论文 arXiv 2604.26962 v3（2026-07-09）。
 > 路径前缀 `D/` = `~/参考项目/DeepTutor/deeptutor/`。
 

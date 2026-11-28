@@ -1,7 +1,8 @@
 # 书库处理（PDF → md 转换）
 
-> 状态：现行（2026-10-05 从已删除的 `proto/` 移出）。只做 PDF → MinerU 转换，不含教学循环。设计见 `../docs/设计/记录/资料.md`。10-18 M08 取消，原 M08 点与子句的生成代码已删；10-24 原型去掉书库，按目录切分（原 M07）、整库批量转换、模型调用的代码已删（旧代码都在 git 历史里）。
-> 原型的项目资料加 PDF 时调用 `studium.mineru`（`../原型/src/core/knowledge/materials.ts` 的 `convertPdf`），输出到资料目录的 `mineru/`，各段 `full.md` 再拷进 `正文/`。
+原型导入 PDF 时，`convertPdf` 调用 `studium.mineru`，将转换结果存入资料目录的 `mineru/`，再把各段 `full.md` 拷进 `正文/`。[原型导入代码](../原型/src/core/knowledge/materials.ts) · [资料设计](../docs/设计/记录/资料.md)
+
+转换工具于 2026-10-05 从原 `proto/` 目录移出。10-18 移除了点与子句生成（原 M08）。10-24 原型去掉书库，同期移除了按目录切分（原 M07）、整库批量转换和模型调用。
 
 ## 运行
 

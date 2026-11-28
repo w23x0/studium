@@ -1,6 +1,6 @@
 # 03 · ai-learning-support-test
 
-> 状态：已看完（2026-10-01，一个会话；与 `02` 并发）。**参考材料，不作产品结论**。
+> 2026-10-01 的项目对照。
 > 对象：[69420pm/ai-learning-support-test](https://github.com/69420pm/ai-learning-support-test)（个人仓库），读的版本 89f456e（2026-09-12），本地 `~/参考项目/ai-learning-support-test`；另看 [spec issue #117](https://github.com/69420pm/ai-learning-support-test/issues/117)。
 
 ## 1. 方向
@@ -61,4 +61,4 @@
 | # | 启示 | 指向 |
 | --- | --- | --- |
 | 6.1 | 反例佐证：只有“通用工具循环 + 资料工具”、没有外层程序时，“反认知外包”这类方向连提示词都没落进去，学习者侧全空——外层不能砍（5.3）；外层厚度仍由 #16 定 | `docs/撤下原文/模块时期/Harness设计/00-技术方向确认.md` 原则 2、3 |
-| 6.2 | 看项目以代码为准：README / 落地页宣称的功能可能都没实现 | 本目录 README「做法」 |
+| 6.2 | 看项目以代码为准：README / 落地页宣称的功能可能都没实现 | 本页对 README、代码和 issue #116、#117 的核对 |

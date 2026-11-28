@@ -1,8 +1,8 @@
 # 05 · ALEKS / 知识空间理论
 
-> 状态：待定（2026-10-02 看完，会话 B，一个会话）。**参考材料，不作产品结论**。
+> 2026-10-02 的项目对照。
 > 对象：知识空间理论（Knowledge Space Theory，KST）及其产品 ALEKS（McGraw Hill），无代码；读论文、书、技术说明。
-> 要回答（README「待看」B 行）：“外沿”与“出发点”是不是一回事；学习空间怎么保证一步一步走；一个点能否有几组可选前置（`04` 1.1 待核）；产品负责人要系统学这套理论。
+> 当时的问题：“外沿”与“出发点”是不是一回事；学习空间怎么保证一步一步走；一个点能否有几组可选前置（`04` 1.1 待核）；产品负责人要系统学这套理论。
 >
 > 材料：`综述` = Doignon & Falmagne, arXiv 1511.06757 v1（2015-11，书章节预印本）；`Cosyn2020` = Cosyn, Uzun, Doble, Matayoshi《A practical perspective on knowledge space theory: ALEKS and its data》（ALEKS 公司人员，mheducation.com/content/dam/mhe/research/prek-12/essa-tier-4/aleks-practical-perspective-knowledge-space-theory.pdf）；`JUCS2003` = Hockemeyer et al., JUCS 9(12)；`CbKST包` = R 包 CbKST 说明书。关键引文已在抽取文本中抽查（外沿 = ready to learn、多组前置例子、Thm 19、目标分 5、外沿作学习入口、学习环节非 KST 概念、CbKST 备选前置）。三本专著原文未读，经综述转引。
 

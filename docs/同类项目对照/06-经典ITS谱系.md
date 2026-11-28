@@ -1,8 +1,8 @@
 # 06 · 经典 ITS 谱系：Cognitive Tutor / MATHia · AutoTutor · VanLehn 2011
 
-> 状态：待定（2026-10-05 开讲，C–G 同一会话的第一组）。**参考材料，不作产品结论**。
+> 2026-10-05 的项目对照。
 > 对象：无代码；读论文、技术报告、综述。
-> 要回答（README「待看」C 行）：成熟时间线；程序全控的上限与代价；从对话判学会的最早做法（要点是否由学生自己说出）；判断粒度细到哪一层才有收益。
+> 当时的问题：成熟时间线；程序全控的上限与代价；从对话判学会的最早做法（要点是否由学生自己说出）；判断粒度细到哪一层才有收益。
 >
 > 材料：`A95` = Anderson, Corbett, Koedinger, Pelletier《Cognitive Tutors: Lessons Learned》J. Learning Sciences 4(2) 1995 · `CA95` = Corbett & Anderson, UMUAI 4 1995（knowledge tracing，OCR）· `VL11` = VanLehn, Educational Psychologist 46(4) 2011 · `VL07` = VanLehn 等《When are tutorial dialogues more effective than reading?》（2006-06 作者稿，出版版 Cognitive Science 31(1) 未核）· `Nye14` = Nye, Graesser, Hu《AutoTutor and Family》IJAIED 24(4) 2014 · `G05` = Graesser 等 FLAIRS 2005 · `P00` = Person 等 AAAI FS-00-01 · `P01` = Person 等 IJAIED 12 · `KF16` = Kulik & Fletcher RER 86(1) 2016 · `WWC16` = What Works Clearinghouse 2016 干预报告。关键引句已在抽取文本中抽查（A95 每条规则 10 小时、VL11 假说原话与表 1、Bloom 2σ 归于掌握学习、P00 AutoTutor-1/2 覆盖口径、G05 学习者须说出每条期望、VL07 对话优势条件、Nye14 内容压过交互）。
 

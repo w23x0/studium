@@ -1,6 +1,6 @@
 # 04 · Math Academy
 
-> 状态：待定（2026-10-02 看完，会话 A，一个会话）。**参考材料，不作产品结论**。
+> 2026-10-02 的项目对照。
 > 对象：Math Academy（mathacademy.com），无代码；读一手材料：
 > `书` = 《The Math Academy Way》working draft，2026-08-13 版（https://www.justinmath.com/files/the-math-academy-way.pdf，页码 = 印刷页码）；
 > `FIRe` = Skycak《Individualized Spaced Repetition in Hierarchical Knowledge Structures》（2023-10，2024-07 补问答）；
