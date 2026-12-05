@@ -283,14 +283,10 @@ function LastWords(props: { records: NumberedRecord[]; running: boolean; draft: 
   );
 }
 
-/** 学习者最近一句之后、它在工具之外写的话（多段取最后一段）；换用块页面之前的旧轮次那时已显示在页面上，不取。 */
+/** 学习者最近一句之后、它在工具之外写的话（多段取最后一段）。 */
 function lastWords(records: NumberedRecord[]): string {
   const last = lastLearnerLine(records);
   if (last === 0) return '';
-  const opened = records[0]?.record;
-  const contract = records.find(({ record: r }) => r.type === 'page_contract')?.line;
-  if (opened?.type === 'session_opened' && opened.page === 'env' && (contract ?? Infinity) > last)
-    return '';
   let text = '';
   for (const { line, record: r } of records)
     if (line > last && r.type === 'assistant_message' && r.text.trim() !== '') text = r.text;
@@ -374,11 +370,6 @@ function inputStatus(
   if (after.some(({ record: r }) => r.type === 'turn_stopped'))
     return { state: '停止了', detail: '', text: said(last) };
   if (boundary < last) return { state: '等待', detail: '', text: said(last) };
-  // 换用块页面之前的旧轮次：那时它直接写的话就显示在页面上，不按“页面没有变化”说
-  const opened = records[0]?.record;
-  const contract = records.find(({ record: r }) => r.type === 'page_contract')?.line;
-  if (opened?.type === 'session_opened' && opened.page === 'env' && (contract ?? Infinity) > last)
-    return { state: '完成', detail: '', text: said(last) };
   const n = after.filter(({ record: r }) => r.type === 'page_ops' && r.by === 'model').length;
   return {
     state: '完成',
@@ -624,12 +615,7 @@ function PageFrame(props: {
 function failedSinceText(records: NumberedRecord[]): { notice?: string } | undefined {
   let last = 0;
   for (const { line, record: r } of records) {
-    if (
-      r.type === 'assistant_message' ||
-      (r.type === 'page_change' && r.by === 'model') ||
-      (r.type === 'page_ops' && r.by === 'model')
-    )
-      last = line;
+    if (r.type === 'assistant_message' || (r.type === 'page_ops' && r.by === 'model')) last = line;
   }
   const f = records
     .flatMap(({ line, record: r }) => (line > last && r.type === 'turn_failed' ? [r] : []))

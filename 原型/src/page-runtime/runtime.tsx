@@ -701,6 +701,7 @@ function drawBlock(el: HTMLElement, b: BlockView): Promise<void> | undefined {
   if (b.kind === 'learner') {
     const run = async () => {
       const shown = b.learner?.revised === true ? await fetchContent(b.content, 'md') : undefined;
+      if (drawn.get(b.id) !== sig || els.get(b.id) !== el) return;
       rootOf(el).render(
         <Said
           block={b}
@@ -731,11 +732,13 @@ function drawBlock(el: HTMLElement, b: BlockView): Promise<void> | undefined {
     try {
       text = await fetchContent(b.content, b.kind);
     } catch (e) {
+      if (drawn.get(b.id) !== sig || els.get(b.id) !== el) return;
       const msg = e instanceof Error ? e.message : String(e);
       reportError(msg, b.id);
       rootOf(el).render(<p className="studium-missing">（{msg}）</p>);
       return;
     }
+    if (drawn.get(b.id) !== sig || els.get(b.id) !== el) return;
     if (b.kind === 'md') {
       // 只删了东西、又不显示删掉的：没有哪一段可标，整块标出来（改动不能看不出）
       el.classList.toggle(

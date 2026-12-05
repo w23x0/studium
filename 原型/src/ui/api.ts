@@ -15,7 +15,6 @@ import type {
   MineruTokenBody,
 } from '../shared/protocol.ts';
 import type {
-  Engine,
   EngineSettings,
   ConnectionInput,
   ConversationModelSettings,
@@ -24,11 +23,7 @@ import type {
 import type { MessageQuote } from '../shared/records.ts';
 import type { QuotaResponse, UsageResponse } from '../shared/usage.ts';
 import type { SidebarActionRequest, SidebarResponse } from '../shared/sidebar.ts';
-import type {
-  ComponentActionRequest,
-  ComponentErrorRequest,
-  OldComponentsResponse,
-} from '../shared/screen.ts';
+import type { ComponentActionRequest, ComponentErrorRequest } from '../shared/screen.ts';
 
 function token(): string {
   const fromUrl = new URLSearchParams(location.search).get('token');
@@ -194,21 +189,19 @@ function watchConnection(add: boolean): void {
 
 export const api = {
   modelSettings: () => call<EngineSettings>('/settings/models'),
-  setEngine: (engine: Engine) =>
-    call<EngineSettings>('/settings/models', { method: 'PUT', body: JSON.stringify({ engine }) }),
-  setConnection: (engine: Engine, input: ConnectionInput) =>
-    call<EngineSettings>(`/settings/models/${engine}/connection`, {
+  setConnection: (input: ConnectionInput) =>
+    call<EngineSettings>('/settings/models/connection', {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
-  accountAction: (engine: Engine, action: 'login' | 'logout' | 'cancel') =>
-    call<EngineSettings>(`/settings/models/${engine}/${action}`, { method: 'POST' }),
+  accountAction: (action: 'login' | 'logout') =>
+    call<EngineSettings>(`/settings/models/${action}`, { method: 'POST' }),
   conversationModel: (id: string) =>
     call<ConversationModelSettings>(`/sessions/${id}/model-settings`),
-  setConversationModel: (id: string, engine: Engine, selection: ModelSelection, revision: string) =>
+  setConversationModel: (id: string, selection: ModelSelection, revision: string) =>
     call<ConversationModelSettings>(`/sessions/${id}/model-settings`, {
       method: 'PUT',
-      body: JSON.stringify({ engine, selection, revision }),
+      body: JSON.stringify({ selection, revision }),
     }),
   listSessions: () => call<ListSessionsResponse>('/sessions'),
   // ── 额度与使用情况（W14） ──
@@ -230,8 +223,6 @@ export const api = {
       `/sessions/${id}/records${from !== undefined && from > 1 ? `?from=${String(from)}` : ''}`,
       signal !== undefined ? { signal } : {},
     ),
-  /** 不是竖流开的旧学习只读看：每个组件最后一版。 */
-  oldComponents: (loopId: string) => call<OldComponentsResponse>(`/sessions/${loopId}/screens`),
   /** 生成中途停止（W12 §4.4）。 */
   stop: (id: string) => call<object>(`/sessions/${id}/stop`, { method: 'POST', body: '{}' }),
   /** 停下后改自己刚发的那句、重新生成（W12 §4.4）。 */

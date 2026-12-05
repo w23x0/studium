@@ -1,4 +1,3 @@
-export type Engine = 'claude' | 'codex' | 'pi';
 export interface ModelChoice {
   id: string;
   label: string;
@@ -13,7 +12,6 @@ export interface ModelSelection {
 export interface AccountState {
   loggedIn: boolean;
   label?: string;
-  login?: { url: string; code?: string };
   error?: string;
 }
 export interface ConnectionView {
@@ -30,17 +28,15 @@ export interface ConnectionInput {
   clear?: boolean | undefined;
 }
 export interface EngineSettings {
-  connections: Record<Engine, ConnectionView>;
-  engine: Engine;
-  accounts: Record<Engine, AccountState>;
+  connection: ConnectionView;
+  account: AccountState;
 }
 export interface ConversationModelSettings {
   connection: ConnectionView;
   efforts: string[];
-  engine: Engine;
   selection: ModelSelection;
   models: ModelChoice[];
-  current?: { engine: Engine; model?: string };
+  current?: { model?: string };
   pending: boolean;
   error?: string;
 }

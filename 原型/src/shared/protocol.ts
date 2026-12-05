@@ -161,14 +161,7 @@ export type ServerEvent =
   | { type: 'tool_input'; sessionId: string; id: string; name?: string; delta: string }
   | { type: 'running'; sessionId: string; running: boolean }
   /** 正在做什么（W12 §4.5）：程序从当前的工具调用得出的一行，不显示内容。 */
-  | { type: 'activity'; sessionId: string; text: string }
-  /** 学习对话交上的组件新一版先在学习者浏览器的隐藏小窗里试跑；sessionId = 学习对话。 */
-  | {
-      type: 'page_trial';
-      sessionId: string;
-      trialId: string;
-      blocks: { id: string; html: string }[];
-    };
+  | { type: 'activity'; sessionId: string; text: string };
 
 export const API_PREFIX = '/api';
 

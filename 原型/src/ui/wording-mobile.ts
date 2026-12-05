@@ -36,7 +36,7 @@ export const WM = {
   settings: {
     title: '设置',
     model: '模型',
-    engine: '内核与连接',
+    engine: '模型连接',
     general: '通用',
     appearance: '外观',
     materials: '资料处理',

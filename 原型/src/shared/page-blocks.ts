@@ -1,10 +1,9 @@
 // 块页面（11-26，`原型/块页面.md` §2–§6）。原始上下文是只追加的正本；学习者看到的页面是把正本里的
 // 页面操作（page_ops）依次施加得到的一棵块树。两边靠块的名字（不变）与版本（内容每改一次加一）连起来；版本不记进正本，
-// 重放时程序自己数。本文件是核心、界面、浏览器里的底座共用的纯函数：重放、旧页面换算、改动标记、正在写的块、小窗消息。
+// 重放时程序自己数。本文件是核心、界面、浏览器里的底座共用的纯函数：重放、改动标记、正在写的块、小窗消息、路径与引用。
 //
 // 块：md（Markdown 与公式）· html（可运行的片段）· image（图）· group（装别的块，可带标题、收起、并排）· learner（学习者的
 // 一句话：原话在正本里，页面上可以有整理过的样子）。学习者的话由程序按行号起名 L<行号>（开场照抄带来的 L<行号>.<序号>）。
-import { pageFiles, pageFlow, flowShape, pageExt, PAGE_ENTRY } from './page-env.ts';
 import type { MessageImage } from './protocol-images.ts';
 import type {
   LogRecord,
@@ -15,13 +14,93 @@ import type {
   SessionOpened,
 } from './records.ts';
 
-export {
-  PAGE_COLORS,
-  PAGE_TYPES,
-  pageExt,
-  checkPagePath,
-  MAX_PAGE_FILE_BYTES,
-} from './page-env.ts';
+/** 单个页面文件最大多少字节（大段数据用脚本生成；图片也够用）。 */
+export const MAX_PAGE_FILE_BYTES = 512 * 1024;
+
+/** 能放上页面的文件种类：扩展名 → 送给浏览器时的类型；binary = 只能经 from 拷来。 */
+export const PAGE_TYPES: Record<string, { mime: string; binary?: true }> = {
+  '.html': { mime: 'text/html; charset=utf-8' },
+  '.md': { mime: 'text/markdown; charset=utf-8' },
+  '.css': { mime: 'text/css; charset=utf-8' },
+  '.js': { mime: 'text/javascript; charset=utf-8' },
+  '.mjs': { mime: 'text/javascript; charset=utf-8' },
+  '.json': { mime: 'application/json; charset=utf-8' },
+  '.svg': { mime: 'image/svg+xml; charset=utf-8' },
+  '.txt': { mime: 'text/plain; charset=utf-8' },
+  '.csv': { mime: 'text/csv; charset=utf-8' },
+  '.png': { mime: 'image/png', binary: true },
+  '.jpg': { mime: 'image/jpeg', binary: true },
+  '.jpeg': { mime: 'image/jpeg', binary: true },
+  '.gif': { mime: 'image/gif', binary: true },
+  '.webp': { mime: 'image/webp', binary: true },
+};
+
+export function pageExt(path: string): string {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot <= 0 ? '' : base.slice(dot).toLowerCase();
+}
+
+/** 检查并规整一个页面路径（相对、用 /、没有 .. 与点开头的段、扩展名认得）；不行返回 { error }。 */
+export function checkPagePath(raw: string): string | { error: string } {
+  const p = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (p === '') return { error: 'path 不能是空的' };
+  if (p.startsWith('/')) return { error: `页面路径要写相对的（如 内容/受力.js）：${p}` };
+  const segs = p.split('/');
+  if (segs.some((s) => s === '' || s === '.' || s === '..' || s.startsWith('.'))) {
+    return { error: `页面路径里不能有空段、. 、.. 或点开头的段：${p}` };
+  }
+  if (p.length > 200) return { error: '路径太长' };
+  if (PAGE_TYPES[pageExt(p)] === undefined) {
+    return {
+      error: `不认识的文件种类：${p}。能用的：${Object.keys(PAGE_TYPES).join(' ')}`,
+    };
+  }
+  return p;
+}
+
+/** 底座给页面的颜色变量（跟界面的浅色 / 深色；提示词 loop-page.md、底座的阅读样式用这几个名字）。 */
+export const PAGE_COLORS = {
+  light: {
+    bg: '#fdfdfd',
+    fg: '#18181b',
+    muted: '#71717a',
+    border: '#e4e4e7',
+    accent: 'oklch(0.488 0.217 264)',
+  },
+  dark: {
+    bg: '#000000',
+    fg: '#f5f5f5',
+    muted: '#a3a3a3',
+    border: 'rgb(255 255 255 / 10%)',
+    accent: 'oklch(0.571 0.21 264)',
+  },
+};
+
+/** 学习者选中的几处交给模型时怎么写（很长只带开头和结尾；带前后几个字的写明在哪两段字中间）。 */
+export function quotesPrefix(qs: readonly MessageQuote[]): string {
+  if (qs.length === 0) return '';
+  const one = (q: MessageQuote): string => {
+    if (q.component !== undefined) return `组件「${q.component}」`;
+    const t = q.text ?? '';
+    const shown = t.length > 300 ? `${t.slice(0, 160)}……${t.slice(-100)}` : t;
+    const where =
+      q.before !== undefined || q.after !== undefined
+        ? `（前面是“${q.before ?? ''}”，后面是“${q.after ?? ''}”）`
+        : '';
+    const at =
+      q.block !== undefined
+        ? `块 ${q.block}${q.version !== undefined ? `（他看到的是第 ${String(q.version)} 版）` : ''}里的这段`
+        : q.file !== undefined
+          ? `页面 ${q.file} 里的这段`
+          : q.line !== undefined
+            ? `第 ${String(q.line)} 行里的这段`
+            : '这段';
+    return `${at}：\n「${shown}」${where}`;
+  };
+  if (qs.length === 1 && qs[0] !== undefined) return `学习者选中了${one(qs[0])}\n\n`;
+  return `学习者选中了 ${String(qs.length)} 处：\n${qs.map((q, i) => `${String(i + 1)}. ${one(q)}`).join('\n')}\n\n`;
+}
 
 /** 页面工具的名字（英文，接口只认英文）。 */
 export const BLOCK_TOOLS = { page: 'page', read: 'page_read' } as const;
@@ -31,12 +110,12 @@ export const PAGE_ROOT_NAME = 'page';
 
 export type BlockKind = 'md' | 'html' | 'image' | 'group' | 'learner';
 
-/** 这次学习的页面按块走（新开的 blocks；旧的 env 也是：没换用前从旧记录换算）。 */
+/** 这次学习的页面按块走。 */
 export function isPageLoop(page: SessionOpened['page']): boolean {
-  return page === 'env' || page === 'blocks';
+  return page === 'blocks';
 }
 
-/** 一块的一版内容：按指纹存的，或直接是文字（旧页面里它直接写的话、学习者整理过的话）。 */
+/** 一块的一版内容：按指纹存的，或直接是文字（学习者整理过的话等）。 */
 export interface BlockContent {
   hash?: string;
   text?: string;
@@ -146,6 +225,18 @@ function detach(s: PageState, id: string): void {
   if (s.cursor.parent === b.parent && s.cursor.after === id) s.cursor.after = list[i - 1] ?? null;
 }
 
+function removeBlock(s: PageState, id: string): void {
+  const b = s.blocks.get(id);
+  if (b === undefined) return;
+  if (within(s, s.cursor.parent, id)) {
+    const list = childrenOf(s, b.parent);
+    const i = list.indexOf(id);
+    s.cursor = { ...s.cursor, parent: b.parent, after: i > 0 ? (list[i - 1] ?? null) : null };
+  }
+  detach(s, id);
+  b.removed = true;
+}
+
 function attach(s: PageState, id: string, pos: PagePos): void {
   const b = s.blocks.get(id);
   if (b === undefined) return;
@@ -218,8 +309,7 @@ export function applyOp(s: PageState, op: PageOp, line: number): void {
     case 'remove': {
       const b = s.blocks.get(op.id);
       if (b === undefined) return;
-      detach(s, op.id);
-      b.removed = true;
+      removeBlock(s, op.id);
       if (op.into !== undefined) b.into = op.into;
       b.line = line;
       return;
@@ -315,34 +405,16 @@ function learnerSays(
   s.cursor = { parent, after: id, anchor: id };
 }
 
-/**
- * 按行号重放：until 之前（不含）的页面。env 开的旧学习在 page_contract 之前从旧记录（W23 / W25 的页面文件与页面上的表）
- * 换算成块：他的话、它直接写的话、放在表里的内容文件各成一块，名字沿用旧名（对话/58.md、内容/受力.md、L57），其他页面
- * 文件留作辅助文件。
- */
+/** 按行号重放：until 之前（不含）的页面。非块页面会话返回空页面。 */
 export function pageState(records: NumberedRecord[], until = Infinity): PageState {
   const opened = records[0]?.record;
-  const page = opened?.type === 'session_opened' ? opened.page : undefined;
-  let contract = page === 'blocks' ? 0 : Infinity;
-  if (page === 'env') {
-    for (const { line, record: r } of records) {
-      if (r.type === 'page_contract') {
-        contract = line;
-        break;
-      }
-    }
-  }
-  const legacyEnd = Math.min(contract, until);
-  let s = page === 'env' ? fromLegacy(records.filter((r) => r.line < legacyEnd)) : emptyPage();
-  if (contract >= until) return s;
-  const r = new PageReplay(s, page === 'blocks');
+  if (opened?.type !== 'session_opened' || !isPageLoop(opened.page)) return emptyPage();
+  const r = new PageReplay(emptyPage(), true);
   for (const x of records) {
-    if (x.line <= contract) continue;
     if (x.line >= until) break;
     r.apply(x.line, x.record);
   }
-  s = r.state;
-  return s;
+  return r.state;
 }
 
 /** 一条一条施加正本记录（改动标记要在每一步之间看位置）。 */
@@ -415,8 +487,7 @@ export class PageReplay {
         // 改之前那半截回答不再显示
         for (const x of [...s.blocks.values()]) {
           if (x.created > r.line && x.kind !== 'learner' && x.removed !== true) {
-            detach(s, x.id);
-            x.removed = true;
+            removeBlock(s, x.id);
           }
         }
         if (b !== undefined) s.cursor = { parent: b.parent, after: b.id, anchor: b.id };
@@ -429,71 +500,6 @@ export class PageReplay {
         return;
     }
   }
-}
-
-/** 旧页面（W23 / W25）换成块。 */
-function fromLegacy(records: NumberedRecord[]): PageState {
-  const s = emptyPage();
-  const files = pageFiles(records);
-  const flow = pageFlow(records);
-  const used = new Set<string>();
-  const add = (b: Omit<Block, 'version' | 'versions' | 'parent' | 'children'>) => {
-    s.blocks.set(b.id, {
-      ...b,
-      version: 1,
-      versions: [{ ...b.content, line: b.created }],
-      parent: '',
-      children: [],
-    });
-    s.root.push(b.id);
-  };
-  for (const it of flow.items) {
-    if (it.kind === 'learner') {
-      add({
-        id: it.name,
-        kind: 'learner',
-        content: it.tidied !== undefined ? { text: it.tidied } : {},
-        created: it.line,
-        line: it.line,
-        learner: {
-          line: it.line,
-          at: records.find((r) => r.line === it.line)?.record.at ?? '',
-          original: it.text,
-          ...(it.quotes !== undefined ? { quotes: it.quotes } : {}),
-          ...(it.images !== undefined ? { images: it.images } : {}),
-          ...(it.op !== undefined ? { op: it.op } : {}),
-        },
-      });
-      continue;
-    }
-    const f = files.get(it.path);
-    used.add(it.path);
-    if (it.kind === 'say') {
-      add({
-        id: it.name,
-        kind: 'md',
-        content: it.file && f !== undefined ? { hash: f.hash } : { text: it.text },
-        created: it.line,
-        line: f?.line ?? it.line,
-      });
-      continue;
-    }
-    if (f === undefined) continue;
-    const shape = flowShape(it.path);
-    add({
-      id: it.name,
-      kind: shape === 'include' ? 'html' : shape === 'img' ? 'image' : 'md',
-      content: { hash: f.hash, ...(shape === 'img' ? { ext: pageExt(it.path) } : {}) },
-      created: it.line,
-      line: f.line,
-    });
-  }
-  for (const [path, f] of files) {
-    if (path === PAGE_ENTRY || used.has(path)) continue;
-    s.assets.set(path, { hash: f.hash, line: f.line });
-  }
-  s.cursor = { parent: '', after: s.root.at(-1) ?? null };
-  return s;
 }
 
 /** 学习者最后一次说话（或做了要回应的操作、改了刚发的话）在哪一行；没有 = 0。 */
@@ -602,24 +608,17 @@ export interface PageChanges {
 
 /** 学习者上次说话之后模型改过、挪过、放到别处的块（这一轮的回应本身不标）与拿掉的块。 */
 export function pageChanges(records: NumberedRecord[]): PageChanges {
-  const from = lastLearnerLine(records);
-  const before = pageState(records, from + 1);
-  const was = (id: string) => onPage(before, id);
   const opened = records[0]?.record;
-  const page = opened?.type === 'session_opened' ? opened.page : undefined;
-  let contract = page === 'blocks' ? 0 : Infinity;
-  for (const { line, record: r } of records)
-    if (r.type === 'page_contract') {
-      contract = line;
-      break;
-    }
   const marks = new Map<string, PageMark>();
   const gone = new Map<string, PageGone>();
   const reply = new Set<string>();
-  // 还没换用块的旧学习不标；换用那一轮从换用后的样子算起
-  if (contract === Infinity) return { marks: [], gone: [], reply };
-  const start = Math.max(from, contract);
-  const replay = new PageReplay(pageState(records, start + 1), page === 'blocks' && start === 0);
+  if (opened?.type !== 'session_opened' || !isPageLoop(opened.page)) {
+    return { marks: [], gone: [], reply };
+  }
+  const from = lastLearnerLine(records);
+  const before = pageState(records, from + 1);
+  const was = (id: string) => onPage(before, id);
+  const replay = new PageReplay(pageState(records, from + 1), from === 0);
   const s = replay.state;
   const what = (id: string) => {
     const b = s.blocks.get(id);
@@ -631,7 +630,7 @@ export function pageChanges(records: NumberedRecord[]): PageChanges {
     return b.title ?? id;
   };
   for (const { line, record: r } of records) {
-    if (line <= start) continue;
+    if (line <= from) continue;
     if (r.type !== 'page_ops') {
       replay.apply(line, r);
       continue;
@@ -710,7 +709,7 @@ export function pageChanges(records: NumberedRecord[]): PageChanges {
 
 function beforeOf(s: PageState, id: string): { before?: BlockContent } {
   const b = s.blocks.get(id);
-  if (b === undefined) return {};
+  if (b === undefined || (b.kind !== 'md' && b.kind !== 'learner')) return {};
   if (b.learner !== undefined && b.content.hash === undefined && b.content.text === undefined) {
     return { before: { text: b.learner.original } };
   }

@@ -3,29 +3,24 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type {
-  ConnectionInput,
-  ConnectionView,
-  Engine,
-  ModelChoice,
-} from '../../shared/model-settings.ts';
+import type { ConnectionInput, ConnectionView, ModelChoice } from '../../shared/model-settings.ts';
 
 export interface ApiConnection {
   baseUrl: string;
   apiKey: string;
 }
+
 const connection = z.object({
   mode: z.enum(['login', 'api']),
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),
   revision: z.string(),
 });
-// pi 不走这里的地址与 Key（读 pi 自己的配置），只留一份登录方式的占位，让各内核的连接表齐全。
+
 const fileSchema = z.object({
-  claude: connection,
-  codex: connection,
-  pi: connection.default({ mode: 'login', revision: 'login' }),
+  claude: connection.default({ mode: 'login', revision: 'login' }),
 });
+
 export const connectionInput = z
   .object({
     mode: z.enum(['login', 'api']),
@@ -35,11 +30,8 @@ export const connectionInput = z
     revision: z.string(),
   })
   .strict();
-export const API_EFFORTS: Record<Engine, string[]> = {
-  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
-  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
-  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-};
+
+export const API_EFFORTS: string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export class ApiConnections {
   private readonly file: string;
@@ -48,18 +40,14 @@ export class ApiConnections {
     this.file = join(root, 'model-connections.json');
     this.state = existsSync(this.file)
       ? fileSchema.parse(JSON.parse(readFileSync(this.file, 'utf8')) as unknown)
-      : {
-          claude: { mode: 'login', revision: 'login' },
-          codex: { mode: 'login', revision: 'login' },
-          pi: { mode: 'login', revision: 'login' },
-        };
+      : { claude: { mode: 'login', revision: 'login' } };
   }
-  view(engine: Engine): ConnectionView {
-    const c = this.state[engine];
+  view(): ConnectionView {
+    const c = this.state.claude;
     return { mode: c.mode, baseUrl: c.baseUrl ?? '', keySet: !!c.apiKey, revision: c.revision };
   }
-  scope(engine: Engine): string | undefined {
-    const c = this.state[engine];
+  scope(): string | undefined {
+    const c = this.state.claude;
     return c.mode === 'api'
       ? `api:${createHash('sha256')
           .update(c.baseUrl ?? '')
@@ -67,30 +55,28 @@ export class ApiConnections {
           .slice(0, 24)}`
       : undefined;
   }
-  api(engine: Engine): ApiConnection | undefined {
-    const c = this.state[engine];
+  api(): ApiConnection | undefined {
+    const c = this.state.claude;
     if (c.mode !== 'api') return undefined;
     if (!c.baseUrl || !c.apiKey) throw new Error('请先在设置里填写 API URL 和 Key');
     return { baseUrl: c.baseUrl, apiKey: c.apiKey };
   }
-  save(engine: Engine, input: ConnectionInput): void {
-    if (engine === 'pi' && input.mode === 'api')
-      throw new Error('pi 的 Key 在 pi 里配（终端运行 pi，用 /login）');
-    const old = this.state[engine];
+  save(input: ConnectionInput): void {
+    const old = this.state.claude;
     if (input.revision !== old.revision) throw new Error('连接配置已改变，请刷新设置后重试');
     const next: z.infer<typeof connection> =
       input.clear === true
         ? { mode: 'login', revision: randomUUID() }
         : { ...old, mode: input.mode, revision: randomUUID() };
     if (input.clear !== true) {
-      if (input.baseUrl !== undefined) next.baseUrl = normalizeUrl(input.baseUrl, engine);
+      if (input.baseUrl !== undefined) next.baseUrl = normalizeUrl(input.baseUrl);
       if (input.apiKey?.trim()) next.apiKey = input.apiKey.trim();
       if (next.mode === 'api' && (!next.baseUrl || !next.apiKey))
         throw new Error('API 方式需要填写 API URL 和 Key');
       if (old.baseUrl && old.baseUrl !== next.baseUrl && !input.apiKey?.trim())
         throw new Error('API URL 已改变，请填写这个地址对应的 Key');
     }
-    const state = { ...this.state, [engine]: next };
+    const state = { claude: next };
     const temporary = `${this.file}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
     renameSync(temporary, this.file);
@@ -98,7 +84,7 @@ export class ApiConnections {
   }
 }
 
-function normalizeUrl(raw: string, engine: Engine): string {
+function normalizeUrl(raw: string): string {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -113,27 +99,23 @@ function normalizeUrl(raw: string, engine: Engine): string {
     url.hash
   )
     throw new Error('API URL 需为 HTTP(S) 地址，不包含账号、查询参数或片段');
-  let path = url.pathname.replace(/\/+$/, '');
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '');
   if (/\/(responses|messages|chat\/completions)$/.test(path))
-    throw new Error('请填写 API 基础地址，不要包含 /responses、/messages 或 /chat/completions');
-  if (engine === 'claude') path = path.replace(/\/v1$/, '');
+    throw new Error('请填写 API 基础地址，不要包含 /messages 等接口路径');
   return `${url.origin}${path}`;
 }
 
-export async function apiModels(engine: Engine, api: ApiConnection): Promise<ModelChoice[]> {
-  const suffix = engine === 'claude' ? '/v1/models' : '/models';
-  const headers: Record<string, string> =
-    engine === 'claude'
-      ? { 'x-api-key': api.apiKey, 'anthropic-version': '2023-06-01' }
-      : { authorization: `Bearer ${api.apiKey}` };
+export async function apiModels(api: ApiConnection): Promise<ModelChoice[]> {
+  const headers: Record<string, string> = {
+    'x-api-key': api.apiKey,
+    'anthropic-version': '2023-06-01',
+  };
   const models: ModelChoice[] = [];
   let after: string | undefined;
   for (let page = 0; page < 20; page++) {
-    const url = new URL(api.baseUrl + suffix);
-    if (engine === 'claude') {
-      url.searchParams.set('limit', '100');
-      if (after !== undefined) url.searchParams.set('after_id', after);
-    }
+    const url = new URL(`${api.baseUrl}/v1/models`);
+    url.searchParams.set('limit', '100');
+    if (after !== undefined) url.searchParams.set('after_id', after);
     let response: Response;
     try {
       response = await fetch(url, {
@@ -166,16 +148,10 @@ export async function apiModels(engine: Engine, api: ApiConnection): Promise<Mod
       ...result.data.map((m) => ({
         id: m.id,
         label: m.display_name ?? m.id,
-        efforts: API_EFFORTS[engine],
+        efforts: API_EFFORTS,
       })),
     );
-    if (
-      engine !== 'claude' ||
-      result.has_more !== true ||
-      !result.last_id ||
-      result.last_id === after
-    )
-      break;
+    if (result.has_more !== true || !result.last_id || result.last_id === after) break;
     after = result.last_id;
   }
   return [...new Map(models.map((m) => [m.id, m])).values()];

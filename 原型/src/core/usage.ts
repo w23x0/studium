@@ -1,12 +1,11 @@
 // W14 §4 使用情况面板：本项目各会话的 token，打开面板时从正本现算（不缓存、不写正本）。
 // 输入、缓存写入、缓存读取取 model_raw 里助手消息的 usage（同一条消息一个内容块一行，按消息 id 去重）；
 // 输出取 context_used.output 按轮加总，算给那一轮的模型（model_raw 里的 output_tokens 只是流式开头的数）。
-// Codex 已在适配器归一：使用 context_used.parts，不把 app-server 事件当成 Claude 消息。
 import type { SessionSummary } from '../shared/protocol.ts';
 import type { NumberedRecord } from '../shared/records.ts';
+import { projectIn } from '../shared/threads.ts';
 import type { TokenParts, UsageModelColumn, UsageResponse, UsageThread } from '../shared/usage.ts';
 import { tokenTotal } from '../shared/usage.ts';
-import { projectIn } from './cross-notes.ts';
 
 export interface UsageDeps {
   listSessions: () => SessionSummary[];

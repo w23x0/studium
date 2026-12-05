@@ -59,16 +59,12 @@ export async function runBrowser(client: Client): Promise<void> {
   const onEvent = async (e: ServerEvent): Promise<void> => {
     if (e.type === 'record' && e.record.type === 'session_opened') {
       const r = e.record;
-      known.set(r.sessionId, r.kind === 'loop' && (r.page === 'env' || r.page === 'blocks'));
+      known.set(r.sessionId, r.kind === 'loop' && r.page === 'blocks');
       if (known.get(r.sessionId) === true) await open(r.sessionId);
       return;
     }
     if (e.type === 'running' && e.running) await open(e.sessionId);
-    else if (
-      e.type === 'record' &&
-      (e.record.type === 'page_change' || e.record.type === 'page_ops')
-    )
-      await open(e.sessionId);
+    else if (e.type === 'record' && e.record.type === 'page_ops') await open(e.sessionId);
   };
 
   // 起来时正在跑的学习对话先开上

@@ -9,12 +9,9 @@ export function isVisibleActivity(record: LogRecord): boolean {
     case 'assistant_message':
     case 'message_edited':
     case 'message_reaction':
-    case 'message_tidied':
-    case 'component_version':
       return true;
     case 'component_action':
       return record.state !== true;
-    case 'page_change':
     case 'page_ops':
       return record.by === 'model';
     default:

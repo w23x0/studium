@@ -18,16 +18,12 @@ import { useModelSettings } from './use-model-settings.ts';
 
 const EFFORT: Record<string, string> = {
   default: '自动',
-  none: '不思考',
-  off: '不思考',
-  minimal: '最低',
   low: '低',
   medium: '中',
   high: '高',
   xhigh: '很高',
   max: '最高',
 };
-const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', pi: 'pi' } as const;
 
 export function ConversationControls({ sessionId }: { sessionId: string }) {
   const read = useCallback(() => api.conversationModel(sessionId), [sessionId]);
@@ -41,7 +37,7 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
     setSaving(true);
     setSaveError('');
     try {
-      await api.setConversationModel(sessionId, data.engine, selection, data.connection.revision);
+      await api.setConversationModel(sessionId, selection, data.connection.revision);
       setEditingModel(false);
       await reload();
     } catch (e) {
@@ -71,7 +67,7 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
   const effort = data.selection.effort ?? 'default';
   const apiMode = data.connection.mode === 'api';
   const efforts = apiMode ? data.efforts : (selected?.efforts ?? []);
-  const label = selected?.label ?? data.current?.model ?? (model || ENGINE_LABEL[data.engine]);
+  const label = selected?.label ?? data.current?.model ?? (model || 'Claude');
   const problem = saveError || error || data.error;
   return (
     <div
@@ -95,9 +91,7 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
           <ChevronDownIcon className="size-3 shrink-0 opacity-70" />
         </MenuTrigger>
         <MenuContent side="top" align="start" className="min-w-60">
-          <MenuLabel>
-            {ENGINE_LABEL[data.engine]} · 当前实际：{data.current?.model ?? '尚未运行'}
-          </MenuLabel>
+          <MenuLabel>Claude · 当前实际：{data.current?.model ?? '尚未运行'}</MenuLabel>
           {data.models.length > 0 && (
             <MenuRadioGroup
               value={model}
@@ -163,9 +157,7 @@ export function ConversationControls({ sessionId }: { sessionId: string }) {
         </MenuContent>
       </Menu>
       {data.pending && (
-        <span className="text-muted-foreground truncate">
-          已换成 {ENGINE_LABEL[data.engine]}，下一轮生效
-        </span>
+        <span className="text-muted-foreground truncate">已更改模型设置，下一轮生效</span>
       )}
       {problem && (
         <span

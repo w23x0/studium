@@ -82,11 +82,7 @@ export function processSummary(g: ProcessGroup): { thoughts: number; steps: numb
 /** 模型原始消息里要显示的：思考概要；联网（它们不走沙盒动作，只在这里看得到）。 */
 function rawItems(payload: unknown): ProcessItem[] {
   if (typeof payload !== 'object' || payload === null) return [];
-  // pi 把完整消息包在 message_end.message；流式思考结束后仍须从正本保留到过程记录。
-  const event = payload as { type?: unknown; message?: unknown };
-  const message = event.type === 'message_end' ? event.message : payload;
-  if (typeof message !== 'object' || message === null) return [];
-  const p = message as { role?: unknown; content?: unknown };
+  const p = payload as { role?: unknown; content?: unknown };
   if (p.role !== 'assistant' || !Array.isArray(p.content)) return [];
   const out: ProcessItem[] = [];
   for (const block of p.content as Record<string, unknown>[]) {
@@ -107,44 +103,11 @@ function rawItems(payload: unknown): ProcessItem[] {
 
 function toolStep(name: string, args: unknown): string | undefined {
   const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
-  const label = str(a.name) !== '' ? `「${str(a.name)}」` : '';
   switch (name) {
     case 'set_title':
       return undefined;
-    case 'put_component':
-      return `做组件${label}`;
-    case 'edit_component':
-      return `改组件${label}`;
-    case 'reuse_component':
-      return `拿来以前的组件${label}`;
-    case 'edit_page':
-    case 'move_on_page':
-    case 'remove_from_page':
-    case 'bring_back':
-      return '改页面';
-    case 'read_page':
-      return '看页面';
-    // 标准学习环境（W23）
     case 'page_read':
-      return str(a.path) !== '' ? `看页面：${str(a.path)}` : '看页面';
-    case 'page_write':
-      return `写页面：${str(a.path)}`;
-    case 'page_edit': {
-      const paths = Array.isArray(a.edits)
-        ? [
-            ...new Set(
-              (a.edits as Record<string, unknown>[]).map((e) => str(e.path)).filter(Boolean),
-            ),
-          ]
-        : [];
-      return `改页面：${paths.join('、')}`;
-    }
-    case 'page_delete':
-      return `删页面上的：${str(a.path)}`;
-    case 'tidy_message':
-      return '整理你说的话';
-    // note_down 是 W22 前的跨次记录，旧原文里有
-    case 'note_down':
+      return str(a.id) !== '' ? `看页面：${str(a.id)}` : '看页面';
     case 'note_memory':
       return `记一笔：${oneLine(str(a.text))}`;
     case 'message_coordinator':

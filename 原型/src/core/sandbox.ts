@@ -10,7 +10,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NumberedRecord } from '../shared/records.ts';
 import type { Import, Learning } from '../shared/protocol-learned.ts';
-import { oldTalks } from './goal.ts';
 import type { Hub } from './hub.ts';
 import { NotFoundError } from './hub.ts';
 import type { Learned } from './learned.ts';
@@ -50,77 +49,45 @@ const RO = {
   images: '发话图片',
   learned: '学过的记录',
   main: '主对话.md',
-  /** 旧数据：W20 前单开的谈方向对话（有才放）。 */
-  talks: '谈方向',
   /** 学习者记忆（W22）：链接到 `<数据>/memory/当前/`，随时是最新的。 */
   memory: '记忆',
-  /** 旧数据：W22 前的跨次记录（本项目有才放）。 */
-  oldNotes: '旧跨次记录.md',
   instructions: '项目说明.md',
-  /** 旧数据：W20 前谈方向定下的方向（有才放）。 */
-  goal: '方向.md',
   materials: '资料',
 } as const;
 
 /** 资料目录在 只读/资料/ 下的文件名。 */
 const MATERIAL_INDEX = '目录.md';
 
-/** 对话原文的格式（renderTranscript 的写法），只读区说明里写一句事实（W16）；有旧的谈方向对话才提它。 */
-function transcriptFormat(talks: boolean): string {
-  const talk = talks ? '、旧的谈方向' : '';
-  return `对话原文（本次对话、以往的学习、主对话${talk}）每条以 \`L行号 谁（年-月-日 时:分）：\` 开头，一条有多行时续行缩进 6 个空格；行号就是引用地址（引用写 会话id:L行号）。谁 = 学习者 / 教学 / 主对话${talks ? ' / 谈方向' : ''} / 程序 / 某某发来、回话。学习者自己说的、做的只在 \`学习者（\` 开头的行（例：只看他说过的话，grep '学习者（' 文件；多行的话只出第一行）；\`整理（\` 开头的是学习对话对他某一行话的整理，不是原话。`;
-}
+const TRANSCRIPT_FORMAT =
+  "对话原文（本次对话、以往的学习、主对话）每条以 `L行号 谁（年-月-日 时:分）：` 开头，一条有多行时续行缩进 6 个空格；行号就是引用地址（引用写 会话id:L行号）。谁 = 学习者 / 教学 / 主对话 / 程序 / 某某发来、回话。学习者自己说的、做的只在 `学习者（` 开头的行（例：只看他说过的话，grep '学习者（' 文件；多行的话只出第一行）。";
 
-/** 只读区里有没有旧数据的几项（W20 前单开的谈方向对话、谈定的方向，W22 前的跨次记录）；新项目都没有。 */
-interface OldItems {
-  talks: boolean;
-  goal: boolean;
-  notes: boolean;
-}
-
-/** 开场只给目录入口；完整格式与旧数据说明留在 只读/说明.md，按需读。 */
+/** 开场只给目录入口；完整格式见 只读/说明.md，按需读。 */
 export function describeSandbox(sb: SandboxSpec): string {
-  const root = sb.readOnly.find((e) => e.name === '')?.path ?? '只读';
   const materials = sb.readOnly.filter((e) => e.name.startsWith(`${RO.materials}/`)).length;
-  const old = [RO.talks, RO.goal, RO.oldNotes].filter((p) => existsSync(join(root, p)));
   return [
     '当前目录是可写工作区；只读/ 每轮刷新，完整目录与原文格式见 只读/说明.md。',
     '- 只读/本次对话.md、主对话.md：原文，保留行号。',
     '- 只读/学过的记录/索引.md：全部项目的学习原文与页面；外部导入.md：别处的学习痕迹。',
     '- 只读/记忆/：全局索引、认识/、经历/；只读/项目说明.md：本项目长期要求。',
     `- 只读/资料/目录.md：本项目可读资料 ${String(materials)} 份。`,
-    ...(old.length > 0 ? [`- 本项目另有旧记录：${old.join('、')}。来源与当前适用性需核对。`] : []),
   ].join('\n');
 }
 
-function guideText(root: string, materials: number, old: OldItems): string {
+function guideText(root: string, materials: number): string {
   return [
     `只读区：程序准备的，每轮刷新，写不进去。当前目录是你的工作区（可写，你自己的草稿）；只读区在工作区里就是 只读/（完整路径 ${root}），下面的路径都从 只读/ 起。`,
     `- 只读/${RO.guide} —— 这份说明`,
     `- 只读/${RO.self} —— 本次学习的对话原文（上下文压缩后按行号读回）`,
     `- 只读/${RO.images}/<会话 id>/ —— 发话附图的原件，具体文件路径在对应原话旁；只有已发送的图片，不包含草稿附件`,
-    `- 只读/${RO.learned}/ —— 以往的学习，按项目分目录，一次学习一个文件 <学习 id>-<标题>.md：头上是项目、状态、开始与最后活动时间，下面是整份对话原文；那次用过的组件最新一版在同目录的 <学习 id>-组件/（原文里写作 [[组件:名字]]），页面最后一版在 <学习 id>-页面/。索引.md 按项目列全部（本项目在最后），带最后活动时间、距今多久。外部导入.md 与 外部导入/ 是学习者在别处学过的（笔记、和别的 AI 的对话），未验证`,
+    `- 只读/${RO.learned}/ —— 以往的学习，按项目分目录，一次学习一个文件 <学习 id>-<标题>.md：头上是项目、状态、开始与最后活动时间，下面是整份对话原文；页面最后一版在同目录的 <学习 id>-页面/。索引.md 按项目列全部（本项目在最后），带最后活动时间、距今多久。外部导入.md 与 外部导入/ 是学习者在别处学过的（笔记、和别的 AI 的对话），未验证`,
     `- 只读/${RO.main} —— 本项目主对话的原文`,
-    ...(old.talks
-      ? [`- 只读/${RO.talks}/ —— 旧谈方向对话及程序复盘，一次一个文件；学习者原话与模型判断分别看`]
-      : []),
     `- 只读/${RO.memory}/ —— 学习者记忆（按人存，各项目共用，随时是最新的）：索引.md 是总索引（第一条消息里附过），认识/ 每项认识一个文件，经历/ 每次对话一条经历条目。对话中途要记学习者明说的长期要求，用 note_memory`,
-    ...(old.notes
-      ? [
-          `- 只读/${RO.oldNotes} —— 记忆接上前的模型记录，可能含转述和推断，需按出处核对（只追加维护修正）`,
-        ]
-      : []),
     `- 只读/${RO.instructions} —— 学习者写给这个项目的长期要求；与当场说的冲突时以当场说的为准`,
-    ...(old.goal
-      ? [
-          `- 只读/${RO.goal} —— 旧记录：以前谈方向时定下的方向（学成后能做什么、每块为什么学），带日期`,
-        ]
-      : []),
     materials > 0
       ? `- 只读/${RO.materials}/ —— 本项目能读的资料，共 ${String(materials)} 份：${MATERIAL_INDEX} 每份一行；正文在 只读/${RO.materials}/<资料id>/，按原目录`
       : `- 只读/${RO.materials}/ —— 这次没有可用的资料（缺资料依据）`,
     '',
-    transcriptFormat(old.talks),
+    TRANSCRIPT_FORMAT,
   ].join('\n');
 }
 
@@ -147,17 +114,11 @@ export interface SandboxDeps {
   scopeOf: (sessionId: string) => Promise<string[]>;
   /** 所属项目的项目说明（没写 = 空串）；后台整理不经这里拿（工单 W9 §4.6）。 */
   instructionsOf: (sessionId: string) => Promise<string>;
-  /** 旧数据：W20 前谈方向定下的方向（没有 = 空串；新项目都没有）。 */
-  oldGoal: (sessionId: string) => Promise<string>;
-  /** 旧数据：W22 前的跨次记录清单（本项目没有 = 空串）。 */
-  oldNotesOf: (sessionId: string) => Promise<string>;
   /** 学习者记忆的当前内容目录（W22）。 */
   memoryDir: string;
   /** 重写记忆的总索引（会话标题、最后活动会变）。 */
   refreshMemoryIndex: () => Promise<void>;
-  /** 一次学习里每个组件的最新一版（W16；名字 = 原文里 [[组件:名字]] 的名字；W12–W22 的竖流学习才有）。 */
-  components: (loopId: string) => Promise<{ name: string; html: string }[]>;
-  /** 标准学习环境开的学习（W23）：页面文件的最后一版。 */
+  /** 块页面学习的页面最后一版。 */
   pageFiles: (loopId: string) => Promise<{ path: string; bytes: Buffer }[]>;
   /** 会话所属的项目（主对话 id）；外部导入按它过滤（指向的资料本项目读得到才给，W11）。 */
   projectOf: (sessionId: string) => Promise<string | undefined>;
@@ -242,8 +203,8 @@ export class Sandboxes {
   }
 
   /**
-   * 每轮发给模型之前重写只读区（说明、本次对话、学过的记录、主对话、项目说明、记忆链接、资料目录；
-   * 旧数据有才放：谈方向、方向、旧跨次记录）。交回同一份资料范围对应的权限，供本轮连接采用。
+   * 每轮发给模型之前重写只读区（说明、本次对话、学过的记录、主对话、项目说明、记忆链接、资料目录）。
+   * 交回同一份资料范围对应的权限，供本轮连接采用。
    */
   async refreshLoop(loopId: string): Promise<SandboxSpec> {
     const ro = this.readOnlyRoot(loopId);
@@ -255,12 +216,6 @@ export class Sandboxes {
     const memoryLink = join(this.workdir(loopId), '记忆');
     const target = await linkTarget(memoryLink);
     if (target !== undefined && !existsSync(target)) await rm(memoryLink, { force: true });
-    // 以前的摆法留下的：资料目录曾在 只读/资料目录.md（W16 前）；教学工具 W19 撤掉；附图 11-06 撤掉
-    await rm(join(ro, '资料目录.md'), { force: true });
-    await rm(join(ro, '教学工具'), { recursive: true, force: true });
-    await rm(join(ro, '附图'), { recursive: true, force: true });
-    // W22 前的 只读/跨次记录.md（改成记忆，旧条目有才放 旧跨次记录.md）
-    await rm(join(ro, '跨次记录.md'), { force: true });
     // 记忆：链接到当前内容（只删链接本身）
     await this.o.refreshMemoryIndex();
     await rm(join(ro, RO.memory), { recursive: true, force: true });
@@ -271,32 +226,18 @@ export class Sandboxes {
     await writeDir(join(ro, RO.images), await this.imageFiles(loopId, records));
     await writeFile(join(ro, RO.self), this.render(records, '教学'), 'utf8');
     await writeFile(join(ro, RO.main), await this.mainChatText(project), 'utf8');
-    // 旧数据（W20 前单开的谈方向）：有才放，没有就拿掉（W20 前的只读区里可能留着空的）
-    const talks = await this.talkFiles(project);
-    if (talks.length > 0) await writeDir(join(ro, RO.talks), talks);
-    else await rm(join(ro, RO.talks), { recursive: true, force: true });
-    const goal = await this.o.oldGoal(loopId);
-    if (goal !== '') await writeFile(join(ro, RO.goal), `# 方向（旧记录）\n\n${goal}\n`, 'utf8');
-    else await rm(join(ro, RO.goal), { force: true });
     const instructions = await this.o.instructionsOf(loopId);
     await writeFile(
       join(ro, RO.instructions),
       `# 项目说明（学习者明确的长期要求；与当场说的冲突以当场为准）\n\n${instructions !== '' ? instructions : '（学习者还没写）'}\n`,
       'utf8',
     );
-    const oldNotes = await this.o.oldNotesOf(loopId);
-    if (oldNotes !== '') await writeFile(join(ro, RO.oldNotes), `${oldNotes}\n`, 'utf8');
-    else await rm(join(ro, RO.oldNotes), { force: true });
     const ids = await this.o.scopeOf(loopId);
     const materialPaths = await Promise.all(
       ids.map(async (id) => ({ id, path: await this.o.materials.bodyDir(id) })),
     );
     await this.writeMaterials(materialPaths, join(ro, RO.materials));
-    await writeFile(
-      join(ro, RO.guide),
-      `${guideText(ro, ids.length, { talks: talks.length > 0, goal: goal !== '', notes: oldNotes !== '' })}\n`,
-      'utf8',
-    );
+    await writeFile(join(ro, RO.guide), `${guideText(ro, ids.length)}\n`, 'utf8');
     return {
       workdir: this.workdir(loopId),
       readOnly: [
@@ -412,7 +353,7 @@ export class Sandboxes {
   }
 
   /**
-   * 只读/学过的记录/：按项目分目录，一次学习一个文件（头 + 整份原文）与它的组件；索引.md 按项目分组（本项目在最后）；
+   * 只读/学过的记录/：按项目分目录，一次学习一个文件（头 + 整份原文）与它的页面最后一版；索引.md 按项目分组（本项目在最后）；
    * 外部导入.md 列条目，笔记与对话记录的 md 放 外部导入/<导入 id>.md。
    * `exclude` = 本次（本次学习不进“学过的记录”）；`project` = 本项目（外部导入只给它读得到的；不给 = 不列外部导入）。
    */
@@ -423,26 +364,12 @@ export class Sandboxes {
     const entries = (await this.learnedLayout()).filter((e) => e.l.loopId !== exclude);
     const files: { name: string; text: string | Buffer }[] = [];
     for (const e of entries) {
-      const components = await this.o.components(e.l.loopId);
-      const compDir = `${e.l.loopId}-组件`;
-      const used = new Set<string>();
-      const comps = components.map((c) => {
-        let file = `${safeName(c.name) || 'component'}.html`;
-        while (used.has(file)) file = `_${file}`;
-        used.add(file);
-        return { ...c, file };
-      });
       const page = await this.o.pageFiles(e.l.loopId);
       const pageDir = `${e.l.loopId}-页面`;
       files.push({
         name: `${e.dir}/${e.base}.md`,
-        text: await this.learningText(
-          e,
-          comps.map((c) => ({ name: c.name, path: `${compDir}/${c.file}` })),
-          page.length > 0 ? pageDir : undefined,
-        ),
+        text: await this.learningText(e, page.length > 0 ? pageDir : undefined),
       });
-      for (const c of comps) files.push({ name: `${e.dir}/${compDir}/${c.file}`, text: c.html });
       for (const f of page) files.push({ name: `${e.dir}/${pageDir}/${f.path}`, text: f.bytes });
     }
     files.push({ name: '索引.md', text: this.indexText(entries, project) });
@@ -483,12 +410,8 @@ export class Sandboxes {
     return lines.join('\n');
   }
 
-  /** 一次学习一个文件：头（项目、状态、时间、组件在哪）+ 整份原文。 */
-  private async learningText(
-    e: LearnedEntry,
-    components: { name: string; path: string }[],
-    pageDir?: string,
-  ): Promise<string> {
+  /** 一次学习一个文件：头（项目、状态、时间、页面在哪）+ 整份原文。 */
+  private async learningText(e: LearnedEntry, pageDir?: string): Promise<string> {
     const l = e.l;
     const projectTitle =
       e.project === undefined
@@ -503,14 +426,9 @@ export class Sandboxes {
       `- 项目：${projectTitle}`,
       `- 状态：${l.status}；开始 ${localMinute(l.openedAt)}；最后活动 ${localMinute(e.lastAt)}${l.endedAt !== undefined ? `；结束 ${localMinute(l.endedAt)}` : ''}`,
     ];
-    if (components.length > 0) {
-      lines.push(
-        `- 组件最新一版：${components.map((c) => `[[组件:${c.name}]] → ${c.path}`).join('；')}`,
-      );
-    }
     if (pageDir !== undefined) {
       lines.push(
-        `- 页面最后一版：同目录的 ${pageDir}/（入口 index.html；原文里的页面改动按时间记着，可用 page_write 的 from 拿来接着用）`,
+        `- 页面最后一版：同目录的 ${pageDir}/（大纲与各块内容；可用 page 工具的 from 拿来接着用）`,
       );
     }
     const text = await this.transcriptText(l.loopId);
@@ -534,24 +452,11 @@ export class Sandboxes {
     return `# 主对话「${title ?? ''}」${project}\n\n## 对话原文（引用写 ${project}:L行号）\n\n${text !== '' ? text : '（还没有对话）'}\n`;
   }
 
-  /** 只读/谈方向/（旧数据）：本项目 W20 前每次谈方向一个文件（头 + 原文）。 */
-  private async talkFiles(project: string | undefined): Promise<{ name: string; text: string }[]> {
-    if (project === undefined) return [];
-    return (await oldTalks(this.o.hub(), project)).map((s) => {
-      const title = safeName(s.title);
-      const text = this.render(s.records, s.purpose);
-      return {
-        name: `${title !== '' ? `${s.sessionId}-${title}` : s.sessionId}.md`,
-        text: `# ${s.purpose} ${s.sessionId}「${s.title}」\n\n- 开始 ${localMinute(s.openedAt)}；最后活动 ${localMinute(s.lastAt)}${s.purpose === '历史阶段复盘' ? '\n- 由旧程序发起，内含当时的模型判断；不等于与学习者谈定的方向。' : ''}\n\n## 对话原文（引用写 ${s.sessionId}:L行号）\n\n${text !== '' ? text : '（还没有对话）'}\n`,
-      };
-    });
-  }
-
   private async importsText(imports: Import[]): Promise<string> {
     if (imports.length === 0) return '# 外部导入\n\n（暂无）';
     const rows = await Promise.all(imports.map((x) => this.importText(x)));
     return [
-      '# 外部导入（学习者在别处学过的：笔记、和别的 AI 的对话；旧记录里还有以前谈方向时他说自己会的）',
+      '# 外部导入（学习者在别处学过的：笔记、和别的 AI 的对话）',
       '',
       '未验证：可以怀疑，学习里的证据优先，不算“已合上过”。笔记与对话记录的全文接成一份在 外部导入/<id>.md（每个文件前标 <!-- 文件：相对路径 -->），原目录在 只读/资料/<资料 id>/；对话记录里只有学习者说的、做的算他的，AI 讲的未经核对。',
       '',

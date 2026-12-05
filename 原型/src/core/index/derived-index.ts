@@ -83,9 +83,12 @@ export class DerivedIndex {
         this.db
           .prepare('UPDATE sessions SET mark = ?, last_at = ? WHERE session_id = ?')
           .run(mark, record.at, sessionId);
-      } else if (!(record.type === 'cross_note' && record.repair !== undefined)) {
-        // 维护旧记录不算学习活动，不把数天前的学习误标成刚发生。
-        this.touch(sessionId, record.at);
+      } else {
+        const raw = record as { type: string; repair?: unknown };
+        if (!(raw.type === 'cross_note' && raw.repair !== undefined)) {
+          // 维护旧记录不算学习活动，不把数天前的学习误标成刚发生。
+          this.touch(sessionId, record.at);
+        }
       }
     }
     if (isVisibleActivity(record)) {
@@ -150,19 +153,6 @@ export class DerivedIndex {
       .get(before, ...sessionIds) as { at: string | null } | undefined;
     return row?.at ?? undefined;
   }
-
-  /** 有某种记录的会话（旧跨次记录现算时只读这些会话的正本，W13 / W22）；学习者删掉的不算。 */
-  sessionsWith(type: LogRecord['type']): string[] {
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT r.session_id FROM records r JOIN sessions s ON s.session_id = r.session_id
-         WHERE r.type = ? AND r.session_id NOT IN (SELECT session_id FROM deleted)`,
-      )
-      .all(type) as { session_id: string }[];
-    return rows.map((r) => r.session_id);
-  }
-
-  /** 第一版检索：子串匹配（04「中文检索」先 grep）；删掉的讨论串不搜。 */
 
   indexedLines(sessionId: string): number {
     const row = this.db

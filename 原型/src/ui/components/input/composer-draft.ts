@@ -62,11 +62,13 @@ function parseDraft(value: unknown): DraftPart[] {
     } else if (part.type === 'quote' && part.quote !== null && typeof part.quote === 'object') {
       const raw = part.quote as Record<string, unknown>;
       const quote: MessageQuote = {};
-      for (const key of ['file', 'text', 'component', 'before', 'after'] as const) {
+      for (const key of ['file', 'block', 'text', 'component', 'before', 'after'] as const) {
         if (typeof raw[key] === 'string') quote[key] = raw[key];
       }
       if (typeof raw.line === 'number' && Number.isInteger(raw.line) && raw.line > 0)
         quote.line = raw.line;
+      if (typeof raw.version === 'number' && Number.isInteger(raw.version) && raw.version > 0)
+        quote.version = raw.version;
       if (quote.text !== undefined || quote.component !== undefined)
         parts.push({ type: 'quote', quote });
     }
@@ -182,6 +184,8 @@ export function sameQuote(a: MessageQuote, b: MessageQuote): boolean {
   return (
     a.component === b.component &&
     a.file === b.file &&
+    a.block === b.block &&
+    a.version === b.version &&
     a.line === b.line &&
     a.text === b.text &&
     a.before === b.before &&

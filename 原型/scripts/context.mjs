@@ -103,7 +103,7 @@ const reconstructed = () => {
   const base = promptAt(kind, opened.at);
   if (base === undefined) return undefined;
   if (kind !== 'loop') return base;
-  const part = promptAt(opened.page === 'stream' ? 'loop-stream' : 'loop-grid', opened.at);
+  const part = promptAt('loop-page', opened.at);
   return {
     rev: `${base.rev} / ${part?.rev ?? '?'}`,
     text: base.text.replace('{{页面}}', (part?.text ?? '').trim()),
@@ -248,7 +248,7 @@ for (const { line, r } of records) {
       event(r.at, line, `学习者删了「${r.title}」（${r.session}；下一条输入前面接一句）`);
       break;
     case 'model_raw': {
-      let p = r.payload ?? {};
+      const p = r.payload ?? {};
       if (p.type === 'claude_context_request' || p.type === 'claude_sdk_init') {
         block(
           'system',
@@ -259,60 +259,6 @@ for (const { line, r } of records) {
           line,
           body(JSON.stringify(p, null, 2), '原始记录'),
         );
-        break;
-      }
-      if (r.adapter === 'pi') {
-        if (p.type === 'pi_context') {
-          block(
-            'system',
-            'pi 实际系统提示与工具',
-            r.at,
-            line,
-            body(p.systemPrompt, '系统提示词') + body(JSON.stringify(p.tools, null, 2), '工具'),
-          );
-          break;
-        }
-        if (p.type === 'message_end') p = p.message ?? {};
-        else {
-          block(
-            'result',
-            `pi 事件：${p.type ?? '未知'}`,
-            r.at,
-            line,
-            body(JSON.stringify(p, null, 2), '原始事件'),
-          );
-          break;
-        }
-      }
-      if (r.adapter === 'codex-app-server') {
-        // Codex 交回的是 app-server 事件，不是完整底层 API 请求。保留原通知，已完成的 item 展示一次。
-        if (p.method === 'item/started') break;
-        const item = p.params?.item;
-        if (p.method === 'item/completed' && item?.type === 'agentMessage') {
-          block(
-            'model',
-            `Codex 的话（${item.phase ?? '未标阶段'}）`,
-            r.at,
-            line,
-            body(item.text, '话'),
-          );
-        } else if (p.method === 'item/completed' && item?.type === 'reasoning') {
-          block(
-            'model',
-            'Codex 返回的思考信息',
-            r.at,
-            line,
-            `<div class="think">${pre(JSON.stringify(item, null, 2))}</div>`,
-          );
-        } else {
-          block(
-            'result',
-            `Codex 事件：${p.method ?? '未知'}`,
-            r.at,
-            line,
-            body(JSON.stringify(p, null, 2), '原始事件（app-server 可见范围）'),
-          );
-        }
         break;
       }
       const content =

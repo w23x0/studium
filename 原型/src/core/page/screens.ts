@@ -1,27 +1,14 @@
-// 学习页（`docs/设计/会话/学习对话.md` §11）：标准学习环境（W23）的页面从正本重放（src/shared/page-env.ts），竖流旧学习的
-// 页面从正本算（src/shared/stream-page.ts）。这里只管学习者在页面 / 组件上的操作（攒着 / 等回应立刻推）、运行时报错、
-// 竖流组件在浏览器里试跑（只剩旧工具名单里用）、每轮附给主模型的事，以及更早的旧学习只读看时要的组件（每个组件最后一版）。
-import type {
-  ComponentManifest,
-  OldComponentsResponse,
-  PageTrialResult,
-} from '../../shared/screen.ts';
+// 学习页（`docs/设计/会话/学习对话.md` §11）：管学习者在页面 / 交互块上的操作（攒着 / 等回应立刻推）、运行时报错，
+// 以及每轮附给学习对话的事。
 import { localMinute } from '../../shared/time.ts';
 import type { Hub } from '../hub.ts';
-import type { PageStore } from './store.ts';
 
 /** 学习者连续的操作在这么久之内合成一条。 */
 const MERGE_MS = 4000;
-/** 试跑先等浏览器说一声收到了：这么久没人应 = 没开着界面（或手机切到后台），不等了，直接上（标“没试跑”）。 */
-const TRIAL_ACK_MS = 3000;
-/** 浏览器收到之后，等它交回试跑结果最多这么久（浏览器那边 8 秒没加载完自己算没过）。 */
-const TRIAL_WAIT_MS = 15_000;
 
 export interface ScreensDeps {
   hub: () => Hub;
-  store: PageStore;
   iso: () => string;
-  newId: (prefix: string) => string;
   /** 学习对话还开着（没结束）；不是就抛 BadRequestError。 */
   assertOpen: (loopId: string) => Promise<void>;
   badRequest: (message: string) => Error;
@@ -32,10 +19,6 @@ export class Screens {
     string,
     { items: { component: string; text: string; state: boolean }[]; timer: NodeJS.Timeout }
   >();
-  private readonly trials = new Map<
-    string,
-    { received: () => void; done: (r: PageTrialResult) => void }
-  >();
 
   constructor(private readonly o: ScreensDeps) {}
 
@@ -43,55 +26,8 @@ export class Screens {
     return this.o.hub();
   }
 
-  // ───────────── 给界面 ─────────────
-
-  /** 不是竖流开的旧学习只读看：每个组件最后一版（内容按清单从存放处取）。 */
-  async oldComponents(loopId: string): Promise<OldComponentsResponse> {
-    const last = new Map<
-      string,
-      { pointer: string; line: number; version: number; manifest: string }
-    >();
-    for (const { line, record: r } of await this.hub.records(loopId)) {
-      if (r.type !== 'component_version') continue;
-      const was = last.get(r.component);
-      last.set(r.component, {
-        pointer: r.pointer,
-        line: was?.line ?? line,
-        version: r.version,
-        manifest: r.manifest,
-      });
-    }
-    const components = await Promise.all(
-      [...last.entries()].map(async ([component, v]) => ({
-        component,
-        pointer: v.pointer,
-        line: v.line,
-        version: v.version,
-        blocks: await this.componentBlocks(loopId, v.manifest),
-      })),
-    );
-    return { components };
-  }
-
-  /** 组件某一版的每一块。 */
-  async componentBlocks(
-    loopId: string,
-    manifest: string,
-  ): Promise<{ id: string; summary: string; html: string }[]> {
-    const m = await this.o.store.manifest<ComponentManifest>(loopId, manifest);
-    return Promise.all(
-      m.blocks.map(async (b) => ({
-        id: b.id,
-        summary: b.summary,
-        html: await this.o.store.block(loopId, b.hash),
-      })),
-    );
-  }
-
-  // ───────────── 学习者在组件上 ─────────────
-
   /**
-   * 组件发出的一句话（学习者的操作），都交给学习对话：等回应的立刻跑一轮，别的攒着、连续的合成一条；
+   * 交互块发出的一句话（学习者的操作），都交给学习对话：等回应的立刻跑一轮，别的攒着、连续的合成一条；
    * “现在的状态”只留最后一次（照 MCP Apps 的 update-model-context）。
    */
   async act(
@@ -100,7 +36,6 @@ export class Screens {
   ): Promise<void> {
     await this.o.assertOpen(loopId);
     const state = req.state === true;
-    // 标准学习环境（W23）：发话的是页面上的哪段代码由它自己写明（studium.send 的 from），不另核对
     if (req.component.length > 60) throw this.o.badRequest('component 太长');
     const buf = this.buffers.get(loopId);
     if (buf !== undefined) clearTimeout(buf.timer);
@@ -119,7 +54,7 @@ export class Screens {
     if (buf === undefined) return;
     clearTimeout(buf.timer);
     this.buffers.delete(loopId);
-    // 连续的合成一条：同一个组件的并在一起；状态只留同一个组件的最后一次
+    // 连续的合成一条：同一个交互块的并在一起；状态只留同一个块的最后一次
     const groups = new Map<string, { component: string; state: boolean; texts: string[] }>();
     for (const it of buf.items) {
       const k = `${it.component}|${String(it.state)}`;
@@ -148,7 +83,7 @@ export class Screens {
     }
   }
 
-  /** 组件在学习者那边运行时报错：记一条，下一轮附给学习对话（preface）。 */
+  /** 交互块或页面在学习者那边运行时报错：记一条，下一轮附给学习对话（preface）。 */
   async error(loopId: string, component: string, version: number, message: string): Promise<void> {
     await this.hub.record(loopId, {
       type: 'component_error',
@@ -158,47 +93,6 @@ export class Screens {
       message: message.slice(0, 2000),
     });
   }
-
-  // ───────────── 试跑 ─────────────
-
-  /** 组件的新一版先在学习者浏览器的隐藏小窗里跑；没人开着学习页时等不到回话，返回 undefined。 */
-  trial(
-    loopId: string,
-    blocks: { id: string; html: string }[],
-  ): Promise<PageTrialResult | undefined> {
-    const trialId = this.o.newId('trial');
-    return new Promise((resolve) => {
-      const giveUp = () => {
-        this.trials.delete(trialId);
-        resolve(undefined);
-      };
-      let timer = setTimeout(giveUp, TRIAL_ACK_MS);
-      this.trials.set(trialId, {
-        received: () => {
-          clearTimeout(timer);
-          timer = setTimeout(giveUp, TRIAL_WAIT_MS);
-        },
-        done: (r) => {
-          clearTimeout(timer);
-          this.trials.delete(trialId);
-          resolve(r);
-        },
-      });
-      this.hub.broadcast({ type: 'page_trial', sessionId: loopId, trialId, blocks });
-    });
-  }
-
-  /** 浏览器说收到了要试跑的组件（开始跑）。 */
-  trialReceived(trialId: string): void {
-    this.trials.get(trialId)?.received();
-  }
-
-  /** 浏览器交回试跑结果（几个标签页都开着时，先到的算）。 */
-  trialResult(trialId: string, r: PageTrialResult): void {
-    this.trials.get(trialId)?.done(r);
-  }
-
-  // ───────────── 每轮附给主模型的 ─────────────
 
   /**
    * 上一轮之后别人造成、学习对话还不知道的事（块页面 §4）：学习者在交互块上的操作（没等回应的）、“现在的状态”（每块

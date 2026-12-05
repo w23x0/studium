@@ -25,8 +25,6 @@
     "@assistant-ui/react": "^0.15.25",
     "@assistant-ui/react-markdown": "^0.14.19",
     "@base-ui/react": "^1.8.0",
-    "@earendil-works/pi-ai": "^1.5.2",
-    "@earendil-works/pi-coding-agent": "^1.5.2",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@radix-ui/react-slot": "^1.4.0",
     "class-variance-authority": "^0.7.1",

@@ -1,13 +1,11 @@
 import { useState } from 'react';
-import type { ConnectionInput, ConnectionView, Engine } from '../../../shared/model-settings.ts';
+import type { ConnectionInput, ConnectionView } from '../../../shared/model-settings.ts';
 
 export function ConnectionForm({
-  engine,
   value,
   busy,
   onSave,
 }: {
-  engine: Engine;
   value: ConnectionView;
   busy: boolean;
   onSave: (input: ConnectionInput) => Promise<void>;
@@ -21,7 +19,7 @@ export function ConnectionForm({
       <label className="text-sm">
         连接方式
         <select
-          aria-label={`${engine} 连接方式`}
+          aria-label="Claude 连接方式"
           className={`${inputClass} mt-1`}
           value={mode}
           onChange={(e) => setMode(e.target.value as 'login' | 'api')}
@@ -35,21 +33,19 @@ export function ConnectionForm({
           <label className="text-sm">
             API URL
             <input
-              aria-label={`${engine} API URL`}
+              aria-label="Claude API URL"
               type="url"
               autoComplete="off"
               className={`${inputClass} mt-1`}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder={
-                engine === 'claude' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'
-              }
+              placeholder="https://api.anthropic.com"
             />
           </label>
           <label className="text-sm">
             API Key
             <input
-              aria-label={`${engine} API Key`}
+              aria-label="Claude API Key"
               type="password"
               autoComplete="new-password"
               className={`${inputClass} mt-1`}
@@ -59,10 +55,7 @@ export function ConnectionForm({
             />
           </label>
           <p className="text-muted-foreground text-xs">
-            {engine === 'claude'
-              ? '需要兼容 Anthropic Messages API。'
-              : '需要兼容 OpenAI Responses API；仅支持 Chat Completions 的接口不能用于此内核。'}
-            模型在对话输入区选择或填写。
+            需要兼容 Anthropic Messages API。模型在对话输入区选择或填写。
           </p>
           <p className="text-muted-foreground text-xs">
             Key 保存在运行核心的电脑，界面不会回显。API 余额请在服务商处查看。

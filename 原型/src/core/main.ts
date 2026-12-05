@@ -1,7 +1,6 @@
 // 启动核心：npm start（先构建界面）或 npm run dev。
-// 环境变量：STUDIUM_MODEL_ADAPTER · STUDIUM_CLAUDE_MODEL · STUDIUM_CODEX_MODEL · STUDIUM_CODEX_BIN
-// · STUDIUM_PROFILES · STUDIUM_DATA · STUDIUM_PORT · STUDIUM_TOKEN · STUDIUM_PUBLIC_HOSTS
-// · STUDIUM_FORK_RESUME_BEFORE（驱动工具起副本时设：这个时刻之前的续接凭据接上时分叉，见 原型/驱动.md）
+// 环境变量：STUDIUM_CLAUDE_MODEL · STUDIUM_PROFILES · STUDIUM_DATA · STUDIUM_PORT · STUDIUM_TOKEN
+// · STUDIUM_PUBLIC_HOSTS · STUDIUM_FORK_RESUME_BEFORE（驱动工具起副本时设：这个时刻之前的续接凭据接上时分叉，见 原型/驱动.md）
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

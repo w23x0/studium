@@ -1,5 +1,5 @@
 // 手机版的“设置”标签（照 T3 Code 手机 App 的设置页）：成组的行，每行图标、名字、现在的值、箭头。
-// 内容与宽屏左栏底部的设置菜单相同：内核与连接、外观（深浅色与文字大小，点进去一页）与语言、MinerU 密钥；用量单独是一个标签。
+// 内容与宽屏左栏底部的设置菜单相同：模型连接、外观（深浅色与文字大小，点进去一页）与语言、MinerU 密钥；用量单独是一个标签。
 import { useState, type ReactNode } from 'react';
 import { ChevronRightIcon, CpuIcon, GlobeIcon, KeyRoundIcon, SunMoonIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';

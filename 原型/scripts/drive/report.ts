@@ -97,14 +97,6 @@ export async function delta(
           });
         }
         break;
-      case 'page_change':
-        if (r.by === 'model') {
-          d.pageChanges.push({
-            line,
-            paths: r.files.map((f) => (f.hash === null ? `${f.path}（删）` : f.path)),
-          });
-        }
-        break;
       case 'context_used':
         d.context = {
           tokens: r.tokens,

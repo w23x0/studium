@@ -2,7 +2,6 @@
 // 读原文与页面。说明见 原型/驱动.md；用法：npm run drive -- help
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import type { Engine } from '../src/shared/model-settings.ts';
 import type { DrivePageResponse } from '../src/shared/protocol-drive.ts';
 import type { MessageQuote } from '../src/shared/records.ts';
 import { runBrowser } from './drive/browser.ts';
@@ -33,7 +32,7 @@ const HELP = `驱动工具（说明见 原型/驱动.md）
   up [名字=test]        起副本：拷正式数据（或 --from <目录> / --empty），另起端口与口令
                         --cut <会话id>:<行数>  截到前几行（之后它新开的讨论串一起拿掉），可多次
                         --drop <会话id>  整个拿掉，可多次 · --keep 数据在就不重拷 · --port N
-                        --engine claude|codex|pi · --no-browser 不开陪跑浏览器 · --build 重新构建界面
+                        --no-browser 不开陪跑浏览器 · --build 重新构建界面
   attach [名字=prod]    接上已在跑的核心（默认正式服务 127.0.0.1:4317，口令读正式数据目录）
                         --url · --token · --data · --browser 开陪跑浏览器
   down [名字]           关（副本关核心；接上的只关陪跑浏览器）· --purge 连数据与登记一起删
@@ -54,7 +53,7 @@ const HELP = `驱动工具（说明见 原型/驱动.md）
   wait <会话或项目>              只等，不发话
   delta <会话> --from N          某个对话从第 N 行起多了什么（同 say 打印的那段）
   stop <会话> · end <会话> · delete <会话>（接上的实例要 --yes）
-  engine [claude|codex|pi] · model <会话> [--model M] [--effort E]
+  model <会话> [--model M] [--effort E]
 
 通用
   --on <实例>  --json  --timeout <秒，默认 900>  --tidy 连记忆整理一起等  --no-wait
@@ -73,7 +72,6 @@ const { values: v, positionals } = parseArgs({
     drop: { type: 'string', multiple: true },
     keep: { type: 'boolean' },
     build: { type: 'boolean' },
-    engine: { type: 'string' },
     browser: { type: 'boolean' },
     'no-browser': { type: 'boolean' },
     url: { type: 'string' },
@@ -111,12 +109,6 @@ function need(s: string | undefined, what: string): string {
 
 function out(json: unknown, text: string): void {
   console.log(v.json === true ? JSON.stringify(json, null, 2) : text);
-}
-
-function engineArg(s: string): Engine {
-  if (s !== 'claude' && s !== 'codex' && s !== 'pi')
-    throw new DriveError('引擎是 claude、codex 或 pi');
-  return s;
 }
 
 const timeoutMs = (int(v.timeout, '--timeout') ?? 900) * 1000;
@@ -222,14 +214,11 @@ async function main(): Promise<number> {
       build: v.build === true,
     });
     setCurrent(name);
-    const client = clientOf(inst);
-    if (v.engine !== undefined) await client.setEngine(engineArg(v.engine));
     if (v['no-browser'] !== true) inst = startBrowser(inst);
-    const engine = (await client.engine()).engine;
     out(
       inst,
       [
-        `副本「${name}」已起：${inst.url}（引擎 ${engine}）`,
+        `副本「${name}」已起：${inst.url}`,
         `界面：${inst.url}/?token=${inst.token}`,
         `数据：${inst.dataDir ?? ''}${inst.copiedFrom !== undefined ? `（拷自 ${inst.copiedFrom}）` : '（空）'}`,
         `陪跑浏览器：${alive(inst.browserPid) ? '开着' : '没开'}`,
@@ -325,7 +314,7 @@ async function main(): Promise<number> {
     }
     if (cmd === 'status') {
       text.unshift(
-        `实例「${inst.name}」${inst.url} · 引擎 ${(await client.engine()).engine}${alive(inst.browserPid) ? ' · 陪跑浏览器开着' : ''}`,
+        `实例「${inst.name}」${inst.url}${alive(inst.browserPid) ? ' · 陪跑浏览器开着' : ''}`,
       );
     }
     out(all, text.join('\n') || '（没有项目）');
@@ -402,12 +391,6 @@ async function main(): Promise<number> {
     out({ ok: true }, `${done}：${s.sessionId}「${s.title}」`);
     return 0;
   }
-  if (cmd === 'engine') {
-    const r =
-      args[0] !== undefined ? await client.setEngine(engineArg(args[0])) : await client.engine();
-    out(r, `引擎：${r.engine}`);
-    return 0;
-  }
   if (cmd === 'model') {
     const s = await client.resolve(need(args[0], '会话'));
     const r =
@@ -420,7 +403,7 @@ async function main(): Promise<number> {
     out(
       r,
       [
-        `引擎 ${r.engine} · 选的 ${r.selection.model ?? '默认'}${r.selection.effort !== undefined ? ` · 强度 ${r.selection.effort}` : ''}`,
+        `选的 ${r.selection.model ?? '默认'}${r.selection.effort !== undefined ? ` · 强度 ${r.selection.effort}` : ''}`,
         r.current !== undefined ? `上次实际用 ${r.current.model ?? '?'}` : '',
         r.pending ? '（下一轮起换）' : '',
         r.error !== undefined ? `取模型列表出错：${r.error}` : '',

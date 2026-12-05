@@ -22,7 +22,7 @@ import {
   type NumberedRecord,
   type SessionOpened,
 } from '../shared/records.ts';
-import { quotesPrefix } from '../shared/stream-page.ts';
+import { isPageLoop, quotesPrefix } from '../shared/page-blocks.ts';
 import { localMinute } from '../shared/time.ts';
 import type { DerivedIndex } from './index/derived-index.ts';
 import { isSessionId, type DataDir } from './log/data-dir.ts';
@@ -110,6 +110,8 @@ export interface PeerMessage {
   cited?: { session: string; line: number; at: string; text: string }[];
   /** 这是回它先前发来的话：收话方这一轮的话不再转回去。 */
   reply?: boolean;
+  /** 单向通知（如讨论串请主对话另开新串）：收话方这一轮的话面向学习者，不作为回话转回发话方。 */
+  noReply?: boolean;
   /** 程序附给模型、不算对话原文的内容（W14 §1.2）：记进正本的 attached，发给模型时排在学习者这次的话前面。 */
   attached?: string;
 }
@@ -153,7 +155,7 @@ export class Hub {
   private async requireImageSession(sessionId: string): Promise<void> {
     if (this.isDeleted(sessionId)) throw new NotFoundError('这个讨论串已经删除。');
     const opened = await this.opened(sessionId);
-    if (opened.kind !== 'loop' || (opened.page !== 'env' && opened.page !== 'blocks')) {
+    if (opened.kind !== 'loop' || !isPageLoop(opened.page)) {
       throw new MessageImageError('请在现行学习对话中发送图片。');
     }
   }
@@ -275,16 +277,6 @@ export class Hub {
     return this.opts.index.isDeleted(sessionId);
   }
 
-  /** 磁盘上全部正本的会话 id（含索引不收的旧种类；读旧的谈方向用，`goal.ts`）。 */
-  sessionIdsOnDisk(): Promise<string[]> {
-    return this.opts.dataDir.listSessionIds();
-  }
-
-  /** 有某种记录的会话（旧跨次记录现算用，W13 / W22）；删掉的讨论串不算。 */
-  sessionsWith(type: LogRecord['type']): string[] {
-    return this.opts.index.sessionsWith(type);
-  }
-
   async records(sessionId: string): Promise<NumberedRecord[]> {
     if (!isSessionId(sessionId)) throw new NotFoundError(`没有这个会话：${sessionId}`);
     try {
@@ -403,7 +395,11 @@ export class Hub {
       ...(timeline ? { plain: true } : {}),
       text: [await this.head(to, line, who), this.peerBody(m)].join('\n'),
     };
-    void this.enqueue(to, live, { input, line, ...(m.reply === true ? {} : { replyTo: m.from }) });
+    void this.enqueue(to, live, {
+      input,
+      line,
+      ...(m.reply === true || m.noReply === true ? {} : { replyTo: m.from }),
+    });
     return line;
   }
 
@@ -494,6 +490,7 @@ export class Hub {
     const live = this.live.get(sessionId);
     if (live === undefined) return;
     for (const item of live.queue.splice(0)) item.resolve();
+    if (live.running) live.stopping = true;
     await live.conversation?.close();
     live.conversation = undefined;
   }
@@ -1094,22 +1091,8 @@ export function activityText(
       return '正在网上搜索';
     case 'WebFetch':
       return '正在读网页';
-    case 'put_component':
-    case 'reuse_component':
-      return '正在写组件';
-    case 'edit_component':
-      return '正在改组件';
-    case 'edit_page':
-    case 'move_on_page':
-    case 'remove_from_page':
-    case 'bring_back':
-      return '正在改页面';
-    case 'read_page':
     case 'page_read':
       return '正在看页面';
-    case 'page_write':
-    case 'page_edit':
-    case 'page_delete':
     case 'page':
       return '正在改页面';
     case 'message_thread':

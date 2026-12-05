@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { formatCitation } from '../shared/citation.ts';
 import { CONVERSATION_KIND_LABELS } from '../shared/protocol.ts';
-import { threadEnded, threadGroup } from '../shared/threads.ts';
+import { projectIn, threadEnded, threadGroup } from '../shared/threads.ts';
 import type {
   AddMaterialRequest,
   MaterialOwner,
@@ -25,8 +25,6 @@ import {
   type NumberedRecord,
   type SessionOpened,
 } from '../shared/records.ts';
-import { projectIn, renderOldNotes } from './cross-notes.ts';
-import { currentGoal, oldGoalBlock, oldTalks } from './goal.ts';
 import { Learned } from './learned.ts';
 import { NotFoundError, type Hub, type KindConfig } from './hub.ts';
 import { MaterialError, Materials } from './knowledge/materials.ts';
@@ -40,8 +38,7 @@ import { PageApplies } from './page/applies.ts';
 import { blockTools } from './page/block-tools.ts';
 import { Screens } from './page/screens.ts';
 import { PageStore } from './page/store.ts';
-import { streamTools } from './page/stream-tools.ts';
-import { BLOCK_TOOLS, isPageLoop, pageState, type Block } from '../shared/page-blocks.ts';
+import { isPageLoop, pageState, type Block } from '../shared/page-blocks.ts';
 import { renderTranscript } from './transcript.ts';
 import { Uploads } from './uploads.ts';
 import { localMinute } from '../shared/time.ts';
@@ -64,11 +61,8 @@ export interface StudiumOptions {
   dataDir: string;
   /** 原文与出处（资料检索）。 */
   sources: Sources;
-  /**
-   * 学习对话提示词里“页面”那一段，接进 loop.md 的 {{页面}}：blocks = 块页面（loop-page.md；env 开的旧学习也用它）；
-   * stream = W12–W22 的竖流（loop-stream.md；那些学习已只读，只剩记忆整理那一支要同一份提示词）。
-   */
-  loopPages: { blocks: string; stream: string };
+  /** 学习对话提示词里“页面”那一段（loop-page.md），接进 loop.md 的 {{页面}}。 */
+  loopPage: string;
   /** 记忆整理交给分出那一支的话（memory.md，W22）。 */
   memoryPrompt: string;
 }
@@ -126,18 +120,8 @@ export class Studium {
         const main = await this.projectOf(id);
         return main === undefined ? '' : (await this.instructions(main)).text;
       },
-      oldGoal: async (id) => {
-        const main = await this.projectOf(id);
-        const goal = main === undefined ? undefined : currentGoal(await this.hub.records(main));
-        return goal === undefined ? '' : oldGoalBlock(goal);
-      },
-      oldNotesOf: async (id) => {
-        const main = await this.projectOf(id);
-        return main === undefined ? '' : renderOldNotes(this.hub, main);
-      },
       memoryDir: this.memory.current,
       refreshMemoryIndex: () => this.memory.refreshIndex(),
-      components: (loopId) => this.latestComponents(loopId),
       pageFiles: (loopId) => this.latestPageFiles(loopId),
       projectOf: (id) => this.projectOf(id),
       deleted: (id) => this.hub.isDeleted(id),
@@ -146,20 +130,17 @@ export class Studium {
       hub: () => this.hub,
       store: this.memory,
       prompt: o.memoryPrompt,
-      systemPrompt: (loopId) => this.loopSystemPrompt(loopId),
+      systemPrompt: () => Promise.resolve(this.loopSystemPrompt()),
       tools: (loopId) => Promise.resolve(this.kind('loop').tools(loopId)),
       sandbox: (loopId) => this.sandboxes.forLoop(loopId),
       isLearnerLine: (session, line) => this.isLearnerLine(session, line),
       newId: (prefix) => this.newId(prefix),
     });
-    // 组件按块按指纹存在 `<数据>/screens/`
     const screenStore = new PageStore(join(o.dataDir, 'screens'));
     this.screenStore = screenStore;
     this.screens = new Screens({
       hub: () => this.hub,
-      store: screenStore,
       iso: () => this.iso(),
-      newId: (prefix) => this.newId(prefix),
       assertOpen: (id) => this.assertActiveLoop(id),
       badRequest: (m) => new BadRequestError(m),
     });
@@ -255,7 +236,7 @@ export class Studium {
     ...(kind === 'loop' ? { webSearch: true } : {}),
     ...(kind === 'loop'
       ? {
-          systemPromptFor: (sessionId: string) => this.loopSystemPrompt(sessionId),
+          systemPromptFor: () => Promise.resolve(this.loopSystemPrompt()),
           sandbox: (sessionId: string) => this.sandboxes.forLoop(sessionId),
           beforeTurn: (sessionId: string) => this.sandboxes.refreshLoop(sessionId),
           // 上一轮之后攒着的（学习者在组件上的操作、组件报错），按时间接在这一轮前面
@@ -1188,7 +1169,7 @@ export class Studium {
     };
   }
 
-  /** 老学习串升级后首次接上也补项目说明正文；后续变更按主对话路由投递。 */
+  /** 学习串首次接上时补项目说明正文；后续变更按主对话路由投递。 */
   private async loopPreface(sessionId: string): Promise<string> {
     const records = await this.hub.records(sessionId);
     const acknowledged = new Set(
@@ -1202,34 +1183,18 @@ export class Studium {
     );
     const opened = await this.hub.opened(sessionId);
     const parent = opened.parent;
-    await this.ensureBlocks(opened);
-    const recs = await this.hub.records(sessionId);
-    const contract = recs.find(({ record: r }) => r.type === 'page_contract')?.line;
-    // 旧页面换成块之后第一次交给它：说一次（下一轮起只附别人改过的）
-    const told =
-      contract === undefined ||
-      recs.some(
-        ({ line, record: r }) =>
-          line > contract && r.type === 'turn_context' && r.deliveredContext !== undefined,
-      );
     return [
       ...(!delivered && parent !== undefined ? [await this.instructionsBlock(parent)] : []),
-      ...(told
-        ? []
-        : [
-            `[程序] 学习页换了做法（第 ${String(contract)} 行起）：页面现在是一棵块树，用 ${BLOCK_TOOLS.page} 和 ${BLOCK_TOOLS.read} 操作，以前的 page_write / page_edit / page_delete 撤下了。原来页面上的表已按原先后换成块，名字沿用旧名（对话/<行号>.md、内容/…、L<行号>）；先用 ${BLOCK_TOOLS.read} 看大纲。`,
-          ]),
       await this.screens.preface(sessionId),
     ]
       .filter(Boolean)
       .join('\n\n');
   }
 
-  /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：按这次学习用的学习页接“页面”那一段。 */
-  private async loopSystemPrompt(loopId: string): Promise<string> {
-    const page = isPageLoop((await this.hub.opened(loopId)).page) ? 'blocks' : 'stream';
+  /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：接进“页面”那一段。 */
+  private loopSystemPrompt(): string {
     // 用函数给替换内容：直接给字符串时，里面的 $`、$' 、$& 会被当成替换指令（提示词里的公式示例正好有），整段提示词会被重复插进去
-    const text = this.o.loopPages[page].trim();
+    const text = this.o.loopPage.trim();
     return this.o.prompts.loop.replace('{{页面}}', () => text);
   }
 
@@ -1299,28 +1264,6 @@ export class Studium {
     return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他的页面上现在只有他这次的话：以前对话里的页面内容都不在他眼前。他这次的话在下面。`;
   }
 
-  /**
-   * 一次学习里每个组件的最新一版（W16：放进以后学习对话的只读区，学习者要上次那张图不用重画）。
-   * 存放处缺了块（旧数据被手动清过）就跳过那个组件。
-   */
-  private async latestComponents(loopId: string): Promise<{ name: string; html: string }[]> {
-    const last = new Map<string, string>();
-    for (const { record: r } of await this.hub.records(loopId)) {
-      if (r.type === 'component_version') last.set(r.component, r.manifest);
-    }
-    const out: { name: string; html: string }[] = [];
-    for (const [name, manifest] of last) {
-      try {
-        const blocks = await this.screens.componentBlocks(loopId, manifest);
-        out.push({ name, html: blocks.map((b) => b.html).join('\n') });
-      } catch (e) {
-        if ((e as { code?: string }).code !== 'ENOENT') throw e;
-        // 块文件不在了：这个组件不放，别的照放
-      }
-    }
-    return out;
-  }
-
   /** 去掉资料（一次几份）：本项目读不到的名字跳过。 */
   async changeMaterials(
     mainId: string,
@@ -1381,7 +1324,6 @@ export class Studium {
       ...(images !== undefined && images.length > 0 ? { images } : {}),
       ...(quotes !== undefined && quotes.length > 0 && isPageLoop(opened.page) ? { quotes } : {}),
     };
-    if (opened.kind === 'loop') await this.ensureBlocks(opened);
     // 结束的讨论串只是收起来：学习者再说话就重开（照 Claude 项目的讨论串；W12 §2 学习对话也一样）
     if (opened.kind !== 'main') await this.reopenIfEnded(opened, 'learner', '学习者又说话了');
     await this.hub.send(sessionId, { role: 'learner', text }, meta);
@@ -1510,20 +1452,18 @@ export class Studium {
   // ───────────── 主对话 ─────────────
 
   /**
-   * 主对话的只读工具（工单 W5 §4.5）：学过的记录每次一行，外部导入单列标未验证；以前单开谈方向定下的方向与谈方向
-   * 对话（旧数据，W20 起不再写）有才列。被别的项目问到时（ask_project，importText 为真）也用它。
+   * 主对话的只读工具（工单 W5 §4.5）：学过的记录每次一行，外部导入单列标未验证。
+   * 被别的项目问到时（ask_project，importText 为真）也用它。
    */
   private listLearnedTool(sessionId: string, importText = false): ToolSpec {
     return {
       name: 'list_learned',
       description:
-        '列出这个项目里学过的记录：每次学习一行（状态与时间；学习者会什么以那次原文为准），以及外部导入（未验证）；以前单开谈方向时定下的方向与谈方向对话（旧记录）有就列在最前。',
+        '列出这个项目里学过的记录：每次学习一行（状态与时间；学习者会什么以那次原文为准），以及外部导入（未验证）。',
       input: {},
       run: async () => {
         const mainId = await this.projectOf(sessionId);
         if (mainId === undefined) return err('找不到这个对话所属的项目');
-        const goal = currentGoal(await this.hub.records(mainId));
-        const talks = importText ? [] : await oldTalks(this.hub, mainId);
         const body = await this.learned.list(mainId);
         const rows = body.learnings.map((l) => `- ${this.learned.line(l)}`);
         const imports = body.imports.map(
@@ -1532,13 +1472,6 @@ export class Studium {
         );
         return ok(
           [
-            ...(goal !== undefined ? [oldGoalBlock(goal), ''] : []),
-            ...(talks.length > 0
-              ? [
-                  `以前的方向讨论与阶段复盘（原文用 read_thread 读）：\n${talks.map((t) => `- ${t.sessionId}「${t.title}」· ${t.purpose}`).join('\n')}`,
-                  '',
-                ]
-              : []),
             `学过的记录（每次学习一行）：\n${rows.join('\n') || '（还没有）'}`,
             ...(imports.length > 0
               ? ['', `外部导入（学习者自述 / 笔记，未验证，不算学会）：\n${imports.join('\n')}`]
@@ -1891,6 +1824,7 @@ export class Studium {
             from: sessionId,
             text: (a.text as string).trim(),
             cited,
+            noReply: true,
           });
           return ok('已发给主对话。');
         },
@@ -1962,8 +1896,7 @@ export class Studium {
         const mainId = await this.projectOf(selfId);
         if (mainId === undefined) return err('找不到这个对话所属的项目');
         const id = (a.thread as string).trim();
-        // 旧的谈方向（索引不收）也读得到原文；模型从 list_learned 知道 id
-        if (id !== mainId && !(await oldTalks(this.hub, mainId)).some((t) => t.sessionId === id)) {
+        if (id !== mainId) {
           const t = await this.threadOf(mainId, id);
           if (typeof t === 'string') return err(t);
         }
@@ -2018,8 +1951,7 @@ export class Studium {
         (r.record.type !== 'thread_message' || !this.hub.isDeleted(r.record.from)),
     );
     const kind = this.hub.listSessions().find((s) => s.sessionId === sessionId)?.kind;
-    // 不在列表里的只会是旧的谈方向
-    const self = kind === 'main' ? '主对话' : kind === 'loop' ? '教学' : '谈方向';
+    const self = kind === 'main' ? '主对话' : '教学';
     return renderTranscript(recs, (id) => this.hub.labelOf(id), self) || '（这一段没有对话）';
   }
 
@@ -2136,64 +2068,31 @@ export class Studium {
   // ───────────── 学习对话 ─────────────
 
   /**
-   * 学习对话的工具（W12 §2）：整理学习者的话、改自己的标题 + 页面工具；结束用讨论串工具里的 close_thread（W19）；资料、
-   * 学过的记录、方向、项目说明都在沙盒里当只读文件读；中途要先学别的，用 message_coordinator 请主对话另开。
-   * 页面工具按这次学习用的学习页给：标准学习环境（W23）给 page_*；W12–W22 的竖流学习已只读，照旧给竖流那套
-   * （只剩记忆整理那一支要同一份工具名单，一调就拒）。
+   * 学习对话的工具（W12 §2）：改自己的标题 + 块页面工具；结束用讨论串工具里的 close_thread（W19）；资料、
+   * 学过的记录、项目说明都在沙盒里当只读文件读；中途要先学别的，用 message_coordinator 请主对话另开。
    */
-  private async loopTools(loopId: string): Promise<ToolSpec[]> {
-    const blocks = isPageLoop((await this.hub.opened(loopId)).page);
-    return [
+  private loopTools(loopId: string): Promise<ToolSpec[]> {
+    return Promise.resolve([
       this.threadTitleTool(loopId),
-      ...(blocks
-        ? blockTools(
-            {
-              hub: () => this.hub,
-              store: this.screenStore,
-              applies: this.applies,
-              iso: () => this.iso(),
-              assertOpen: (id) => this.assertActiveLoop(id),
-              workdir: (id) => this.sandboxes.workdir(id),
-              fromRoots: async (id) => [
-                this.sandboxes.root(id),
-                this.memory.current,
-                ...(await Promise.all(
-                  (await this.scopeOf(id)).map((b) => this.o.materials.bodyDir(b)),
-                )),
-              ],
-            },
-            loopId,
-          )
-        : streamTools(
-            {
-              hub: () => this.hub,
-              screens: this.screens,
-              store: this.screenStore,
-              iso: () => this.iso(),
-              assertOpen: (id) => this.assertActiveLoop(id),
-              readableLoop: (id) =>
-                !this.hub.isDeleted(id) &&
-                this.hub.listSessions().some((x) => x.sessionId === id && x.kind === 'loop'),
-              componentsOf: (id) => this.latestComponents(id),
-            },
-            loopId,
-          )),
-    ];
-  }
-
-  /**
-   * 按旧方式（env）开的学习接着用时改用块页面：记一行 page_contract，之前的页面从旧记录换算（src/shared/page-blocks.ts），
-   * 正本不改写。已经记过、或不是 env 的不动。
-   */
-  private async ensureBlocks(opened: SessionOpened): Promise<void> {
-    if (opened.kind !== 'loop' || opened.page !== 'env') return;
-    const recs = await this.hub.records(opened.sessionId);
-    if (recs.some(({ record: r }) => r.type === 'page_contract')) return;
-    await this.hub.record(opened.sessionId, {
-      type: 'page_contract',
-      at: this.iso(),
-      contract: 'blocks',
-    });
+      ...blockTools(
+        {
+          hub: () => this.hub,
+          store: this.screenStore,
+          applies: this.applies,
+          iso: () => this.iso(),
+          assertOpen: (id) => this.assertActiveLoop(id),
+          workdir: (id) => this.sandboxes.workdir(id),
+          fromRoots: async (id) => [
+            this.sandboxes.root(id),
+            this.memory.current,
+            ...(await Promise.all(
+              (await this.scopeOf(id)).map((b) => this.o.materials.bodyDir(b)),
+            )),
+          ],
+        },
+        loopId,
+      ),
+    ]);
   }
 
   /**
@@ -2201,7 +2100,10 @@ export class Studium {
    * 话不放）与辅助文件，加一份大纲。存放处缺了的跳过。
    */
   private async latestPageFiles(loopId: string): Promise<{ path: string; bytes: Buffer }[]> {
-    const s = pageState(await this.hub.records(loopId));
+    const recs = await this.hub.records(loopId);
+    const first = recs[0]?.record;
+    if (first?.type !== 'session_opened' || !isPageLoop(first.page)) return [];
+    const s = pageState(recs);
     const out: { path: string; bytes: Buffer }[] = [];
     const safe = (id: string) => id.replace(/[\\/:*?"<>|]/g, '_');
     const get = async (hash: string): Promise<Buffer | undefined> => {
@@ -2524,7 +2426,7 @@ function gap(ms: number): string {
   return h < 48 ? `${String(h)} 小时` : `${String(Math.round(h / 24))} 天`;
 }
 
-/** 结束后整理记忆的学习（W22）：竖流与标准学习环境开的；更早的不整理。 */
+/** 结束后整理记忆的学习（W22）：块页面开的学习。 */
 function tidyable(page: SessionOpened['page']): boolean {
-  return page === 'stream' || isPageLoop(page);
+  return isPageLoop(page);
 }

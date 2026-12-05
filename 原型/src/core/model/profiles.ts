@@ -16,28 +16,14 @@ const PROFILE_KEYS: readonly string[] = CONVERSATION_KINDS;
 export type Profiles = Partial<Record<ProfileKey, Profile>>;
 
 /**
- * 默认：主对话 Opus、低强度；学习对话 Opus、中等强度；导入会话用 Sonnet、中等强度（W11 §4）。
+ * 默认：主对话 Opus（默认强度）；学习对话 Opus、中等强度；导入会话用 Sonnet、中等强度（W11 §4）。
  */
 export const DEFAULT_PROFILES: Profiles = {
-  main: { model: 'opus', effort: 'low' },
+  main: { model: 'opus' },
   // 学习对话固定 Opus（W15）：第一步“这一次学什么”全靠它判断；不写时随账号默认，历次 Opus、Sonnet 混着来
   loop: { model: 'opus', effort: 'medium' },
   // 导入会话（W11 §4，试验）：把原件里不是纯文字的东西处理成别的会话能读的文字
   import: { model: 'sonnet', effort: 'medium' },
-};
-
-/** Codex 的模型由账号返回的默认值或启动配置决定，不继承 Claude 的别名。 */
-export const CODEX_PROFILES: Profiles = {
-  main: { effort: 'low' },
-  loop: { effort: 'medium' },
-  import: { effort: 'medium' },
-};
-
-/** pi 的模型由界面选择、STUDIUM_PI_MODEL 或 pi 自己的默认模型决定。 */
-export const PI_PROFILES: Profiles = {
-  main: { effort: 'low' },
-  loop: { effort: 'medium' },
-  import: { effort: 'medium' },
 };
 
 /** 在默认之上叠加覆盖（如环境变量 STUDIUM_PROFILES 的 JSON）；写错的直接报错。 */

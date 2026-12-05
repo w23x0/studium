@@ -3,7 +3,6 @@
 import type {
   ConversationModelSettings,
   EngineSettings,
-  Engine,
   ModelSelection,
 } from '../../src/shared/model-settings.ts';
 import type {
@@ -109,12 +108,8 @@ export class Client {
 
   // ── 模型 ──
 
-  async engine(): Promise<EngineSettings> {
+  async settings(): Promise<EngineSettings> {
     return this.call('GET', '/settings/models');
-  }
-
-  async setEngine(engine: Engine): Promise<EngineSettings> {
-    return this.call('PUT', '/settings/models', { engine });
   }
 
   async modelOf(id: string): Promise<ConversationModelSettings> {
@@ -124,7 +119,6 @@ export class Client {
   async setModel(id: string, selection: ModelSelection): Promise<ConversationModelSettings> {
     const now = await this.modelOf(id);
     return this.call('PUT', `/sessions/${e(id)}/model-settings`, {
-      engine: now.engine,
       selection,
       revision: now.connection.revision,
     });

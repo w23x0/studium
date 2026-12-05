@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ConversationModelSettings, ModelChoice } from '../../shared/model-settings.ts';
 import { NotFoundError, type Hub } from '../hub.ts';
 import { BadRequestError } from '../studium.ts';
-import { engineSchema, selectionSchema, type ModelSettings } from '../model/settings.ts';
+import { selectionSchema, type ModelSettings } from '../model/settings.ts';
 
 export async function modelRoute(
   req: IncomingMessage,
@@ -22,30 +22,18 @@ export async function modelRoute(
     return true;
   }
   try {
-    if (global && parts.length === 3) {
-      if (method === 'PUT') {
-        const body = z
-          .object({ engine: engineSchema })
-          .strict()
-          .parse(await readJson(req));
-        models.setEngine(body.engine);
-        hub.broadcast({ type: 'model_settings', sessionId: '' });
-      } else if (method !== 'GET') return false;
+    if (global && parts.length === 3 && method === 'GET') {
       send(res, 200, await models.settings());
       return true;
     }
-    if (global && parts.length === 5 && parts[4] === 'connection' && method === 'PUT') {
-      models.setConnection(
-        engineSchema.parse(parts[3]),
-        connectionInput.parse(await readJson(req)),
-      );
+    if (global && parts.length === 4 && parts[3] === 'connection' && method === 'PUT') {
+      models.setConnection(connectionInput.parse(await readJson(req)));
       send(res, 200, await models.settings());
       return true;
     }
-    if (global && parts.length === 5 && method === 'POST') {
-      const engine = engineSchema.parse(parts[3]);
-      const action = z.enum(['login', 'logout', 'cancel']).parse(parts[4]);
-      await models.accountAction(engine, action);
+    if (global && parts.length === 4 && method === 'POST') {
+      const action = z.enum(['login', 'logout']).parse(parts[3]);
+      await models.accountAction(action);
       hub.broadcast({ type: 'model_settings', sessionId: '' });
       send(res, 200, await models.settings());
       return true;
@@ -56,18 +44,17 @@ export async function modelRoute(
     if (summary === undefined) throw new NotFoundError('没有这个对话');
     if (method === 'PUT') {
       const body = z
-        .object({ engine: engineSchema, selection: selectionSchema, revision: z.string() })
+        .object({ selection: selectionSchema, revision: z.string() })
         .strict()
         .parse(await readJson(req));
-      await models.setSelection(id, body.engine, body.selection, body.revision);
+      await models.setSelection(id, body.selection, body.revision);
       hub.broadcast({ type: 'model_settings', sessionId: id });
     } else if (method !== 'GET') return false;
     const selected = hub.selectedModel(id, summary.kind);
-    const engine = models.engineOf(selected.adapter.name);
     let choices: ModelChoice[] = [];
     let error: string | undefined;
     try {
-      choices = await models.catalog(engine);
+      choices = await models.catalog();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
@@ -77,17 +64,14 @@ export async function modelRoute(
 
     const current =
       active !== undefined
-        ? {
-            engine: models.engineOf(active.name),
-            ...(active.model !== undefined ? { model: active.model } : {}),
-          }
+        ? { ...(active.model !== undefined ? { model: active.model } : {}) }
         : used !== undefined
-          ? { engine: models.engineOf(used.adapter), model: used.model }
+          ? { model: used.model }
           : undefined;
+    const connection = models.connections.view();
     const result: ConversationModelSettings = {
-      engine,
-      connection: models.connections.view(engine),
-      efforts: models.connections.view(engine).mode === 'api' ? API_EFFORTS[engine] : [],
+      connection,
+      efforts: connection.mode === 'api' ? API_EFFORTS : [],
       selection: {
         ...(selected.model !== undefined ? { model: selected.model } : {}),
         ...(selected.effort !== undefined ? { effort: selected.effort } : {}),
@@ -98,7 +82,7 @@ export async function modelRoute(
         active !== undefined
           ? active.key !== selected.key
           : used !== undefined &&
-            (models.engineOf(used.adapter) !== engine ||
+            (used.adapter !== selected.adapter.name ||
               used.connection !== selected.connection ||
               (used.selection !== undefined &&
                 (used.selection.model !== selected.model ||

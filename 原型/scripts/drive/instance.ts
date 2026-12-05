@@ -320,7 +320,7 @@ function children(sessions: string, parent: string, after: string): string[] {
   return out;
 }
 
-/** 正式服务的额外环境变量（~/.config/studium.env，如 pi 联网的 MCP 配置）：副本也照着用；命令行里的优先。 */
+/** 正式服务的额外环境变量（~/.config/studium.env）：副本也照着用；命令行里的优先。 */
 function studiumEnvFile(): Record<string, string> {
   const file = join(homedir(), '.config', 'studium.env');
   if (!existsSync(file)) return {};

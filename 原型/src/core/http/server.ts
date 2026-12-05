@@ -25,7 +25,7 @@ import type {
   UploadsResponse,
 } from '../../shared/protocol.ts';
 import type { MessageQuote } from '../../shared/records.ts';
-import { checkPagePath } from '../../shared/page-env.ts';
+import { checkPagePath } from '../../shared/page-blocks.ts';
 import type { QuotaResponse, UsageResponse } from '../../shared/usage.ts';
 import { MessageImageError } from '../message-images.ts';
 import { MAX_UPLOAD_BYTES } from '../uploads.ts';
@@ -658,7 +658,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
 
 class BadRequest extends Error {}
 
-/** 组件能用的本机库的地址前缀（界面拼组件小窗时用同一个，见 src/ui/page-frame.ts）。 */
+/** 页面与交互块能用的本机库（KaTeX 与 runtime.js）的地址前缀。 */
 const PAGE_LIB = '/page-lib';
 const KATEX_DIST = join(dirname(fileURLToPath(import.meta.resolve('katex/package.json'))), 'dist');
 

@@ -130,9 +130,10 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
     a: OpIn,
     fresh: () => string,
   ): Promise<{ ops: PageOp[]; note: () => string } | string> => {
+    const normId = (s: string): string => s.trim().replace(/\s+/g, '-');
     const need = (id: string | undefined, what = 'id'): Block | string => {
       if (id === undefined || id.trim() === '') return `要写 ${what}`;
-      const b = w.blocks.get(id.trim());
+      const b = w.blocks.get(id.trim()) ?? w.blocks.get(normId(id));
       if (b === undefined) return `页面上没有叫 ${id} 的块（page_read 看大纲）`;
       return b;
     };
@@ -149,20 +150,22 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
       if (given.length === 0)
         return allowDefault ? 'cursor' : { error: '要写 after、before 或 into' };
       if (a.into !== undefined && a.into.trim() !== '') {
-        const g = a.into.trim();
-        if (g === PAGE_ROOT_NAME)
+        const rawG = a.into.trim();
+        if (rawG === PAGE_ROOT_NAME)
           return { parent: '', after: w.root.filter((x) => x !== self).at(-1) ?? null };
-        const b = w.blocks.get(g);
+        const b = w.blocks.get(rawG) ?? w.blocks.get(normId(rawG));
+        const g = b?.id ?? rawG;
         if (b?.kind !== 'group')
-          return { error: `${g} 不是组；into 只能写组的名字或 ${PAGE_ROOT_NAME}` };
+          return { error: `${rawG} 不是组；into 只能写组的名字或 ${PAGE_ROOT_NAME}` };
         if (!onPage(w, g)) return { error: `组 ${g} 现在不在页面上` };
         if (self !== undefined && within(w, g, self)) return { error: '不能挪进它自己里面' };
         return { parent: g, after: b.children.filter((x) => x !== self).at(-1) ?? null };
       }
-      const ref = (a.after ?? a.before ?? '').trim();
+      const rawRef = (a.after ?? a.before ?? '').trim();
+      const r = w.blocks.get(rawRef) ?? w.blocks.get(normId(rawRef));
+      const ref = r?.id ?? rawRef;
       if (ref === self) return { error: 'after / before 不能是它自己' };
-      const r = w.blocks.get(ref);
-      if (r === undefined) return { error: `页面上没有叫 ${ref} 的块` };
+      if (r === undefined) return { error: `页面上没有叫 ${rawRef} 的块` };
       if (!onPage(w, ref)) return { error: `${ref} 现在不在页面上（拿掉了）` };
       if (self !== undefined && within(w, r.parent, self)) return { error: '不能挪进它自己里面' };
       if (a.after !== undefined && a.after.trim() !== '') return { parent: r.parent, after: ref };
@@ -171,9 +174,9 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
     };
     const newName = (raw: string | undefined): string => {
       if (raw === undefined || raw.trim() === '') return fresh();
-      const id = raw.trim();
+      const id = normId(raw);
       if (id.length > 40) throw new OpError('名字太长，几个字就好');
-      if (/[\s/\\<>"'`]/.test(id)) throw new OpError(`名字里不要有空白、斜杠、引号或尖括号：${id}`);
+      if (/[/\\<>"'`]/.test(id)) throw new OpError(`名字里不要有斜杠、引号或尖括号：${id}`);
       if (isLearnerId(id)) throw new OpError('L<数字> 是学习者的话的名字，换一个');
       if (id === PAGE_ROOT_NAME) throw new OpError(`${PAGE_ROOT_NAME} 指页面本身，换一个名字`);
       if (w.blocks.has(id)) throw new OpError(`已经有叫 ${id} 的块了（拿掉的也算），换一个名字`);
@@ -225,11 +228,13 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
         const kind = kindOf() ?? 'md';
         const id = newName(a.id);
         if (kind === 'group') {
-          const wrap = (a.ids ?? []).map((x) => x.trim()).filter((x) => x !== '');
-          for (const x of wrap) {
-            const b = need(x, 'ids 里的块');
+          const wrap: string[] = [];
+          for (const rawX of a.ids ?? []) {
+            if (rawX.trim() === '') continue;
+            const b = need(rawX, 'ids 里的块');
             if (typeof b === 'string') return b;
-            if (!onPage(w, x)) return `${x} 现在不在页面上`;
+            if (!onPage(w, b.id)) return `${b.id} 现在不在页面上`;
+            if (!wrap.includes(b.id)) wrap.push(b.id);
           }
           let pos = position(true);
           if (typeof pos === 'object' && 'error' in pos) return pos.error;
@@ -417,19 +422,22 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
       case 'merge': {
         const b = need(a.id);
         if (typeof b === 'string') return b;
-        const others = (a.ids ?? []).map((x) => x.trim()).filter((x) => x !== '' && x !== b.id);
-        if (others.length === 0) return 'merge 要写 ids：并进 id 的块';
         const want = b.kind === 'learner' ? 'learner' : 'md';
         if (b.kind !== 'md' && b.kind !== 'learner') return '只有文字块（或学习者的话之间）能合并';
+        const others: string[] = [];
         const parts = [await textOf(b)];
-        for (const x of others) {
-          const ob = need(x, 'ids 里的块');
+        for (const rawX of a.ids ?? []) {
+          if (rawX.trim() === '') continue;
+          const ob = need(rawX, 'ids 里的块');
           if (typeof ob === 'string') return ob;
-          if (!onPage(w, x)) return `${x} 现在不在页面上`;
+          if (ob.id === b.id || others.includes(ob.id)) continue;
+          if (!onPage(w, ob.id)) return `${ob.id} 现在不在页面上`;
           if ((ob.kind === 'learner' ? 'learner' : ob.kind) !== want)
-            return `${x} 和 ${b.id} 不是同一种（${KIND_LABEL[ob.kind]} / ${KIND_LABEL[b.kind]}），不能合并`;
+            return `${ob.id} 和 ${b.id} 不是同一种（${KIND_LABEL[ob.kind]} / ${KIND_LABEL[b.kind]}），不能合并`;
+          others.push(ob.id);
           parts.push(await textOf(ob));
         }
+        if (others.length === 0) return 'merge 要写 ids：并进 id 的块';
         const hash = await put(parts.filter((t) => t !== undefined).join('\n\n'));
         return {
           ops: [
@@ -558,10 +566,11 @@ export function blockTools(o: BlockToolDeps, loopId: string): ToolSpec[] {
       },
       run: async (a) => {
         const s = pageState(await records());
-        const id = typeof a.id === 'string' ? a.id.trim() : '';
-        if (id === '') return ok(await outline(s));
-        const b = s.blocks.get(id);
-        if (b === undefined) return err(`页面上没有叫 ${id} 的块。\n${await outline(s)}`);
+        const rawId = typeof a.id === 'string' ? a.id.trim() : '';
+        if (rawId === '') return ok(await outline(s));
+        const b = s.blocks.get(rawId) ?? s.blocks.get(rawId.replace(/\s+/g, '-'));
+        const id = b?.id ?? rawId;
+        if (b === undefined) return err(`页面上没有叫 ${rawId} 的块。\n${await outline(s)}`);
         const meta = [
           `${id} ${KIND_LABEL[b.kind]} 现在第 ${String(b.version)} 版`,
           b.removed === true

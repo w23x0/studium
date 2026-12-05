@@ -1,8 +1,7 @@
 // 学习页的接口（会话/学习对话.md §11）：/api/sessions/<学习 id>/screens/…
-// 旧学习只读看的组件、学习者在页面 / 组件上的操作、运行时报错、试跑结果、页面改动应用了没有（W23）。类型在 src/shared/screen.ts。
+// 学习者在页面 / 交互块上的操作、运行时报错、页面改动应用结果。类型在 src/shared/screen.ts。
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MineruTokenBody } from '../../shared/protocol.ts';
-import type { OldComponentsResponse } from '../../shared/screen.ts';
 import { BadRequestError, type Studium } from '../studium.ts';
 
 const MAX_BODY = 1 << 16;
@@ -15,7 +14,7 @@ export async function screenRoute(
   method: string,
   studium: Studium,
 ): Promise<boolean> {
-  const [, a, id, b, c, d] = parts;
+  const [, a, id, b, c] = parts;
   // MinerU 密钥（临时入口）：只回配了没有，不回密钥本身
   if (a === 'settings' && id === 'mineru-token' && parts.length === 3) {
     if (method === 'PUT') {
@@ -26,16 +25,11 @@ export async function screenRoute(
     send(res, 200, { set: await studium.mineruTokenSet() } satisfies MineruTokenBody);
     return true;
   }
-  if (a !== 'sessions' || id === undefined || b !== 'screens') return false;
-  const screens = studium.screens;
-  const n = parts.length;
-  if (n === 4 && method === 'GET') {
-    send(res, 200, (await screens.oldComponents(id)) satisfies OldComponentsResponse);
-    return true;
-  }
+  if (a !== 'sessions' || id === undefined || b !== 'screens' || parts.length !== 5) return false;
   if (method !== 'POST') return false;
+  const screens = studium.screens;
   const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
-  if (n === 5 && c === 'action') {
+  if (c === 'action') {
     const text = str(body.text, 'text').slice(0, 1000);
     await screens.act(id, {
       component: str(body.component, 'component'),
@@ -46,7 +40,7 @@ export async function screenRoute(
     send(res, 200, {});
     return true;
   }
-  if (n === 5 && c === 'error') {
+  if (c === 'error') {
     await screens.error(
       id,
       str(body.component, 'component'),
@@ -56,8 +50,8 @@ export async function screenRoute(
     send(res, 200, {});
     return true;
   }
-  if (n === 5 && c === 'applied') {
-    // 页面改动在浏览器里应用了没有（W23）：先说收到，应用完再交报错
+  if (c === 'applied') {
+    // 页面改动在浏览器里应用了没有：先说收到，应用完再交报错
     const line = int(body.line, 'line');
     if (body.received === true) studium.applies.received(id, line);
     else {
@@ -70,20 +64,6 @@ export async function screenRoute(
         await studium.lateApplied(id, line, got);
       }
     }
-    send(res, 200, {});
-    return true;
-  }
-  if (n === 6 && c === 'trial' && d !== undefined) {
-    // 浏览器先说一声收到了（开始跑），跑完再交结果
-    if (body.received === true) {
-      screens.trialReceived(d);
-      send(res, 200, {});
-      return true;
-    }
-    screens.trialResult(d, {
-      ok: body.ok === true,
-      ...(typeof body.error === 'string' ? { error: body.error.slice(0, 2000) } : {}),
-    });
     send(res, 200, {});
     return true;
   }
