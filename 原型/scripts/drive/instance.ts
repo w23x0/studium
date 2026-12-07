@@ -1,7 +1,4 @@
-// 驱动工具连的“实例”：一个跑着的 Studium 核心。两种：
-//   own      —— 驱动工具自己起的副本（拷一份数据或空数据、另一个端口与口令），down 时关掉；
-//   attached —— 接上已经在跑的核心（默认是正式服务），down 只关陪跑的浏览器、不动核心。
-// 登记在 <原型>/var-drive/<名字>/instance.json；var-drive/current 记最近用的那个。
+// 驱动工具连的“实例”：own（副本）与 attached（接上已在跑的核心）。
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -30,14 +27,10 @@ export interface Instance {
   kind: 'own' | 'attached';
   url: string;
   token: string;
-  /** own：副本的数据目录；attached：知道的话记上（读口令用）。 */
   dataDir?: string;
-  /** own：数据从哪拷来（空数据没有）。 */
   copiedFrom?: string;
-  /** own：拷数据的时刻；之前的续接凭据接上时分叉（STUDIUM_FORK_RESUME_BEFORE）。 */
   copiedAt?: string;
   pid?: number;
-  browserPid?: number;
   startedAt: string;
 }
 
@@ -45,11 +38,11 @@ export function instanceDir(name: string): string {
   if (!/^[\w.-]+$/.test(name)) throw new DriveError(`实例名只能用字母、数字、. _ -：${name}`);
   const dir = resolve(RUNS, name);
   if (dirname(dir) !== RUNS) throw new DriveError(`实例名不能是 . 或 ..：${name}`);
-  // 不沿登记目录的链接读写、停进程或删除；旧的异常登记也必须先人工核对。
   for (const p of [RUNS, dir]) {
     const st = lstatSync(p, { throwIfNoEntry: false });
-    if (st !== undefined && !st.isDirectory())
+    if (st !== undefined && !st.isDirectory()) {
       throw new DriveError(`实例目录不是普通目录，拒绝操作：${p}`);
+    }
   }
   return dir;
 }
@@ -60,11 +53,13 @@ function checkedDir(inst: Instance): string {
   if (kind !== 'own' && kind !== 'attached') throw new DriveError(`实例登记种类无效：${inst.name}`);
   if (inst.kind === 'own') {
     const data = join(dir, 'data');
-    if (inst.dataDir === undefined || resolve(inst.dataDir) !== data)
+    if (inst.dataDir === undefined || resolve(inst.dataDir) !== data) {
       throw new DriveError(`副本数据目录与实例登记不符，拒绝操作：${inst.name}`);
+    }
     const st = lstatSync(data, { throwIfNoEntry: false });
-    if (st !== undefined && !st.isDirectory())
+    if (st !== undefined && !st.isDirectory()) {
       throw new DriveError(`副本数据目录不是普通目录，拒绝操作：${data}`);
+    }
   }
   return dir;
 }
@@ -97,13 +92,11 @@ export function setCurrent(name: string): void {
   writeFileSync(join(RUNS, 'current'), `${name}\n`);
 }
 
-/** 用哪个实例：--on 给的 > STUDIUM_DRIVE > 最近用的 > 只有一个时就是它。 */
 export function pick(on: string | undefined): Instance {
   const explicit = on ?? process.env.STUDIUM_DRIVE;
   if (explicit !== undefined && explicit !== '') return load(explicit);
   const cur = join(RUNS, 'current');
   const last = existsSync(cur) ? readFileSync(cur, 'utf8').trim() : '';
-  // 最近用的那个已经删了（down --purge）就当没有
   if (last !== '' && existsSync(join(instanceDir(last), 'instance.json'))) return load(last);
   const all = list();
   if (all.length === 1 && all[0] !== undefined) return all[0];
@@ -124,12 +117,10 @@ export function alive(pid: number | undefined): boolean {
     process.kill(pid, 0);
     return true;
   } catch {
-    // 进程不在（ESRCH）或不是我们的：都当不在
     return false;
   }
 }
 
-/** 正式数据在哪：STUDIUM_DATA > 本目录的 var > git 主工作区的 原型/var（在 worktree 里跑时）。 */
 export function defaultDataDir(): string {
   if (process.env.STUDIUM_DATA !== undefined) return resolve(process.env.STUDIUM_DATA);
   const here = join(ROOT, 'var');
@@ -146,23 +137,16 @@ export function defaultDataDir(): string {
   throw new DriveError('找不到正式数据目录：用 --from 指定，或设 STUDIUM_DATA');
 }
 
-// ───────────── 起副本 ─────────────
-
 export interface UpOptions {
   name: string;
-  /** 从哪拷数据；不给 = 空数据。 */
   from: string | undefined;
   port?: number;
-  /** 截短：会话 id → 留前几行（这之后它新开的讨论串一起拿掉）。 */
   cuts: Map<string, number>;
-  /** 整个拿掉的会话。 */
   drops: string[];
-  /** 数据已在（上次 down 时留着）就接着用，不重拷。 */
   keep: boolean;
   build: boolean;
 }
 
-/** 不拷的：锁、派生索引（启动时从正本重建）、口令（副本用新的）、套接字等非普通文件。 */
 const SKIP_TOP = new Set(['.lock', 'token']);
 
 export async function up(o: UpOptions): Promise<Instance> {
@@ -170,8 +154,9 @@ export async function up(o: UpOptions): Promise<Instance> {
   if (existsSync(join(dir, 'instance.json'))) {
     const old = load(o.name);
     if (old.kind === 'attached') throw new DriveError(`${o.name} 是接上的实例，换个名字`);
-    if (alive(old.pid))
+    if (alive(old.pid)) {
       throw new DriveError(`${o.name} 还在跑（pid ${String(old.pid)}），先 drive down`);
+    }
   }
   const data = join(dir, 'data');
   let copiedFrom: string | undefined;
@@ -185,8 +170,9 @@ export async function up(o: UpOptions): Promise<Instance> {
     mkdirSync(data, { recursive: true });
     if (o.from !== undefined) {
       const src = resolve(o.from);
-      if (!existsSync(join(src, 'sessions')))
+      if (!existsSync(join(src, 'sessions'))) {
         throw new DriveError(`${src} 不像数据目录（没有 sessions/）`);
+      }
       copiedAt = new Date().toISOString();
       copiedFrom = src;
       await cp(src, data, {
@@ -203,28 +189,12 @@ export async function up(o: UpOptions): Promise<Instance> {
       await applyCuts(data, o.cuts, o.drops);
     }
   }
-  // 副本用自己的构建产物（var-drive/<名字>/dist）：正式服务读 dist/，在那里构建会换掉学习者正在用的界面
   const dist = join(dir, 'dist');
-  if (o.build || !existsSync(join(dist, 'ui')) || !existsSync(join(dist, 'page-runtime'))) {
-    console.error('构建界面与页面底座……');
+  if (o.build || !existsSync(join(dist, 'ui'))) {
+    console.error('构建界面……');
     execFileSync(
       'npx',
       ['vite', 'build', '--logLevel', 'warn', '--outDir', join(dist, 'ui'), '--emptyOutDir'],
-      { cwd: ROOT, stdio: 'inherit' },
-    );
-    execFileSync(
-      'npx',
-      [
-        'vite',
-        'build',
-        '-c',
-        'vite.runtime.config.ts',
-        '--logLevel',
-        'warn',
-        '--outDir',
-        join(dist, 'page-runtime'),
-        '--emptyOutDir',
-      ],
       { cwd: ROOT, stdio: 'inherit' },
     );
   }
@@ -265,7 +235,6 @@ export async function up(o: UpOptions): Promise<Instance> {
   return inst;
 }
 
-/** 截短与拿掉（只在副本上做；正式数据只追加，这里改的是拷出来的文件）。 */
 async function applyCuts(data: string, cuts: Map<string, number>, drops: string[]): Promise<void> {
   const sessions = join(data, 'sessions');
   const gone = new Set(drops);
@@ -275,23 +244,19 @@ async function applyCuts(data: string, cuts: Map<string, number>, drops: string[
     const text = await readFile(file, 'utf8');
     const lines = text.split('\n').filter((l, i, a) => i < a.length - 1 || l !== '');
     if (keep >= lines.length) continue;
-    // 产品正本的行号不是模型内核的历史断点。现有续接凭据会加载原文件的全部后续，
-    // 即使 fork 也一样；未实现各内核的准确映射前拒绝伪造回退基线。
     if (lines.some((line) => (JSON.parse(line) as { type?: string }).type === 'model_session')) {
       throw new DriveError(
-        '--cut 暂不支持已有模型历史的会话：只裁产品日志仍会续接未裁的 SDK/Pi 历史。请用完整副本或从空项目重放原输入。',
+        '--cut 暂不支持已有模型历史的会话：只裁产品日志仍会续接未裁的 SDK 历史。请用热分叉（drive thread --fork）或从空项目重放。',
       );
     }
     const kept = lines.slice(0, keep);
     const lastAt = (JSON.parse(kept.at(-1) ?? '{}') as { at?: string }).at;
     await truncate(file, Buffer.byteLength(kept.map((l) => `${l}\n`).join('')));
-    // 截掉的那段里新开的讨论串（挂在它下面、开得比留下的最后一行晚）一起拿掉，往下递归
     if (lastAt !== undefined) for (const c of children(sessions, id, lastAt)) gone.add(c);
   }
   for (const id of gone) {
     rmSync(join(sessions, `${id}.jsonl`), { force: true });
     rmSync(join(data, 'sandbox', id), { recursive: true, force: true });
-    rmSync(join(data, 'screens', id), { recursive: true, force: true });
   }
 }
 
@@ -304,7 +269,6 @@ function children(sessions: string, parent: string, after: string): string[] {
     try {
       opened = JSON.parse(first) as typeof opened;
     } catch {
-      // 开头一行坏了的不是我们要找的讨论串：跳过
       continue;
     }
     if (
@@ -320,7 +284,6 @@ function children(sessions: string, parent: string, after: string): string[] {
   return out;
 }
 
-/** 正式服务的额外环境变量（~/.config/studium.env）：副本也照着用；命令行里的优先。 */
 function studiumEnvFile(): Record<string, string> {
   const file = join(homedir(), '.config', 'studium.env');
   if (!existsSync(file)) return {};
@@ -360,8 +323,6 @@ function freePort(): Promise<number> {
   });
 }
 
-// ───────────── 接上已在跑的核心 ─────────────
-
 export async function attach(o: {
   name: string;
   url: string;
@@ -389,18 +350,11 @@ export async function attach(o: {
   return inst;
 }
 
-// ───────────── 关 ─────────────
-
 export async function down(inst: Instance, purge: boolean): Promise<string[]> {
   checkedDir(inst);
   const said: string[] = [];
-  if (alive(inst.browserPid)) {
-    process.kill(inst.browserPid as number, 'SIGTERM');
-    said.push('陪跑浏览器已关');
-  }
   if (inst.kind === 'own' && alive(inst.pid)) {
     const pid = inst.pid as number;
-    // 核心收到 SIGTERM 会等正在跑的轮结束再关；等不及就强关（副本数据，丢一轮无妨）
     process.kill(pid, 'SIGTERM');
     for (let i = 0; i < 30 && alive(pid); i++) await new Promise((r) => setTimeout(r, 500));
     if (alive(pid)) {
@@ -409,13 +363,9 @@ export async function down(inst: Instance, purge: boolean): Promise<string[]> {
     } else said.push('核心已关');
   }
   const rest: Instance = { ...inst };
-  delete rest.browserPid;
   delete rest.pid;
   if (purge) {
-    // 等进程退出后再核对一次；最终删除始终限于 RUNS 下这个直接子目录。
     const dir = checkedDir(inst);
-    // SDK 目录的路径编码会把 a_b、a-b 等不同实例合到一处，前缀也不能证明会话归属。
-    // 这里仅清当前实例；SDK 续接缓存保留，不能按目录名递归删除其他实例的历史。
     rmSync(dir, { recursive: true, force: true });
     said.push(inst.kind === 'own' ? '副本数据与登记已删（SDK 续接缓存保留）' : '登记已删');
   } else save(rest);

@@ -1,5 +1,4 @@
-// 标题栏右边的项目按钮：资料、项目说明（原来是项目里的一排标签，T3 Code 的标题栏右侧放这类入口）。
-// 当前在哪一页就把那颗按钮标成按下。
+// 标题栏右侧的项目快捷按钮：资料、长期说明。
 import { FilesIcon, SlidersHorizontalIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -12,7 +11,7 @@ export function ProjectActions(props: {
 }) {
   const items = [
     { key: 'materials', title: '资料', icon: FilesIcon },
-    { key: 'instructions', title: '项目说明', icon: SlidersHorizontalIcon },
+    { key: 'instructions', title: '长期说明', icon: SlidersHorizontalIcon },
   ] as const;
   return (
     <>
@@ -30,7 +29,7 @@ export function ProjectActions(props: {
             onClick={() =>
               props.onGo(
                 on
-                  ? { page: 'chat', projectId: props.projectId, current: props.projectId }
+                  ? { page: 'home', projectId: props.projectId }
                   : { page: key, projectId: props.projectId },
               )
             }

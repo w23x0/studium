@@ -3,9 +3,28 @@
 import type { TokenParts } from './usage.ts';
 import type { MessageImage } from './protocol-images.ts';
 
-/** main 主对话 · loop 一次学习的对话 · import 导入处理。程序只认这三种；磁盘上别的种类是旧数据，不进索引、界面不列。 */
+/**
+ * main 项目确定性容器账本（2026-12-07 起不再作为 AI 会话运行；旧历史聊天只读保留）
+ * loop 通用学习讨论串（唯一前台交互会话）
+ * import 后台资料导入处理
+ */
 export const CONVERSATION_KINDS = ['main', 'loop', 'import'] as const;
 export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
+
+/** 派生来源指针（UI 拆新串或热分叉）。 */
+export interface LineagePointer {
+  sessionId: string;
+  line: number;
+  /** 拆新串时附带的选中文本片段（可选）。 */
+  excerpt?: string;
+}
+
+/** 从外部工程日志条目一键开串时的来源引用。 */
+export interface EngineeringLogOrigin {
+  dirId: string;
+  dirName: string;
+  line: number;
+}
 
 export interface SessionOpened {
   type: 'session_opened';
@@ -13,12 +32,21 @@ export interface SessionOpened {
   sessionId: string;
   kind: ConversationKind;
   title: string;
-  /** 从哪个会话开出来的（学习对话、导入会话 → 主对话）。 */
+  /** 所属项目 id（`main` 容器账本 id）；随手快问串初建时为空，事后可经 `thread_assigned` 归入项目。 */
   parent?: string;
-  /** 挂在父会话的哪一行下（讨论串 → 主对话里那条学习者消息）。 */
+  /** 旧数据：挂在主对话的哪一行下。 */
   anchorLine?: number;
-  /** 学习页：`blocks` = 块页面（src/shared/page-blocks.ts）；旧值（`stream`、`env` 或缺省）只读显示对话记录。 */
-  page?: 'stream' | 'env' | 'blocks';
+  /** `linear` = 2026-12-07 起的单栏通用学习串；旧值（`blocks`/`env`/`stream`/缺省）只读显示历史。 */
+  page?: 'stream' | 'env' | 'blocks' | 'linear';
+  /** UI 拆新串（`spawn`）：新起干净上下文并直附母串路标与拆出点双边切片。 */
+  spawnedFrom?: LineagePointer;
+  /**
+   * UI 热分叉（`fork`）：克隆截至 `sessionId:L<line>` 的上下文；
+   * 本文件绝不复制重编前 `line` 行，共享前缀统一保留母串坐标，冷却提炼水位线从本文件自身行起算。
+   */
+  forkedFrom?: LineagePointer;
+  /** 从项目绑定的 `engineering-log.jsonl` 某行一键开串。 */
+  engLogOrigin?: EngineeringLogOrigin;
 }
 
 export interface UserMessage {
@@ -40,7 +68,7 @@ export interface MaterialClassification {
   by: 'learner';
 }
 
-/** 学习者选中的页面上的一处：在哪一块、他当时看到的是第几版，以及前后几个字。 */
+/** 学习者选中的页面上的一处。 */
 export interface MessageQuote {
   line?: number;
   file?: string;
@@ -52,22 +80,34 @@ export interface MessageQuote {
   after?: string;
 }
 
+/** 当轮回复正文中内联引用的沙盒图片按轮冻结后的快照记录。 */
+export interface SnapshotImage {
+  /** 正文 Markdown 中写的原始相对路径（如 `plots/bode.png`）。 */
+  path: string;
+  /** 快照内容 SHA-256（存于 `<数据>/snapshots/<sha256>.<ext>`）。 */
+  sha256: string;
+  ext: string;
+  mimeType: string;
+  alt?: string;
+}
+
 export interface AssistantMessage {
   type: 'assistant_message';
   at: string;
   text: string;
+  /** 本轮内联展示并按轮固化的沙盒定量图快照，防后续同名文件覆盖。 */
+  snapshots?: SnapshotImage[];
 }
 
-/** 程序追加给模型的事实（一次学习结束了等）；不是学习者说的话。 */
+/** 程序追加给模型的事实；不是学习者说的话。 */
 export interface ProgramFact {
-  /** 存下但不唤醒；下一轮由程序附上。 */
   deferred?: true;
   type: 'program_fact';
   at: string;
   text: string;
 }
 
-/** 模型调了我们的工具：程序记下调了什么、得到什么（如读了哪份资料）。 */
+/** 模型调了我们的工具：程序记下调了什么、得到什么。 */
 export interface ToolCall {
   type: 'tool_call';
   at: string;
@@ -77,10 +117,7 @@ export interface ToolCall {
   isError: boolean;
 }
 
-/**
- * 沙盒里的一个动作（读 / 写 / 跑命令……），由程序当场记（记录/对话与事件记录.md §3），不靠模型自报。
- * `path` 是虚拟路径。
- */
+/** 沙盒里的一个动作（读 / 写 / 跑命令……），由程序当场记。 */
 export interface SandboxAction {
   type: 'sandbox_action';
   at: string;
@@ -90,11 +127,10 @@ export interface SandboxAction {
   command?: string;
   summary: string;
   ok: boolean;
-  /** 写类动作写进去的文字（整份写 = 全文；追加 = 追加的部分）。 */
   content?: string;
 }
 
-/** 模型适配层吐出的原始消息，逐条原样（含思考块）。只有该会话自己读。 */
+/** 模型适配层吐出的原始消息，逐条原样（含思考块）。 */
 export interface ModelRaw {
   type: 'model_raw';
   at: string;
@@ -102,9 +138,8 @@ export interface ModelRaw {
   payload: unknown;
 }
 
-/** 模型侧会话的续接凭据（如 Agent SDK 的 session_id），重启后接着同一份上下文。 */
+/** 模型侧会话的续接凭据（如 Agent SDK 的 session_id）。 */
 export interface ModelSession {
-  /** API 服务标识；旧记录未填表示账号登录通道。 */
   connection?: string;
   type: 'model_session';
   at: string;
@@ -112,10 +147,7 @@ export interface ModelSession {
   token: string;
 }
 
-/**
- * 核心请求适配器采用的系统提示词与我们的工具（不证明 SDK 实际生效）（11-03：导出上下文时要看到当时的版本，提示词文件会改）；
- * 和上一条一样就不再记。内置工具（读写、命令、联网）的定义在 SDK 里，只记名字。
- */
+/** 核心请求适配器采用的系统提示词与工具快照（新串首轮冻结，续接沿用）。 */
 export interface ContextOpened {
   evidence?: 'requested';
   type: 'context_opened';
@@ -126,10 +158,9 @@ export interface ContextOpened {
   subagents: { name: string; description: string; prompt: string }[];
 }
 
-/** 模型侧报告的实际执行模型名（不是别名、不是适配器名）；名字变了才追加一条。 */
+/** 模型侧报告的实际执行模型名（不是可变别名）。 */
 export interface ModelUsed {
   connection?: string;
-  /** 本轮采用的配置；用于重启后判断对话栏的待生效选择。 */
   selection?: { model?: string; effort?: string };
   type: 'model_used';
   at: string;
@@ -141,59 +172,113 @@ export interface TurnFailed {
   type: 'turn_failed';
   at: string;
   reason: string;
-  /**
-   * 模型服务交回的报错原句（如额度用完时 SDK 把“You've hit your session limit…”当一条助手消息交回）。
-   * 它不是模型说的话：只记在这里，不记成 assistant_message。
-   */
   notice?: string;
 }
 
-/** 旧数据：一次学习结束（W19 起学习对话结束记 thread_closed）；读时算已结束。 */
+/** 旧数据：一次学习结束（历史只读兼容）。 */
 export interface LoopEnded {
   type: 'loop_ended';
   at: string;
 }
 
-/** 本轮附在输入前的当前事实（主对话每轮从记录给），可回查。 */
+/**
+ * 本轮随用户输入在上下文尾部追加的确定性事实（`turn_context`，严禁回改开场前缀）。
+ * `deliveredContext` 为该轮正常跑完后的送达回执，连带固化水位线。
+ */
 export interface TurnContext {
-  /** 空 text 的投递回执：该轮正常完成后才确认对应上下文，失败/中断可重试。 */
   deliveredContext?: number;
-  /** 本轮附上的延后事实行号；重启后也不重复投递。 */
   deferredLines?: number[];
-  /** 本轮新收或重投的程序转交；只在正常完成回执后算送达。 */
   relayLines?: number[];
+  /** 首轮开场底座（或热分叉继承母串开场底座）已就位标记。 */
+  openingDelivered?: true;
+  /** 本轮投递后已对齐的全局个人说明版本号。 */
+  globalInstructionsRev?: number;
+  /** 本轮投递后已对齐的本项目说明行号/版本号。 */
+  projectInstructionsRev?: number;
+  /** 快问串归入项目后的接入通知已送达标记。 */
+  assignedProjectNotified?: string;
+  /** 直接子串（严格 1 跳）路标水位线（childSessionId -> childLastRouteLine）。 */
+  childRouteWatermarks?: Record<string, number>;
+  /** 外部工程日志水位线（dirId -> lastLine）。 */
+  engLogWatermarks?: Record<string, number>;
   type: 'turn_context';
   at: string;
-  /** 这条事实是附在哪条输入前的（主对话里那条输入的行号）。 */
   forLine: number;
   text: string;
 }
 
-/** 主对话开出一个讨论串，挂在某条学习者消息下（`docs/设计/会话/主对话.md`）。 */
+/** 随手快问串事后归入某项目（原 sessionId 与行号保持不变）。 */
+export interface ThreadAssigned {
+  type: 'thread_assigned';
+  at: string;
+  projectId: string;
+}
+
+/** 本串私有的稀疏路线路标草稿（目标确立/转向、大步子节点走通、跳步欠账）。 */
+export interface RouteNote {
+  type: 'route_note';
+  at: string;
+  text: string;
+  refLine?: number;
+}
+
+/** 讨论串内调工具修改全局或项目持久说明的回执（界面显眼回显并支持一键撤销）。 */
+export interface InstructionsUpdated {
+  type: 'instructions_updated';
+  at: string;
+  scope: 'global' | 'project';
+  projectId?: string;
+  rev: number;
+  prevText: string;
+  text: string;
+  learnerLine: number;
+  undone?: boolean;
+  /** 当 undone === true 时，指向被撤销的那条原 instructions_updated 记录行号。 */
+  undoneLine?: number;
+}
+
+/** 项目显式绑定的本机外部工程目录（记在项目账本里）。 */
+export interface ProjectEngineeringDir {
+  type: 'project_engineering_dir';
+  at: string;
+  op: 'add' | 'remove';
+  id: string;
+  name: string;
+  path: string;
+}
+
+/** 后台自然冷却增量提炼在讨论串正本留下的水位线记录。 */
+export interface MemoryTidied {
+  type: 'memory_tidied';
+  at: string;
+  throughLine: number;
+  outcome: 'updated' | 'noop';
+  run: string;
+  model?: string;
+}
+
+/** 旧数据：主对话开出一个讨论串。 */
 export interface TaskOpened {
   type: 'task_opened';
   at: string;
   sessionId: string;
   kind: ConversationKind;
   title: string;
-  /** 挂在主对话的哪一行下。 */
   anchorLine: number;
 }
 
-/** 项目名。会话开头的名字不改，界面与列表取最新一条。 */
+/** 项目名。开头名字不改，取最新一条。 */
 export interface ProjectTitle {
   type: 'project_title';
   at: string;
   title: string;
-  /** learner = 学习者在界面上改的名（左栏“重命名”）；goal = 旧数据。 */
   source: 'goal' | 'learner';
 }
 
-/** 讨论串结束 / 重开（照 Claude 项目的讨论串：结束只是收起，再说话就重开）。 */
+/** 旧数据：讨论串结束 / 重开（历史只读兼容）。 */
 export interface ThreadClosed {
   type: 'thread_closed';
   at: string;
-  /** main = 主对话结束的；self = 讨论串自己结束的（W12 §3.3）；learner = 学习者在讨论串栏点的（W19）。 */
   by: 'main' | 'self' | 'learner';
   reason: string;
 }
@@ -201,59 +286,46 @@ export interface ThreadClosed {
 export interface ThreadReopened {
   type: 'thread_reopened';
   at: string;
-  /** learner = 学习者在已结束的讨论串里又说话；main = 主对话传话或按学习者的话重开。 */
   by: 'learner' | 'main';
   reason?: string;
 }
 
-/** 讨论串自己起的总结标题（谈的东西变了再起一条）；开头那行的名字不改，界面取最新一条。 */
+/** 讨论串标题（开头那行不改，取最新一条）。 */
 export interface ThreadTitle {
   type: 'thread_title';
   at: string;
   title: string;
 }
 
-/**
- * 项目加 / 去掉一份资料（只作记录）。W11 起本项目能读什么按资料的归属算（`<数据>/资料/<id>/source.json`），
- * 不再折叠这些记录；删 = 资料标删，各项目都读不到。
- */
 export interface ProjectMaterial {
   type: 'project_material';
   at: string;
   op: 'add' | 'remove';
-  /** 资料 id（项目资料区里的一份，工单 W8）。 */
   material?: string;
 }
 
-/**
- * 上传的一份分到了哪边（工单 W9 §4.2）：程序先按扩展名粗分，拿不准的交模型判一次；学习者改判再记一条，
- * 以最后一条为准。记在项目主对话里。
- */
 export interface UploadRouted {
   type: 'upload_routed';
   at: string;
   upload: string;
-  /** 上传里的相对路径（整个笔记文件夹 = 文件夹名）。 */
   file: string;
   routedTo: '资料' | '学过的';
   by: 'model' | 'learner';
   reason?: string;
-  /** 归属（W11）：分流时模型顺带判的；改归属另记 material_owner。旧行没有。 */
   owner?: '学习者' | '项目';
-  /** 落到了哪：资料 id / 外部导入 id；落不下写原因。 */
   material?: string;
   import?: string;
   problem?: string;
 }
 
-/** 项目说明（记录/项目说明.md）：每次改动存一版，当前值 = 最后一条。记在项目主对话里。 */
+/** 项目说明（记在项目账本里，每次改动追加一版）。 */
 export interface ProjectInstructions {
   type: 'project_instructions';
   at: string;
   text: string;
-  by: 'learner' | 'main';
-  /** 主对话代写时：学习者那句话所在行。 */
+  by: 'learner' | 'main' | 'loop';
   forLine?: number;
+  fromSession?: string;
 }
 
 export type LogRecord =
@@ -271,6 +343,11 @@ export type LogRecord =
   | TurnFailed
   | LoopEnded
   | TurnContext
+  | ThreadAssigned
+  | RouteNote
+  | InstructionsUpdated
+  | ProjectEngineeringDir
+  | MemoryTidied
   | TaskOpened
   | ProjectTitle
   | ThreadClosed
@@ -292,59 +369,39 @@ export type LogRecord =
   | MessageEdited
   | MessageReaction;
 
-/**
- * 别的会话发来的一句话（W12 §3.1，照 Claude 讨论串的 wake）：记在收话的会话里，交给它的模型时写明谁发的、什么时候。
- * cited = 附上的学习者原话（程序照抄，标成学习者的原话）；reply = 这是对方回它先前发去的话（再回就不转回去）。
- */
+/** 旧数据：跨会话消息。 */
 export interface ThreadMessage {
-  /** 程序已附的来源主对话原文截至哪行。 */
   relayThrough?: number;
   type: 'thread_message';
   at: string;
-  /** 发话的会话 id。 */
   from: string;
   text: string;
   cited?: { session: string; line: number; at: string; text: string }[];
   reply?: true;
-  /**
-   * 程序附给模型、不算对话原文的内容（W14 §1.2：开场的沙盒说明、现在、记忆的总索引与最近的经历条目）。
-   * 新转交先附背景原文与事实、再给本轮原话与传话说明；对话原文（renderTranscript）、给人和别的对话看的地方都不带。
-   */
   attached?: string;
 }
 
-/**
- * 学习者删了一个讨论串（W12 §4.3）：记在主对话里，只追加；之后界面不显示、别的会话读不到、学过的记录与沙盒里
- * 不再包含。被删的会话正本留着。
- */
+/** 学习者删除讨论串（记在项目账本或全局删除表里，原会话正本保留在磁盘）。 */
 export interface ThreadDeleted {
   type: 'thread_deleted';
   at: string;
   session: string;
-  /** 删时的标题（主对话上下文里那一句用）。 */
   title: string;
 }
 
-/** 学习者在生成中途点了停止（W12 §4.4）：这一轮断开；下一轮交给模型时前面接一句。 */
 export interface TurnStopped {
   type: 'turn_stopped';
   at: string;
 }
 
-/**
- * 改了一条话（W12 §4.4）：learner = 学习者停下后改自己刚发的那句（界面只显示改后的，改前那句之后的回答不再显示）；
- * model = 主对话改自己上一条说的话（照 Claude 的 edit_message）。原来那行不动。
- */
 export interface MessageEdited {
   type: 'message_edited';
   at: string;
-  /** 改的是哪一行。 */
   line: number;
   text: string;
   by: 'learner' | 'model';
 }
 
-/** 主对话对学习者一句话回了一个表情、没有说话（W12 §3.2，照 Claude 的 react）。 */
 export interface MessageReaction {
   type: 'message_reaction';
   at: string;
@@ -352,7 +409,6 @@ export interface MessageReaction {
   emoji: string;
 }
 
-/** 一份资料的归属改了（W11，记录/资料.md「存在一处、按归属读」）：记在发起改动的主对话里，同时写 source.json。 */
 export interface MaterialOwnerChanged {
   type: 'material_owner';
   at: string;
@@ -361,45 +417,32 @@ export interface MaterialOwnerChanged {
   by: 'model' | 'learner';
 }
 
-/**
- * 别的会话来问这个项目的主对话（W11 §6，试验）：从主对话分叉答一次，分叉不接回主对话的线；
- * 记在被问的主对话里，只作记录，不进它的上下文。
- */
 export interface ProjectAsked {
   type: 'project_asked';
   at: string;
-  /** 来问的会话 id。 */
   from: string;
   question: string;
   answer: string;
 }
 
-/** 一轮跑完时主模型上下文有多大（10-29 起，所有会话；只记、不显示）：最后一次回话的 input + 缓存读 + 缓存写。 */
 export interface ContextUsed {
-  /** 服务报告的上下文上限；旧记录或未报告时省略。 */
   limit?: number;
   type: 'context_used';
   at: string;
-  /** 上下文大小（token）。 */
   tokens: number;
-  /** 这一轮主模型输出了多少（token，各次回话相加）。 */
   output: number;
-  /** 适配器已归一的本轮用量；旧记录没有时仍从 Claude 原始消息计算输入与缓存。 */
   parts?: TokenParts;
 }
 
-/** 学习者在交互块上的一个操作（发出的一句看得懂的话）；身份是学习者。 */
 export interface ComponentAction {
   type: 'component_action';
   at: string;
   component: string;
   text: string;
   awaited: boolean;
-  /** 交互块更新的“现在的状态”（照 MCP Apps 的 update-model-context）：只留最后一次，下次学习者说话时带上。 */
   state?: true;
 }
 
-/** 交互块或页面在学习者那边运行时报错。 */
 export interface ComponentError {
   type: 'component_error';
   at: string;
@@ -408,53 +451,39 @@ export interface ComponentError {
   message: string;
 }
 
-// ───────────── 块页面（11-26，`原型/块页面.md` §2–§6）─────────────
-
-/** 块在父亲里的位置：parent = 组的名字（'' = 页面本身），after = 排在哪个兄弟后面（null = 最前）。 */
+// 旧块页面记录类型（仅做历史 JSONL 只读兼容保留）
 export interface PagePos {
   parent: string;
   after: string | null;
 }
 
-/**
- * 记进正本的一条页面操作（已经由程序检查、解析过：位置是具体的，内容按指纹存在 `<数据>/screens/<学习 id>/文件/`）。
- * 版本不记：按行号重放时程序自己数。学习者的话那一块不由操作新建（从 user_message 来），但能被 content / move / remove。
- */
 export type PageOp =
   | ({
       op: 'insert';
       id: string;
-      /** learner 只出现在拆开学习者的话时（有 from）。 */
       kind: 'md' | 'html' | 'image' | 'group' | 'learner';
       hash?: string;
-      /** image：内容的扩展名（.svg、.png……），送给浏览器时定类型。 */
       ext?: string;
       title?: string;
       collapsed?: true;
       layout?: 'row';
-      /** 拆开时：这一块来自哪一块（学习者的话拆出来的也还是学习者的话，origin 跟着）。 */
       from?: string;
-      /** 没写位置、接在这一轮写到的地方（回应本身那一串）。 */
       follow?: true;
     } & PagePos)
-  /** 换内容（学习者的话：换页面上显示的样子，原话不动）；kind = 同时改形状（md / html / image 之间）。 */
   | { op: 'content'; id: string; hash: string; ext?: string; kind?: 'md' | 'html' | 'image' }
   | ({ op: 'move'; id: string } & PagePos)
   | { op: 'remove'; id: string; into?: string }
   | { op: 'set'; id: string; title?: string; collapsed?: boolean; layout?: 'row' | 'column' }
   | { op: 'asset'; path: string; hash: string | null };
 
-/** 一次页面工具调用生效的几条操作：一起生效。 */
 export interface PageOps {
   type: 'page_ops';
   at: string;
   by: 'model' | 'program';
   ops: PageOp[];
-  /** 学习者要看到删掉的部分（文字块划线）。 */
   compare?: true;
 }
 
-/** 浏览器应用第 line 行的页面操作后报了错，或结果在工具返回之后才到（迟到的才记，及时的写在工具结果里）。 */
 export interface PageApplied {
   type: 'page_applied';
   at: string;
@@ -467,4 +496,6 @@ export interface PageApplied {
 export interface NumberedRecord {
   line: number;
   record: LogRecord;
+  /** 热分叉继承前缀时标明原始物理所属会话 id（不重编行号）。 */
+  originSessionId?: string;
 }

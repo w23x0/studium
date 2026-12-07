@@ -1,7 +1,7 @@
 import type { SessionSummary } from './protocol.ts';
 import type { LogRecord } from './records.ts';
 
-/** 界面“最近活动”：发话、页面内容与学习者操作；后台上下文、维护与模型流水不顶走最近学过的串。 */
+/** 界面“最近活动”：发话、回复、改话与路标；后台维护与模型原始流水不顶走最近学过的串。 */
 export function isVisibleActivity(record: LogRecord): boolean {
   switch (record.type) {
     case 'session_opened':
@@ -9,6 +9,7 @@ export function isVisibleActivity(record: LogRecord): boolean {
     case 'assistant_message':
     case 'message_edited':
     case 'message_reaction':
+    case 'route_note':
       return true;
     case 'component_action':
       return record.state !== true;
@@ -19,7 +20,6 @@ export function isVisibleActivity(record: LogRecord): boolean {
   }
 }
 
-/** 初次列表与 SSE 共用一份活动时间；旧服务没有可见活动字段时保留原来的排序。 */
 export function sessionActivityAt(
   session: SessionSummary,
   activity: Readonly<Record<string, string>> = {},

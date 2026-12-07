@@ -1,5 +1,8 @@
 import type {
+  AddEngineeringDirRequest,
+  EngineeringDirView,
   MaterialOwner,
+  ProjectHomeResponse,
   ProjectInstructionsResponse,
   ProjectMaterialsResponse,
   UploadsResponse,
@@ -10,8 +13,9 @@ const projectPath = (project: string) => `/projects/${encodeURIComponent(project
 const materialPath = (project: string, material: string) =>
   `${projectPath(project)}/materials/${encodeURIComponent(material)}`;
 
-/** 项目资料与长期说明；上传文件本身沿用 api.upload。 */
+/** 项目主页、资料、长期说明与外部工程目录挂载；上传文件本身沿用 api.upload。 */
 export const projectApi = {
+  home: (project: string) => call<ProjectHomeResponse>(`${projectPath(project)}/home`),
   materials: (project: string) =>
     call<ProjectMaterialsResponse>(`${projectPath(project)}/materials`),
   uploads: (project: string) => call<UploadsResponse>(`${projectPath(project)}/uploads`),
@@ -45,4 +49,16 @@ export const projectApi = {
       method: 'PUT',
       body: JSON.stringify({ text, expectedLine }),
     }),
+  engineeringDirs: (project: string) =>
+    call<{ dirs: EngineeringDirView[] }>(`${projectPath(project)}/engineering-dirs`),
+  addEngineeringDir: (project: string, req: AddEngineeringDirRequest) =>
+    call<{ dirs: EngineeringDirView[] }>(`${projectPath(project)}/engineering-dirs`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  removeEngineeringDir: (project: string, dirId: string) =>
+    call<{ dirs: EngineeringDirView[] }>(
+      `${projectPath(project)}/engineering-dirs/${encodeURIComponent(dirId)}`,
+      { method: 'DELETE' },
+    ),
 };

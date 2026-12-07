@@ -1,10 +1,8 @@
-// 驱动工具：让 agent（或人）从命令行驱动 Studium 的对话——起副本或接正式服务、以学习者身份发话、等全项目说完、
-// 读原文与页面。说明见 原型/驱动.md；用法：npm run drive -- help
+// 驱动工具：让 agent（或人）从命令行驱动 Studium 的单栏学习讨论串——起副本或接正式服务、开串/分叉/发话、
+// 等对话安静、触发自然冷却增量提炼。说明见 原型/驱动.md；用法：npm run drive -- help
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import type { DrivePageResponse } from '../src/shared/protocol-drive.ts';
-import type { MessageQuote } from '../src/shared/records.ts';
-import { runBrowser } from './drive/browser.ts';
+import type { LineagePointer, MessageQuote } from '../src/shared/records.ts';
 import { DriveError, type Client } from './drive/client.ts';
 import {
   alive,
@@ -12,51 +10,44 @@ import {
   clientOf,
   defaultDataDir,
   down,
-  instanceDir,
   list,
   pick,
-  save,
   setCurrent,
   up,
-  type Instance,
-  ROOT,
 } from './drive/instance.ts';
 import { collect, delta, renderDelta, renderReport, type TurnReport } from './drive/report.ts';
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
-import { openSync } from 'node:fs';
 
 const HELP = `驱动工具（说明见 原型/驱动.md）
 
 实例
   up [名字=test]        起副本：拷正式数据（或 --from <目录> / --empty），另起端口与口令
-                        --cut <会话id>:<行数>  截到前几行（之后它新开的讨论串一起拿掉），可多次
-                        --drop <会话id>  整个拿掉，可多次 · --keep 数据在就不重拷 · --port N
-                        --no-browser 不开陪跑浏览器 · --build 重新构建界面
-  attach [名字=prod]    接上已在跑的核心（默认正式服务 127.0.0.1:4317，口令读正式数据目录）
-                        --url · --token · --data · --browser 开陪跑浏览器
-  down [名字]           关（副本关核心；接上的只关陪跑浏览器）· --purge 连数据与登记一起删
+                        --cut <会话id>:<行数> · --drop <会话id> · --keep · --port N · --build
+  attach [名字=prod]    接上已在跑的核心（默认正式服务 127.0.0.1:4317）
+                        --url · --token · --data
+  down [名字]           关副本（--purge 连数据与登记一起删）
   ls · use <名字> · url [会话]
 
 看
-  status                各项目、各对话：行数、在不在跑
+  status                各项目与快问串：行数、在不在跑
   projects · sessions [项目]
-  show <会话> [--from N]         带行号的原文
+  show <会话> [--from N]         带行号的原文（含热分叉继承前缀与冻结图指针）
   records <会话> [--from N] [--type a,b]   原始记录（默认不含 model_raw）
-  page <学习对话> [--line N] [--files]     页面上的表（--files 连全部页面文件）
 
-动作（默认等全项目说完再打印这段时间各对话多了什么）
-  new [标题]                     建项目，打印主对话 id
-  say <会话> <话…|->             以学习者身份说话（- = 从标准输入读）· --quote <选中的字> 可多次 · --in <块名> 选中的字在哪块
-  edit <会话> <话>               改刚发的那句并重新生成
-  act <学习对话> <组件> <内容>   在页面组件上的操作
-  wait <会话或项目>              只等，不发话
-  delta <会话> --from N          某个对话从第 N 行起多了什么（同 say 打印的那段）
-  stop <会话> · end <会话> · delete <会话>（接上的实例要 --yes）
+动作（默认等跑完再打印增量）
+  new [标题]                     建项目，打印项目 id
+  thread <话…|->                 新开单栏学习串并发话（--project <项目> | 不填为随手快问；
+                                 --spawn <会话:行号> 拆新串；--fork <会话:行号> 热分叉；--title <标题>）
+  assign <快问串> <项目>         把随手快问串归入项目
+  say <讨论串> <话…|->           以学习者身份发话（--quote <选中文字> 可多次）
+  edit <讨论串> <话>             停止后改上一句重发
+  tidy <讨论串>                  立即对该讨论串执行一次后台增量记忆提炼并打印最新账本
+  wait <讨论串或项目>            等待安静
+  delta <会话> --from N          查看从第 N 行起的增量
+  stop <会话> · delete <讨论串>（接上的实例要 --yes）
   model <会话> [--model M] [--effort E]
 
 通用
-  --on <实例>  --json  --timeout <秒，默认 900>  --tidy 连记忆整理一起等  --no-wait
+  --on <实例>  --json  --timeout <秒，默认 900>  --tidy 连记忆提炼一起等  --no-wait
   退出码：0 好 · 1 出错 · 2 到时限还没说完 · 3 有一轮没跑成`;
 
 const { values: v, positionals } = parseArgs({
@@ -72,8 +63,6 @@ const { values: v, positionals } = parseArgs({
     drop: { type: 'string', multiple: true },
     keep: { type: 'boolean' },
     build: { type: 'boolean' },
-    browser: { type: 'boolean' },
-    'no-browser': { type: 'boolean' },
     url: { type: 'string' },
     token: { type: 'string' },
     data: { type: 'string' },
@@ -82,9 +71,11 @@ const { values: v, positionals } = parseArgs({
     timeout: { type: 'string' },
     tidy: { type: 'boolean' },
     quote: { type: 'string', multiple: true },
-    in: { type: 'string' },
-    line: { type: 'string' },
-    files: { type: 'boolean' },
+    project: { type: 'string' },
+    spawn: { type: 'string' },
+    fork: { type: 'string' },
+    excerpt: { type: 'string' },
+    title: { type: 'string' },
     type: { type: 'string' },
     model: { type: 'string' },
     effort: { type: 'string' },
@@ -113,22 +104,24 @@ function out(json: unknown, text: string): void {
 
 const timeoutMs = (int(v.timeout, '--timeout') ?? 900) * 1000;
 
-/** 开陪跑浏览器（后台进程，pid 记进实例）。 */
-function startBrowser(inst: Instance): Instance {
-  if (alive(inst.browserPid)) return inst;
-  const log = openSync(join(instanceDir(inst.name), 'browser.log'), 'a');
-  const child = spawn(
-    join(ROOT, 'node_modules', '.bin', 'tsx'),
-    ['scripts/drive.ts', 'browser', '--on', inst.name],
-    { cwd: ROOT, detached: true, stdio: ['ignore', log, log], env: process.env },
-  );
-  child.unref();
-  const next = { ...inst, ...(child.pid !== undefined ? { browserPid: child.pid } : {}) };
-  save(next);
-  return next;
+async function parseLineageArg(
+  client: Client,
+  spec: string | undefined,
+  excerpt?: string,
+): Promise<LineagePointer | undefined> {
+  if (spec === undefined) return undefined;
+  const m = /^(.+):L?(\d+)$/.exec(spec.trim());
+  if (m?.[1] === undefined || m[2] === undefined) {
+    throw new DriveError(`来源格式应为 <会话>:<行号>，收到：${spec}`);
+  }
+  const s = await client.resolve(m[1]);
+  return {
+    sessionId: s.sessionId,
+    line: Number(m[2]),
+    ...(excerpt !== undefined && excerpt.trim() !== '' ? { excerpt: excerpt.trim() } : {}),
+  };
 }
 
-/** 发话前记下各对话行数 → 做动作 → 等全项目安静 → 这段时间多了什么。 */
 async function act(
   client: Client,
   ref: string,
@@ -136,8 +129,9 @@ async function act(
 ): Promise<number> {
   const project = await client.projectOf(ref);
   const now = await client.wait(project, { timeoutMs: 0, settleMs: 0 });
-  if (doIt !== undefined && now.busy.length > 0)
-    console.error(`注意：项目里还有对话在跑（${now.busy.join('、')}），这句会排在后面`);
+  if (doIt !== undefined && now.busy.length > 0) {
+    console.error(`注意：还有对话在跑（${now.busy.join('、')}），这句会排在后面`);
+  }
   const before = new Map(now.sessions.map((s) => [s.sessionId, s.lines]));
   if (doIt !== undefined) await doIt();
   if (doIt !== undefined && v['no-wait'] === true) {
@@ -154,57 +148,24 @@ function finish(r: TurnReport): number {
   return r.sessions.some((s) => s.failures.length > 0) ? 3 : 0;
 }
 
-function renderPage(p: DrivePageResponse, withFiles: boolean): string {
-  const lines: string[] = [];
-  for (const b of p.blocks) {
-    const pad = '  '.repeat(b.depth);
-    const head = `${pad}▌${b.id}（${b.kind} 第${String(b.version)}版${b.collapsed === true ? '，收起' : ''}）`;
-    if (b.kind === 'group') {
-      lines.push(`${head}${b.title !== undefined ? `「${b.title}」` : ''}`);
-      continue;
-    }
-    const body =
-      b.text === undefined
-        ? `（非文字，${String(b.bytes ?? 0)} 字节）`
-        : b.kind === 'html' && !withFiles
-          ? `（HTML ${String(b.bytes ?? b.text.length)} 字节，--files 看全文）`
-          : b.text;
-    const orig =
-      b.original !== undefined && b.original !== b.text ? `\n${pad}（原话）${b.original}` : '';
-    lines.push(`${head}：\n${body.replace(/^/gm, pad)}${orig}`);
-  }
-  if (lines.length === 0) lines.push('（页面是空的）');
-  if (p.removed.length > 0) lines.push('', `拿掉的：${p.removed.join('、')}`);
-  if (withFiles) {
-    lines.push('', '── 辅助文件');
-    for (const f of p.files) {
-      lines.push(
-        `\n### ${f.path}（L${String(f.line)} 改，${String(f.bytes)} 字节${f.truncated === true ? '，已截断' : ''}）`,
-        f.text ?? '（非文字）',
-      );
-    }
-  }
-  return lines.join('\n');
-}
-
 async function main(): Promise<number> {
   if (cmd === undefined || cmd === 'help' || v.help === true) {
     console.log(HELP);
     return 0;
   }
 
-  // ── 实例 ──
   if (cmd === 'up') {
     const name = args[0] ?? 'test';
     const cuts = new Map<string, number>();
     for (const c of v.cut ?? []) {
       const m = /^(.+):(\d+)$/.exec(c);
-      if (m?.[1] === undefined || m[2] === undefined)
+      if (m?.[1] === undefined || m[2] === undefined) {
         throw new DriveError(`--cut 写成 会话id:行数：${c}`);
+      }
       cuts.set(m[1], Number(m[2]));
     }
     const port = int(v.port, '--port');
-    let inst = await up({
+    const inst = await up({
       name,
       from: v.empty === true ? undefined : (v.from ?? defaultDataDir()),
       ...(port !== undefined ? { port } : {}),
@@ -214,32 +175,26 @@ async function main(): Promise<number> {
       build: v.build === true,
     });
     setCurrent(name);
-    if (v['no-browser'] !== true) inst = startBrowser(inst);
     out(
       inst,
       [
         `副本「${name}」已起：${inst.url}`,
         `界面：${inst.url}/?token=${inst.token}`,
         `数据：${inst.dataDir ?? ''}${inst.copiedFrom !== undefined ? `（拷自 ${inst.copiedFrom}）` : '（空）'}`,
-        `陪跑浏览器：${alive(inst.browserPid) ? '开着' : '没开'}`,
       ].join('\n'),
     );
     return 0;
   }
   if (cmd === 'attach') {
     const name = args[0] ?? 'prod';
-    let inst = await attach({
+    const inst = await attach({
       name,
       url: v.url ?? `http://127.0.0.1:${process.env.STUDIUM_PORT ?? '4317'}`,
       ...(v.token !== undefined ? { token: v.token } : {}),
       ...(v.data !== undefined ? { dataDir: v.data } : {}),
     });
     setCurrent(name);
-    if (v.browser === true) inst = startBrowser(inst);
-    out(
-      inst,
-      `已接上「${name}」：${inst.url}${alive(inst.browserPid) ? '（陪跑浏览器开着）' : ''}`,
-    );
+    out(inst, `已接上「${name}」：${inst.url}`);
     return 0;
   }
   if (cmd === 'ls') {
@@ -251,7 +206,7 @@ async function main(): Promise<number> {
         : all
             .map(
               (i) =>
-                `${i.name}\t${i.kind === 'own' ? '副本' : '接上'}\t${i.url}\t${i.kind === 'own' ? (alive(i.pid) ? '在跑' : '已关') : ''}${alive(i.browserPid) ? '\t陪跑浏览器' : ''}`,
+                `${i.name}\t${i.kind === 'own' ? '副本' : '接上'}\t${i.url}\t${i.kind === 'own' ? (alive(i.pid) ? '在跑' : '已关') : ''}`,
             )
             .join('\n'),
     );
@@ -273,10 +228,6 @@ async function main(): Promise<number> {
     out({ name: inst.name, said }, said.join('；') || '没有要关的');
     return 0;
   }
-  if (cmd === 'browser') {
-    await runBrowser(client);
-    return 0;
-  }
   if (cmd === 'url') {
     if (args[0] === undefined) {
       out({ url: `${inst.url}/?token=${inst.token}` }, `${inst.url}/?token=${inst.token}`);
@@ -288,7 +239,6 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  // ── 看 ──
   if (cmd === 'projects') {
     const ps = await client.projects();
     out(ps, ps.map((p) => `${p.mainSessionId}\t${p.title}`).join('\n') || '（没有项目）');
@@ -299,23 +249,26 @@ async function main(): Promise<number> {
     const chosen =
       args[0] !== undefined
         ? [await client.projectOf((await client.resolve(args[0])).sessionId)]
-        : projects.map((p) => p.mainSessionId);
+        : [...projects.map((p) => p.mainSessionId), '_quick'];
     const all = [];
     const text: string[] = [];
     for (const p of chosen) {
       const w = await client.wait(p, { timeoutMs: 0, settleMs: 0 });
+      if (p === '_quick' && w.sessions.length === 0) continue;
       all.push({ project: p, ...w });
-      text.push(`■ ${projects.find((x) => x.mainSessionId === p)?.title ?? p}  ${p}`);
+      const title =
+        p === '_quick'
+          ? '随手快问（未归项目）'
+          : `${projects.find((x) => x.mainSessionId === p)?.title ?? p}  ${p}`;
+      text.push(`■ ${title}`);
       for (const s of w.sessions) {
         text.push(
-          `  ${s.sessionId}\t${s.kind}\t「${s.title}」\t${String(s.lines)} 行${s.running ? '\t在跑' : ''}${s.mark === 'ended' ? '\t已结束' : ''}`,
+          `  ${s.sessionId}\t${s.kind}\t「${s.title}」\t${String(s.lines)} 行${s.running ? '\t在跑' : ''}${s.page !== undefined ? `\t[${s.page}]` : ''}`,
         );
       }
     }
     if (cmd === 'status') {
-      text.unshift(
-        `实例「${inst.name}」${inst.url}${alive(inst.browserPid) ? ' · 陪跑浏览器开着' : ''}`,
-      );
+      text.unshift(`实例「${inst.name}」${inst.url}`);
     }
     out(all, text.join('\n') || '（没有项目）');
     return 0;
@@ -336,58 +289,87 @@ async function main(): Promise<number> {
     out(picked, picked.map((r) => `L${String(r.line)} ${JSON.stringify(r.record)}`).join('\n'));
     return 0;
   }
-  if (cmd === 'page') {
-    const s = await client.resolve(need(args[0], '学习对话'));
-    const p = await client.page(s.sessionId, int(v.line, '--line'));
-    out(p, renderPage(p, v.files === true));
-    return 0;
-  }
 
-  // ── 动作 ──
   if (cmd === 'new') {
     const id = await client.createProject(args.length > 0 ? args.join(' ') : undefined);
     out({ mainSessionId: id }, id);
     return 0;
   }
+  if (cmd === 'thread') {
+    let text = args.join(' ');
+    if (text === '-') text = readFileSync(0, 'utf8');
+    let projectId: string | undefined;
+    if (v.project !== undefined && v.project.trim() !== '') {
+      const p = await client.resolve(v.project.trim());
+      projectId = p.kind === 'main' ? p.sessionId : await client.projectOf(p.sessionId);
+    }
+    const spawnedFrom = await parseLineageArg(client, v.spawn, v.excerpt);
+    const forkedFrom = await parseLineageArg(client, v.fork);
+    const quotes: MessageQuote[] = (v.quote ?? []).map((q) => ({ text: q }));
+    const targetScope =
+      projectId ??
+      (spawnedFrom !== undefined
+        ? await client.projectOf(spawnedFrom.sessionId)
+        : forkedFrom !== undefined
+          ? await client.projectOf(forkedFrom.sessionId)
+          : '_quick');
+    const now = await client.wait(targetScope, { timeoutMs: 0, settleMs: 0 });
+    const before = new Map(now.sessions.map((s) => [s.sessionId, s.lines]));
+    const created = await client.createThread({
+      ...(projectId !== undefined && projectId !== '_quick' ? { projectId } : {}),
+      ...(v.title !== undefined ? { title: v.title } : {}),
+      ...(text.trim() !== '' ? { text } : {}),
+      ...(quotes.length > 0 ? { quotes } : {}),
+      ...(spawnedFrom !== undefined ? { spawnedFrom } : {}),
+      ...(forkedFrom !== undefined ? { forkedFrom } : {}),
+    });
+    if (text.trim() === '' || v['no-wait'] === true) {
+      out(created, `${created.sessionId}\t「${created.title}」`);
+      return 0;
+    }
+    const after = await client.wait(await client.projectOf(created.sessionId), {
+      timeoutMs,
+      tidy: v.tidy === true,
+    });
+    return finish(await collect(client, before, after));
+  }
+  if (cmd === 'assign') {
+    const thread = await client.resolve(need(args[0], '快问串'));
+    const proj = await client.resolve(need(args[1], '目标项目'));
+    const projectId =
+      proj.kind === 'main' ? proj.sessionId : await client.projectOf(proj.sessionId);
+    const updated = await client.assignThread(thread.sessionId, projectId);
+    out(updated, `已将 ${updated.sessionId} 归入项目 ${projectId}`);
+    return 0;
+  }
+  if (cmd === 'tidy') {
+    const s = await client.resolve(need(args[0], '讨论串'));
+    const r = await client.tidy(s.sessionId);
+    out(r, r.ledger);
+    return 0;
+  }
   if (cmd === 'say' || cmd === 'edit') {
-    const s = await client.resolve(need(args[0], '会话'));
+    const s = await client.resolve(need(args[0], '讨论串'));
     let text = args.slice(1).join(' ');
     if (text === '-') text = readFileSync(0, 'utf8');
     need(text.trim(), '要说的话');
-    // --in <块名>：选中的字在页面上哪一块（带上那块现在的版本，同界面）
-    const block = typeof v.in === 'string' && v.in.trim() !== '' ? v.in.trim() : undefined;
-    const version =
-      block !== undefined
-        ? (await client.page(s.sessionId)).blocks.find((b) => b.id === block)?.version
-        : undefined;
-    if (block !== undefined && version === undefined) throw new Error(`页面上没有块 ${block}`);
-    const quotes: MessageQuote[] = (v.quote ?? []).map((q) => ({
-      text: q,
-      ...(block !== undefined ? { block, ...(version !== undefined ? { version } : {}) } : {}),
-    }));
+    const quotes: MessageQuote[] = (v.quote ?? []).map((q) => ({ text: q }));
     return act(client, s.sessionId, () =>
       cmd === 'say' ? client.say(s.sessionId, text, quotes) : client.edit(s.sessionId, text),
     );
   }
-  if (cmd === 'act') {
-    const s = await client.resolve(need(args[0], '学习对话'));
-    const component = need(args[1], '组件名');
-    const text = need(args.slice(2).join(' '), '操作内容');
-    return act(client, s.sessionId, () => client.act(s.sessionId, component, text));
-  }
   if (cmd === 'wait') {
-    const s = await client.resolve(need(args[0], '会话或项目'));
+    const s = await client.resolve(need(args[0], '讨论串或项目'));
     return act(client, s.sessionId, undefined);
   }
-  if (cmd === 'stop' || cmd === 'end' || cmd === 'delete') {
+  if (cmd === 'stop' || cmd === 'delete') {
     const s = await client.resolve(need(args[0], '会话'));
     if (cmd === 'delete' && inst.kind === 'attached' && v.yes !== true) {
       throw new DriveError(`「${inst.name}」是接上的真实数据，删讨论串加 --yes`);
     }
     if (cmd === 'stop') await client.stop(s.sessionId);
-    if (cmd === 'end') await client.end(s.sessionId);
     if (cmd === 'delete') await client.remove(s.sessionId);
-    const done = { stop: '已停', end: '已结束', delete: '已删' }[cmd];
+    const done = { stop: '已停', delete: '已删' }[cmd];
     out({ ok: true }, `${done}：${s.sessionId}「${s.title}」`);
     return 0;
   }
@@ -417,7 +399,6 @@ async function main(): Promise<number> {
     return 0;
   }
   if (cmd === 'delta') {
-    // 某个会话从某行起的增量（同 say 打印的那段），流水线里补看用
     const s = await client.resolve(need(args[0], '会话'));
     const d = await delta(client, s, int(v.from, '--from') ?? 1, false);
     out(d, renderDelta(d));
@@ -428,7 +409,7 @@ async function main(): Promise<number> {
 
 main().then(
   (code) => {
-    if (cmd !== 'browser') process.exit(code);
+    process.exit(code);
   },
   (err: unknown) => {
     console.error(err instanceof DriveError ? err.message : err);

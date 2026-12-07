@@ -1,24 +1,21 @@
-// 左栏（照 T3 Code 的左栏）：顶上品牌名与搜索、新建项目、收起；中间是项目，一个项目一个可折叠的文件夹，
-// 里面是项目对话与讨论串（开着的在前，已结束的收在“已结束”下面）；底部设置与用量。
-// 点文件夹的头只折叠 / 展开；点里面的行打开那个对话。项目和讨论串各有“⋯”菜单。
+// 左栏：顶上品牌名与搜索、新建项目、收起；中间是置顶、项目文件夹（展开后首行进项目主页，下面是讨论串）与未归项目的随手快问。
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ChevronRightIcon,
   FilesIcon,
   FoldersIcon,
   LoaderIcon,
+  MessageCirclePlusIcon,
   PanelLeftCloseIcon,
   PinIcon,
   SearchIcon,
   SlidersHorizontalIcon,
   SquarePenIcon,
-  CheckIcon,
 } from 'lucide-react';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { MenuItem } from '@/components/ui/menu';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../../../shared/protocol.ts';
-import type { WorkspacePageTarget } from '../../../shared/protocol-workspace.ts';
 import type { SidebarActionRequest, SidebarView } from '../../../shared/sidebar.ts';
 import { api } from '../../api.ts';
 import { useRunning } from '../../hooks/use-running.ts';
@@ -41,7 +38,6 @@ import { RowMenu, type RowActions } from './sidebar-row.tsx';
 const S = W.sidebar;
 const T = W.threads;
 
-/** 中间正在看的东西（左栏据此标出当前那一行）。 */
 export interface SidebarActive {
   page: Route['page'];
   projectId?: string | undefined;
@@ -55,20 +51,17 @@ export interface SidebarProps {
   active: SidebarActive;
   onAct: (req: SidebarActionRequest) => void;
   onOpenProject: (id: string) => void;
-  onOpenChat: (id: string, target?: WorkspacePageTarget) => void;
+  onOpenChat: (id: string) => void;
   onOpenProjects: () => void;
   onNewProject: () => void;
   onOpenPage: (projectId: string, page: 'materials' | 'instructions') => void;
-  /** 讨论串删掉之后（正开着的那个被删了要回项目对话、列表要刷新）。 */
   onThreadDeleted: (id: string) => void;
   onError: (e: unknown) => void;
-  /** 给了就有收起按钮（窄屏抽屉里不给）。 */
   onCollapse?: () => void;
 }
 
 export function Sidebar(props: SidebarProps) {
   const [searching, setSearching] = useState(false);
-  // 行尾的相对时间每分钟重算一次（闲着不动时“刚刚”也会变成“3 分钟”）
   const [, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 60_000);
@@ -106,6 +99,18 @@ export function Sidebar(props: SidebarProps) {
             onClick={() => setSearching(true)}
           >
             <SearchIcon />
+          </TooltipIconButton>
+          <TooltipIconButton
+            tooltip={W.quickAsk}
+            data-testid="sidebar-quick-ask"
+            onClick={() => {
+              api
+                .createThread({})
+                .then((r) => props.onOpenChat(r.session.sessionId))
+                .catch(props.onError);
+            }}
+          >
+            <MessageCirclePlusIcon />
           </TooltipIconButton>
           <TooltipIconButton
             tooltip={S.newProjectLong}
@@ -160,6 +165,14 @@ export function Sidebar(props: SidebarProps) {
             <ProjectFolder key={p.id} item={p} ctx={ctx} />
           ))}
         </Group>
+
+        {data.quickChats.length > 0 && (
+          <Group label={W.quickAsk} testId="sidebar-quick-chats">
+            {data.quickChats.map((c) => (
+              <ThreadRow key={c.id} item={c} ctx={ctx} indent={false} />
+            ))}
+          </Group>
+        )}
       </div>
 
       <div className="flex shrink-0 flex-col gap-0.5 border-t px-2 py-2">
@@ -174,9 +187,9 @@ export function Sidebar(props: SidebarProps) {
             setSearching(false);
             props.onOpenProject(id);
           }}
-          onOpenChat={(id, target) => {
+          onOpenChat={(id) => {
             setSearching(false);
-            props.onOpenChat(id, target);
+            props.onOpenChat(id);
           }}
         />
       )}
@@ -204,8 +217,6 @@ function Group(props: { label: string; testId: string; action?: ReactNode; child
   );
 }
 
-// ───────────── 文件夹展开没有（只存在这台浏览器里）─────────────
-
 const FOLDERS_KEY = 'studium-sidebar-folders';
 const folderListeners = new Set<() => void>();
 let foldersCache: { raw: string | null; value: Record<string, boolean> } | undefined;
@@ -218,7 +229,6 @@ function readFolders(): Record<string, boolean> {
     const parsed: unknown = raw === null ? {} : JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object') value = parsed as Record<string, boolean>;
   } catch (e) {
-    // 存坏了就当没存过：只是折叠状态，丢了无妨，记一笔方便查
     console.warn('左栏折叠状态读不出来，已忽略：', e);
   }
   foldersCache = { raw, value };
@@ -239,9 +249,6 @@ function useFolderOpen(id: string, fallback: boolean): [boolean, (open: boolean)
   return [folders[id] ?? fallback, set];
 }
 
-// ───────────── 一个项目 ─────────────
-
-/** 行菜单要的那几样（左栏与手机版的对话列表共用）。 */
 export type RowActionContext = Pick<SidebarProps, 'view' | 'onAct' | 'onThreadDeleted'>;
 
 export function projectActions(
@@ -262,7 +269,6 @@ export function projectActions(
   };
 }
 
-/** 项目名的第一个字，放在小方块里当图标（T3 Code 用项目的 favicon，这里没有）。 */
 function Monogram(props: { title: string; active: boolean }) {
   const ch = Array.from(props.title.trim())[0] ?? '·';
   return (
@@ -282,7 +288,6 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
   const isCurrent = ctx.active.projectId === item.id && ctx.active.page !== 'projects';
   const [open, setOpen] = useFolderOpen(item.id, isCurrent);
   const [showEnded, setShowEnded] = useState(false);
-  // 置顶的讨论串已在上面的置顶区，文件夹里不再列一遍（免得同一个对话两行同时高亮）
   const threads = ctx.chats.filter(
     (c) =>
       c.projectId === item.id &&
@@ -292,11 +297,11 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
   const main = ctx.chats.find((c) => c.projectId === item.id && c.chatKind === 'main');
   const openThreads = threads.filter((t) => !ctx.ended.has(t.id));
   const endedThreads = threads.filter((t) => ctx.ended.has(t.id));
-  // 正打开的是已结束的那条：自动展开“已结束”，左栏里能看到当前在哪
   const endedShown =
     showEnded ||
     endedThreads.some((t) => ctx.active.page === 'chat' && ctx.active.current === t.id);
-  const busy = threads.some((t) => ctx.running[t.id]) || ctx.running[item.id] === true;
+  const busy = threads.some((t) => ctx.running[t.id]);
+
   return (
     <li data-testid="sidebar-project" className="mt-1 list-none first:mt-0">
       <RowMenu
@@ -310,7 +315,7 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
             </MenuItem>
             <MenuItem onClick={() => ctx.onOpenPage(item.id, 'instructions')}>
               <SlidersHorizontalIcon />
-              项目说明
+              长期说明
             </MenuItem>
           </>
         }
@@ -352,10 +357,13 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
       {open && (
         <ul className="mt-px flex flex-col gap-px">
           <ChatRow
-            title={W.projectChat}
+            title={W.projectHome}
             at={main?.lastAt ?? item.lastAt}
-            active={ctx.active.page === 'chat' && ctx.active.current === item.id}
-            running={ctx.running[item.id] === true}
+            active={
+              (ctx.active.page === 'home' || ctx.active.page === 'legacy') &&
+              ctx.active.projectId === item.id
+            }
+            running={false}
             onClick={() => ctx.onOpenProject(item.id)}
             testId="sidebar-main-chat"
           />
@@ -384,8 +392,6 @@ function ProjectFolder(props: { item: ProjectItem; ctx: RowContext }) {
     </li>
   );
 }
-
-// ───────────── 对话行 ─────────────
 
 function ChatRow(props: {
   title: string;
@@ -469,7 +475,6 @@ function ChatRow(props: {
           </span>
         </button>
         {props.trigger !== undefined && (
-          // 悬停或用键盘移到这一行时盖在时间上；触屏没有悬停，排在时间后面一直显示
           <span
             className={cn(
               'pointer-coarse:static pointer-coarse:opacity-100 absolute inset-y-0 end-1 flex items-center opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100',
@@ -484,7 +489,6 @@ function ChatRow(props: {
   );
 }
 
-/** 对话行的菜单：重命名、置顶、删除（讨论串真删，删前确认）。 */
 export function chatActions(item: ChatItem, ctx: RowActionContext): RowActions {
   return {
     pinned: isPinned(ctx.view, { kind: 'session', id: item.id }),
@@ -513,7 +517,12 @@ export function chatActions(item: ChatItem, ctx: RowActionContext): RowActions {
   };
 }
 
-function ThreadRow(props: { item: SidebarItem; ctx: RowContext; showProject?: boolean }) {
+function ThreadRow(props: {
+  item: SidebarItem;
+  ctx: RowContext;
+  showProject?: boolean;
+  indent?: boolean;
+}) {
   const { item, ctx } = props;
   if (item.kind !== 'session') return null;
   const isEnded = ctx.ended.has(item.id);
@@ -521,34 +530,18 @@ function ThreadRow(props: { item: SidebarItem; ctx: RowContext; showProject?: bo
   const actions = chatActions(item, ctx);
   const isMain = item.chatKind === 'main';
   return (
-    <RowMenu
-      actions={actions}
-      label={chatTitle(item)}
-      triggerClassName="opacity-100"
-      items={
-        item.chatKind === 'loop' && !isEnded ? (
-          <MenuItem
-            data-testid="end-thread"
-            onClick={() => {
-              api.endThread(item.id).catch(ctx.onError);
-            }}
-          >
-            <CheckIcon />
-            {T.end}
-          </MenuItem>
-        ) : undefined
-      }
-    >
+    <RowMenu actions={actions} label={chatTitle(item)} triggerClassName="opacity-100">
       {({ openMenu, menuOpen, trigger }) => (
         <ChatRow
-          title={isMain ? W.projectChat : chatTitle(item)}
+          title={isMain ? W.projectHome : chatTitle(item)}
           at={item.lastAt}
           active={ctx.active.page === 'chat' && ctx.active.current === item.id}
           running={ctx.running[item.id] === true}
           dim={isEnded}
           pinned={pinned && props.showProject !== true}
           {...(props.showProject === true ? { sub: item.projectTitle, indent: false } : {})}
-          onClick={() => ctx.onOpenChat(item.id)}
+          {...(props.indent !== undefined ? { indent: props.indent } : {})}
+          onClick={() => (isMain ? ctx.onOpenProject(item.projectId) : ctx.onOpenChat(item.id))}
           testId="sidebar-chat"
           trigger={trigger}
           menuOpen={menuOpen}

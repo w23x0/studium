@@ -1,16 +1,15 @@
-// 手机版的“对话”标签（照 T3 Code 手机 App 的首页）：大标题与搜索、只看哪个项目的筛选，下面一条列表：
-// 置顶 · 在跑 · 最近（各项目的项目对话与开着的讨论串，最近活动的在前）· 已结束（默认收起）。
-// 每行前面是项目的小色块，点了进那个对话；长按出菜单（改名、置顶、结束、删除；项目对话那行管的是项目）。
+// 手机版的“对话”标签：置顶 · 在跑 · 最近（各项目主页、讨论串与随手快问） · 历史归档。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  CheckIcon,
   ChevronDownIcon,
   FilesIcon,
   LoaderIcon,
+  MessageCirclePlusIcon,
   PinIcon,
   SearchIcon,
   SlidersHorizontalIcon,
 } from 'lucide-react';
+import { api } from '../../api.ts';
 import {
   Menu,
   MenuContent,
@@ -21,9 +20,7 @@ import {
 } from '@/components/ui/menu';
 import { cn } from '@/lib/utils';
 import type { ProjectSummary, SessionSummary } from '../../../shared/protocol.ts';
-import type { WorkspacePageTarget } from '../../../shared/protocol-workspace.ts';
 import type { SidebarActionRequest, SidebarView } from '../../../shared/sidebar.ts';
-import { api } from '../../api.ts';
 import { useRunning } from '../../hooks/use-running.ts';
 import { useActivity } from '../../hooks/use-sidebar.ts';
 import { relativeTime } from '../../relative-time.ts';
@@ -38,7 +35,6 @@ import { ProjectMonogram } from './monogram.tsx';
 
 const M = W.mobile;
 const FILTER_KEY = 'studium-mobile-filter';
-/** 列表滚到哪了、“已结束”展开没有：进对话再返回时回到原处（只在这次打开的页面里记）。 */
 let savedScroll = 0;
 let savedShowEnded = false;
 
@@ -47,7 +43,7 @@ export interface MobileHomeProps {
   sessions: SessionSummary[];
   view: SidebarView;
   onAct: (req: SidebarActionRequest) => void;
-  onOpenChat: (id: string, target?: WorkspacePageTarget) => void;
+  onOpenChat: (id: string) => void;
   onOpenProject: (id: string) => void;
   onOpenPage: (projectId: string, page: 'materials' | 'instructions') => void;
   onThreadDeleted: (id: string) => void;
@@ -57,9 +53,7 @@ export interface MobileHomeProps {
 function readFilter(): string {
   try {
     return localStorage.getItem(FILTER_KEY) ?? '';
-  } catch (e) {
-    // 只是筛选的记忆，读不到就看全部
-    console.warn('读不到列表筛选：', e);
+  } catch {
     return '';
   }
 }
@@ -76,7 +70,6 @@ export function MobileHome(props: MobileHomeProps) {
     setFilterState(id);
     localStorage.setItem(FILTER_KEY, id);
   };
-  // 行尾的相对时间每分钟重算一次
   const [, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 60_000);
@@ -98,7 +91,6 @@ export function MobileHome(props: MobileHomeProps) {
     () => new Set(props.sessions.filter((s) => s.mark !== undefined).map((s) => s.sessionId)),
     [props.sessions],
   );
-  // 筛的项目没了（删了、藏了）就看全部
   const project = data.projects.find((p) => p.id === filter);
   const scope = project?.id;
 
@@ -160,6 +152,20 @@ export function MobileHome(props: MobileHomeProps) {
               </MenuRadioGroup>
             </MenuContent>
           </Menu>
+          <button
+            type="button"
+            data-testid="mobile-quick-ask"
+            className="m-float text-foreground/85 flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[0.9375rem] leading-none"
+            onClick={() => {
+              api
+                .createThread({})
+                .then((r) => props.onOpenChat(r.session.sessionId))
+                .catch(props.onError);
+            }}
+          >
+            <MessageCirclePlusIcon className="size-4 shrink-0" />
+            <span>{W.quickAsk}</span>
+          </button>
         </div>
       </LargeTitle>
 
@@ -223,9 +229,9 @@ export function MobileHome(props: MobileHomeProps) {
             setSearching(false);
             props.onOpenProject(id);
           }}
-          onOpenChat={(id, target) => {
+          onOpenChat={(id) => {
             setSearching(false);
-            props.onOpenChat(id, target);
+            props.onOpenChat(id);
           }}
         />
       )}
@@ -233,7 +239,6 @@ export function MobileHome(props: MobileHomeProps) {
   );
 }
 
-/** 分组的头：小字 + 一条细线；可收起的组右边多个箭头，整条都能点。 */
 function Section(props: {
   label: string;
   testId: string;
@@ -294,8 +299,8 @@ function Row(props: { item: ChatItem; ctx: RowCtx; pinned?: boolean }) {
   const actions = isMain
     ? projectActions({ id: item.projectId, title: item.projectTitle }, ctx)
     : chatActions(item, ctx);
-  const title = isMain ? item.projectTitle || W.projectChat : chatTitle(item);
-  const sub = isMain ? W.projectChat : item.projectTitle;
+  const title = isMain ? item.projectTitle || W.projectHome : chatTitle(item);
+  const sub = isMain ? W.projectHome : item.projectTitle || W.quickAsk;
   const pinned =
     props.pinned === true ||
     isPinned(
@@ -316,19 +321,9 @@ function Row(props: { item: ChatItem; ctx: RowCtx; pinned?: boolean }) {
             </MenuItem>
             <MenuItem onClick={() => ctx.onOpenPage(item.projectId, 'instructions')}>
               <SlidersHorizontalIcon />
-              项目说明
+              长期说明
             </MenuItem>
           </>
-        ) : !isEnded ? (
-          <MenuItem
-            data-testid="end-thread"
-            onClick={() => {
-              api.endThread(item.id).catch(ctx.onError);
-            }}
-          >
-            <CheckIcon />
-            {W.threads.end}
-          </MenuItem>
         ) : undefined
       }
     >
@@ -337,8 +332,8 @@ function Row(props: { item: ChatItem; ctx: RowCtx; pinned?: boolean }) {
           title={title}
           sub={sub}
           at={item.lastAt}
-          projectId={item.projectId}
-          projectTitle={item.projectTitle}
+          projectId={item.projectId || item.id}
+          projectTitle={item.projectTitle || W.quickAsk}
           running={isRunning}
           dim={isEnded}
           pinned={pinned}
@@ -417,7 +412,6 @@ function RowBody(props: {
           </span>
         </span>
       </button>
-      {/* 菜单从这一行的右端弹出：按钮本身看不见（长按或右键打开） */}
       <span className="pointer-events-none absolute end-4 top-1/2 -translate-y-1/2">
         {props.trigger}
       </span>

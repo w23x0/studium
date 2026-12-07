@@ -1,31 +1,60 @@
-// 学习者记忆的存放（工单 W22；设计 `docs/设计/记录/学习者记忆.md`）。
-// 正本 `<数据>/memory/log.jsonl`：只追加、一个写者、fsync；一行一批改动（要么都生效要么都不生效）或一次失败的整理。
-// 当前内容 `<数据>/memory/当前/`（认识/、经历/、索引.md）是从正本算出的派生层：启动时整份重建，每批写入后更新。
-// 按人存，不分项目。
+// 学习者记忆存储（深入 3：两层极简常驻时序条件账本 + 历史 W22 认识只读兼容）。
+// 正本 `<数据>/memory/log.jsonl`：只追加、单写者、fsync。
+// 现行写入 `ledger_batch`（双栏条目 + 1–3 行带日期/归因标签/出处的条件化电报）与 `ledger_noop`（零改动推进水位线）；
+// 磁盘上旧版 `memory_batch` 原样兼容，不删不改。
 import { open, mkdir, readFile, rename, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { localMinute } from '../../shared/time.ts';
 
-/** 认识的“现在算哪种”（`学习者记忆.md` §3）。 */
+/** 认知归因四档硬标签（深入 3 & 深入 4 归因红线）。 */
+export const ATTRIBUTION_TAGS = [
+  '独立用出',
+  '强提示算出',
+  '确认代理方案/仅取结论',
+  '模型推断未证实',
+] as const;
+export type AttributionTag = (typeof ATTRIBUTION_TAGS)[number];
+
+/** 单行时序条件电报：时间 + 归因标签 + 条件化事实 + 可选演变简注 + 精确行号/工程日志出处。 */
+export interface LedgerTelegram {
+  /** YYYY-MM-DD */
+  date: string;
+  tag: AttributionTag;
+  /** 适用条件/边界 + 核心认知状态（单行紧凑电报）。 */
+  fact: string;
+  /** 简短演变标签，如“初建”“排障推翻旧误解”“跨载体迁移”。 */
+  change?: string;
+  /** 出处坐标，如 `20261207-loop-a1b2c3:L12-L18` 或 `eng:power-800v:L3`。 */
+  refs: string[];
+}
+
+/** 常驻时序条件账本的一条高价值认知锚点（双栏标题 + 最多 3 行电报）。 */
+export interface LedgerEntry {
+  /** 稳定条目标识（ASCII slug，如 `kcl-buck-node`）。 */
+  id: string;
+  /** 左栏：底层数理关系（跨项目可迁移骨架）。 */
+  concept: string;
+  /** 右栏：当年具体载体（首次锚定或主要工程/学科情境）。 */
+  carrier: string;
+  /** 按时间排序的 1–3 行条件化电报（超过 3 行须在提炼时折叠中间过渡波折）。 */
+  lines: LedgerTelegram[];
+}
+
+/** 旧版认识状态枚举（保留兼容历史 JSONL 解析）。 */
 export const STATUSES = ['未证实', '有观察支持', '后来适用性不清', '已被取代'] as const;
 export type Status = (typeof STATUSES)[number];
 
-/** 一处改动：整份新内容；base = 改之前这个文件的版本（上次改它的那一行的行号，新建为 null）。 */
 export interface MemoryChange {
   path: string;
   text: string;
   base: number | null;
 }
 
-/** 谁写的这一批：整理、学习对话中途记，或根据原始依据作维护修正。 */
 export interface MemoryAuthor {
   kind: 'tidy' | 'note' | 'repair';
-  /** 整理接着的 / 中途记的学习对话；维护修正则是负责修改的开发会话。 */
   session: string;
-  /** 维护修正的来由；不当作学习者的新观察。 */
   reason?: string;
-  /** 整理 id（`整理/<id>.jsonl` 是那一支的原始消息）。 */
   run?: string;
   adapter?: string;
   model?: string;
@@ -33,10 +62,25 @@ export interface MemoryAuthor {
 
 export type MemoryLine =
   | {
+      type: 'ledger_batch';
+      at: string;
+      by: MemoryAuthor;
+      upTo: number;
+      entries: LedgerEntry[];
+    }
+  | {
+      type: 'ledger_noop';
+      at: string;
+      session: string;
+      run: string;
+      upTo: number;
+      model?: string;
+      reason?: string;
+    }
+  | {
       type: 'memory_batch';
       at: string;
       by: MemoryAuthor;
-      /** 整理才有：整理到原对话的哪一行（下次只整理这之后的）。 */
       upTo?: number;
       changes: MemoryChange[];
     }
@@ -49,53 +93,42 @@ export type MemoryLine =
       reason: string;
     };
 
-interface FileState {
+interface LegacyFileState {
   text: string;
-  /** 上次改它的那一行的行号。 */
   version: number;
   at: string;
 }
 
-/** 认识开头三行（程序核对、索引由它生成）。 */
 export interface Head {
   says: string;
   scope: string;
   status: Status;
 }
 
-/** 经历条目在索引里那一行要的会话信息（项目名、标题、最后活动）；会话没了给 undefined。 */
-export type Describe = (
-  loopId: string,
-) => { project: string; title: string; lastAt: string } | undefined;
-
 export class MemoryStore {
-  private readonly files = new Map<string, FileState>();
-  /** 每个学习对话最近一次整理成功：整理到哪一行、什么时候。 */
+  private readonly entries = new Map<
+    string,
+    { entry: LedgerEntry; updatedAt: string; rev: number }
+  >();
+  private readonly legacyFiles = new Map<string, LegacyFileState>();
   private readonly tidied = new Map<string, { upTo: number; at: string }>();
-  /** 每个学习对话最近一次整理失败的时间。 */
-  private readonly failed = new Map<string, string>();
+  private readonly failed = new Map<string, { upTo: number; at: string; reason: string }>();
   private handle: FileHandle | undefined;
   private lines = 0;
-  /** 记忆从什么时候开始用（首次启动时写下）：这之前结束的学习对话不自动补整理。 */
   since = '';
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(
-    private readonly dir: string,
-    private readonly describe: Describe,
-  ) {}
+  constructor(private readonly dir: string) {}
 
-  /** 当前内容的目录（学习对话的 只读/记忆/ 链接到这里）。 */
+  /** 当前只读记忆目录（学习串沙盒的 `只读/记忆/` 指向这里，内含 `账本.md` 及旧版归档文件）。 */
   get current(): string {
     return join(this.dir, '当前');
   }
 
-  /** 整理那一支的原始消息与草稿放在哪。 */
   get workRoot(): string {
     return this.dir;
   }
 
-  /** 读正本、重建当前内容；打开追加写。 */
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const sincePath = join(this.dir, 'since');
@@ -115,31 +148,30 @@ export class MemoryStore {
       throw e;
     });
     const rows = text.split('\n');
-    // 行号 = 物理行号（版本靠它）；末尾换行之后的空串不算一行
     this.lines = text === '' ? 0 : text.endsWith('\n') ? rows.length - 1 : rows.length;
     rows.forEach((row, i) => {
-      if (row === '') return;
+      if (row.trim() === '') return;
       let line: MemoryLine;
       try {
         line = JSON.parse(row) as MemoryLine;
       } catch (e) {
-        // 崩溃时没写完的一行（之后接着写时已另起一行，可能夹在中间）：跳过、留在文件里，记一句
         console.error(`记忆正本第 ${String(i + 1)} 行读不了，跳过：`, e);
         return;
       }
       this.apply(line, i + 1);
     });
     this.handle = await open(path, 'a');
-    // 上次崩溃留下没写完的末行：先补一个换行，新写的另起一行，不拼进那行
     if (text !== '' && !text.endsWith('\n')) {
       await this.handle.appendFile('\n', 'utf8');
       await this.handle.sync();
     }
-    // 上次被打断的整理留下的草稿
     await rm(join(this.dir, '草稿'), { recursive: true, force: true });
     await rm(this.current, { recursive: true, force: true });
-    for (const [p, f] of this.files) await writeAtomic(join(this.current, p), f.text);
-    await this.refreshIndex();
+    await mkdir(this.current, { recursive: true });
+    for (const [p, f] of this.legacyFiles) {
+      await writeAtomic(join(this.current, p), f.text);
+    }
+    await this.writeLedgerFiles();
   }
 
   async close(): Promise<void> {
@@ -148,81 +180,100 @@ export class MemoryStore {
   }
 
   private apply(line: MemoryLine, n: number): void {
-    if (line.type === 'memory_batch') {
-      for (const c of line.changes)
-        this.files.set(c.path, { text: c.text, version: n, at: line.at });
-      if (line.by.kind === 'tidy' && line.upTo !== undefined) {
+    switch (line.type) {
+      case 'ledger_batch': {
+        for (const e of line.entries) {
+          this.entries.set(e.id, { entry: e, updatedAt: line.at, rev: n });
+        }
         this.tidied.set(line.by.session, { upTo: line.upTo, at: line.at });
+        this.failed.delete(line.by.session);
+        return;
       }
-      return;
+      case 'ledger_noop': {
+        this.tidied.set(line.session, { upTo: line.upTo, at: line.at });
+        this.failed.delete(line.session);
+        return;
+      }
+      case 'memory_batch': {
+        for (const c of line.changes) {
+          this.legacyFiles.set(c.path, { text: c.text, version: n, at: line.at });
+        }
+        if (line.by.kind === 'tidy' && line.upTo !== undefined) {
+          this.tidied.set(line.by.session, { upTo: line.upTo, at: line.at });
+        }
+        return;
+      }
+      case 'memory_tidy_failed': {
+        this.failed.set(line.session, { upTo: line.upTo, at: line.at, reason: line.reason });
+        return;
+      }
+      default:
+        return;
     }
-    // 不认的类型跳过（以后加的类型，旧程序读到不报错）
-    if ((line as { type: string }).type === 'memory_tidy_failed') {
-      this.failed.set(line.session, line.at);
-    }
   }
 
-  /** 现在的全部条目（路径 → 内容与版本）。 */
-  snapshot(): Map<string, { text: string; version: number }> {
-    return new Map([...this.files].map(([p, f]) => [p, { text: f.text, version: f.version }]));
-  }
-
-  text(path: string): string | undefined {
-    return this.files.get(path)?.text;
-  }
-
-  version(path: string): number | null {
-    return this.files.get(path)?.version ?? null;
+  /** 当前所有结构化账本条目快照（供增量提炼读取对照）。 */
+  entriesSnapshot(): LedgerEntry[] {
+    return [...this.entries.values()]
+      .sort(
+        (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.entry.id.localeCompare(b.entry.id),
+      )
+      .map((x) => structuredClone(x.entry));
   }
 
   lastTidy(loopId: string): { upTo: number; at: string } | undefined {
     return this.tidied.get(loopId);
   }
 
-  /** 记忆覆盖的是原对话哪一段；对话最后活动时间不能代替这个边界。 */
-  describeCoverage(loopId: string): string {
-    const tidy = this.lastTidy(loopId);
-    return tidy === undefined
-      ? '尚无成功整理记录'
-      : `已整理到 L${String(tidy.upTo)}（整理完成于 ${localMinute(tidy.at)}）`;
-  }
-
-  lastFailure(loopId: string): string | undefined {
+  lastFailure(loopId: string): { upTo: number; at: string; reason: string } | undefined {
     return this.failed.get(loopId);
   }
 
-  /**
-   * 写一批（一行）：每处的 base 要等于现在的版本，否则整批不写，返回被别处改过的路径（后到的重新读当前内容再改，
-   * `学习者记忆.md` §6「并发」）。
-   */
-  commit(
-    by: MemoryAuthor,
-    changes: MemoryChange[],
-    upTo?: number,
-  ): Promise<{ conflicts: string[] }> {
-    const result = this.queue.then(async () => {
-      const conflicts = changes.filter((c) => this.version(c.path) !== c.base).map((c) => c.path);
-      if (conflicts.length > 0) return { conflicts };
+  /** 写入一批更新后的账本条目并推进水位线。 */
+  commitLedger(by: MemoryAuthor, upserts: LedgerEntry[], upTo: number): Promise<void> {
+    const op = this.queue.then(async () => {
       const line: MemoryLine = {
-        type: 'memory_batch',
+        type: 'ledger_batch',
         at: new Date().toISOString(),
         by,
-        ...(upTo !== undefined ? { upTo } : {}),
-        changes,
+        upTo,
+        entries: upserts,
       };
       await this.append(line);
       this.apply(line, this.lines);
-      for (const c of changes) await writeAtomic(join(this.current, c.path), c.text);
-      await this.writeIndex();
-      return { conflicts: [] };
+      await this.writeLedgerFiles();
     });
-    this.queue = result.catch(() => undefined);
-    return result;
+    this.queue = op.catch(() => undefined);
+    return op;
   }
 
-  /** 记一次失败的整理（没写半批；下次结束时连同这次一起整理）。 */
+  /** 零认知变化：不改账本，只记水位线推进。 */
+  commitNoop(
+    session: string,
+    run: string,
+    upTo: number,
+    model?: string,
+    reason?: string,
+  ): Promise<void> {
+    const op = this.queue.then(async () => {
+      const line: MemoryLine = {
+        type: 'ledger_noop',
+        at: new Date().toISOString(),
+        session,
+        run,
+        upTo,
+        ...(model !== undefined ? { model } : {}),
+        ...(reason !== undefined && reason !== '' ? { reason } : {}),
+      };
+      await this.append(line);
+      this.apply(line, this.lines);
+    });
+    this.queue = op.catch(() => undefined);
+    return op;
+  }
+
   fail(session: string, run: string, upTo: number, reason: string): Promise<void> {
-    const result = this.queue.then(async () => {
+    const op = this.queue.then(async () => {
       const line: MemoryLine = {
         type: 'memory_tidy_failed',
         at: new Date().toISOString(),
@@ -234,107 +285,88 @@ export class MemoryStore {
       await this.append(line);
       this.apply(line, this.lines);
     });
-    this.queue = result.catch(() => undefined);
-    return result;
+    this.queue = op.catch(() => undefined);
+    return op;
   }
 
   private async append(line: MemoryLine): Promise<void> {
-    if (this.handle === undefined) throw new Error('记忆还没打开');
-    const text = JSON.stringify(line);
-    await this.handle.appendFile(`${text}\n`, 'utf8');
+    if (this.handle === undefined) throw new Error('记忆存储尚未初始化');
+    await this.handle.appendFile(`${JSON.stringify(line)}\n`, 'utf8');
     await this.handle.sync();
     this.lines += 1;
   }
 
-  /** 总索引（程序生成）：认识每项一行，已被取代的排后；经历每条一行，新的在前。 */
-  indexText(): string {
-    const facts: { path: string; head: Head | undefined; at: string }[] = [];
-    const episodes: { path: string; loopId: string; at: string; d: ReturnType<Describe> }[] = [];
-    for (const [p, f] of this.files) {
-      if (p.startsWith('认识/')) {
-        const h = parseHead(f.text);
-        facts.push({ path: p, head: typeof h === 'string' ? undefined : h, at: f.at });
-      } else if (p.startsWith('经历/')) {
-        const id = p.slice('经历/'.length).replace(/\.md$/, '');
-        episodes.push({ path: p, loopId: id, at: f.at, d: this.describe(id) });
+  /**
+   * 渲染第 1 层常驻时序条件账本（`只读/记忆/账本.md` 与新串首轮直附共用）。
+   * 保持极度精炼：无散文总结，要核对当年怎么卡住、怎么解开，直接按 `出处` 调 `read_slice` 一跳读双边切片。
+   */
+  ledgerText(): string {
+    const active = [...this.entries.values()].sort(
+      (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.entry.id.localeCompare(b.entry.id),
+    );
+    const legacyFacts: { path: string; head: Head; at: string }[] = [];
+    for (const [p, f] of this.legacyFiles) {
+      if (!p.startsWith('认识/')) continue;
+      const h = parseHead(f.text);
+      if (typeof h !== 'string' && h.status !== '已被取代') {
+        legacyFacts.push({ path: p, head: h, at: f.at });
       }
     }
-    facts.sort(
-      (a, b) =>
-        Number(a.head?.status === '已被取代') - Number(b.head?.status === '已被取代') ||
-        b.at.localeCompare(a.at),
-    );
-    episodes.sort((a, b) => (b.d?.lastAt ?? b.at).localeCompare(a.d?.lastAt ?? a.at));
-    const out = [
-      '# 学习者记忆 · 总索引',
+
+    const out: string[] = [
+      '# 常驻时序条件账本',
       '',
-      '程序按每项认识开头的三行（说的是 / 范围 / 现在）生成，不要改这一页。认识是以前的对话整理的、可修正的起点，不是结论；要核对就按条目里的依据读原文，现场表现与它不符时以现场为准。',
+      '用法与铁律：本账本全量常驻，仅记录高价值认知锚点（双栏标题：`底层数理关系｜当年具体载体` + 1–3 行时序条件电报）。',
+      '- **当前目标优先（反契诃夫之枪）**：本串现场的目标与学习者当场表现永远优先于旧账本；严禁为展示“我记得你”而强行翻旧账或主动出复查题。',
+      '- **需要具体上下文时一跳回读**：看到直接相关的条目且确需核对当年原貌时，按行尾 `出处` 调 `read_slice` 读取双边原文切片。',
       '',
-      `## 认识（${String(facts.length)} 项；每行：文件｜说的是｜范围｜现在｜最后改）`,
-      '',
-      ...(facts.length > 0
-        ? facts.map((x) =>
-            x.head === undefined
-              ? `- ${x.path}｜（开头三行不全）｜｜｜${localMinute(x.at)}`
-              : `- ${x.path}｜${x.head.says}｜${x.head.scope}｜${x.head.status}｜${localMinute(x.at)}`,
-          )
-        : ['（还没有）']),
-      '',
-      `## 经历（${String(episodes.length)} 条，新的在前；每行：文件｜项目｜对话标题｜对话最后活动｜记忆覆盖）`,
-      '',
-      ...(episodes.length > 0
-        ? episodes.map((x) =>
-            x.d === undefined
-              ? `- ${x.path}｜（对话已删）｜｜写于 ${localMinute(x.at)}｜${this.describeCoverage(x.loopId)}`
-              : `- ${x.path}｜${x.d.project}｜${x.d.title}｜${localMinute(x.d.lastAt)}｜${this.describeCoverage(x.loopId)}`,
-          )
-        : ['（还没有）']),
     ];
+
+    if (active.length === 0 && legacyFacts.length === 0) {
+      out.push('（尚无常驻账本条目）');
+      return out.join('\n');
+    }
+
+    for (const { entry } of active) {
+      out.push(`- **${entry.concept}｜${entry.carrier}** (\`${entry.id}\`)`);
+      for (const l of entry.lines) {
+        const change = l.change !== undefined && l.change !== '' ? `（${l.change}）` : '';
+        out.push(`  - [${l.date}] [${l.tag}] ${l.fact}${change} · 出处: ${l.refs.join(', ')}`);
+      }
+    }
+
+    if (legacyFacts.length > 0) {
+      out.push('', '## 早期归档认识（2026-12-07 前旧格式只读保留，详文在 `只读/记忆/认识/`）', '');
+      for (const x of legacyFacts) {
+        out.push(
+          `- ${x.head.says}｜范围：${x.head.scope}｜状态：${x.head.status}｜更新 ${localMinute(x.at)}（\`只读/记忆/${x.path}\`）`,
+        );
+      }
+    }
+
     return out.join('\n');
   }
 
-  /** 最近的经历条目（按对话最后活动，新的在前）。 */
-  recentEpisodes(): { loopId: string; path: string; text: string; lastAt: string }[] {
-    const out: { loopId: string; path: string; text: string; lastAt: string }[] = [];
-    for (const [p, f] of this.files) {
-      if (!p.startsWith('经历/')) continue;
-      const loopId = p.slice('经历/'.length).replace(/\.md$/, '');
-      const d = this.describe(loopId);
-      if (d === undefined) continue;
-      out.push({ loopId, path: p, text: f.text, lastAt: d.lastAt });
-    }
-    return out.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-  }
-
-  /** 重写 当前/索引.md（会话标题、最后活动会变，学习对话每轮前也调）；和写批排在同一条队里。 */
   refreshIndex(): Promise<void> {
-    const result = this.queue.then(() => this.writeIndex());
-    this.queue = result.catch(() => undefined);
-    return result;
+    const op = this.queue.then(() => this.writeLedgerFiles());
+    this.queue = op.catch(() => undefined);
+    return op;
   }
 
-  private async writeIndex(): Promise<void> {
-    const path = join(this.current, '索引.md');
-    const text = `${this.indexText()}\n`;
-    const old = await readFile(path, 'utf8').catch((e: unknown) => {
+  private async writeLedgerFiles(): Promise<void> {
+    const text = `${this.ledgerText()}\n`;
+    const ledgerPath = join(this.current, '账本.md');
+    const old = await readFile(ledgerPath, 'utf8').catch((e: unknown) => {
       if ((e as { code?: string }).code === 'ENOENT') return undefined;
       throw e;
     });
-    if (old !== text) await writeAtomic(path, text);
+    if (old !== text) {
+      await writeAtomic(ledgerPath, text);
+      await writeAtomic(join(this.current, '索引.md'), text);
+    }
   }
 }
 
-/** 记忆里能写的路径：`认识/<名字>.md`、`经历/<名字>.md`；名字不含路径符号、不以点开头。 */
-export function memoryPathProblem(path: string): string | undefined {
-  const m = /^(认识|经历)\/([^/\\]+)\.md$/.exec(path);
-  if (m?.[2] === undefined) return `${path}：只收 认识/<名字>.md 和 经历/<名字>.md`;
-  if (m[2].startsWith('.') || m[2].trim() !== m[2] || m[2].length > 80) {
-    return `${path}：名字不以点开头、前后不带空白、80 字以内`;
-  }
-  return undefined;
-}
-
-/** 认识开头的三行；不全或不对返回原因。 */
 export function parseHead(text: string): Head | string {
   const m = /^---\n([\s\S]*?)\n---(\n|$)/.exec(text.replace(/\r\n/g, '\n'));
   if (m?.[1] === undefined) {
@@ -353,12 +385,6 @@ export function parseHead(text: string): Head | string {
     return `开头的 现在 只能是：${STATUSES.join(' / ')}`;
   }
   return { says, scope, status: status as Status };
-}
-
-/** 换掉开头三行（中途记时给了新的说的是 / 范围 / 现在）。 */
-export function withHead(text: string, head: Head): string {
-  const body = text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---(\n|$)/, '');
-  return `---\n说的是: ${head.says}\n范围: ${head.scope}\n现在: ${head.status}\n---\n${body}`;
 }
 
 async function writeAtomic(path: string, text: string): Promise<void> {

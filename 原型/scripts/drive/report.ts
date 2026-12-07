@@ -1,4 +1,4 @@
-// 一轮跑完后各对话多了什么：原文、工具、页面改动、上下文大小、失败。命令行按文字打印，--json 原样给结构。
+// 一轮跑完后各对话多了什么：原文、工具、沙盒动作、冻结图快照、上下文大小、失败。
 import type { DriveSessionState, DriveWaitResponse } from '../../src/shared/protocol-drive.ts';
 import type { Client } from './client.ts';
 
@@ -6,24 +6,17 @@ export interface SessionDelta {
   sessionId: string;
   kind: string;
   title: string;
-  /** 这一轮里新开的对话。 */
   isNew: boolean;
-  /** 新增的行：from..to（含）。 */
   from: number;
   to: number;
-  /** 带行号的原文（同模型读到的渲染）。 */
   transcript: string;
-  /** 我们的工具（页面工具、开讨论串等）：名字与有没有报错。 */
   tools: { name: string; error: boolean; line: number }[];
-  /** 模型的内置工具（读写、搜索、命令）。 */
   builtins: { op: string; summary: string; ok: boolean; line: number }[];
-  /** 改了哪些页面文件（null = 删了）。 */
-  pageChanges: { line: number; paths: string[] }[];
+  snapshots: { line: number; path: string; sha256: string }[];
   context?: { tokens: number; output: number; limit?: number };
   model?: string;
   failures: { line: number; reason: string; notice?: string }[];
   stopped: boolean;
-  /** 新增记录里最早与最晚的时间（ISO）。 */
   startedAt?: string;
   endedAt?: string;
 }
@@ -36,7 +29,6 @@ export interface TurnReport {
   sessions: SessionDelta[];
 }
 
-/** before：发话前各会话的行数（没有的 = 这一轮新开的）。 */
 export async function collect(
   client: Client,
   before: Map<string, number>,
@@ -75,7 +67,7 @@ export async function delta(
     transcript: text,
     tools: [],
     builtins: [],
-    pageChanges: [],
+    snapshots: [],
     failures: [],
     stopped: false,
   };
@@ -89,12 +81,9 @@ export async function delta(
       case 'sandbox_action':
         d.builtins.push({ op: r.op, summary: r.summary, ok: r.ok, line });
         break;
-      case 'page_ops':
-        if (r.by === 'model') {
-          d.pageChanges.push({
-            line,
-            paths: r.ops.map((o) => `${o.op} ${o.op === 'asset' ? o.path : o.id}`),
-          });
+      case 'assistant_message':
+        for (const snap of r.snapshots ?? []) {
+          d.snapshots.push({ line, path: snap.path, sha256: snap.sha256 });
         }
         break;
       case 'context_used':
@@ -124,7 +113,7 @@ export async function delta(
   return d;
 }
 
-const KIND: Record<string, string> = { main: '主对话', loop: '学习对话', import: '导入' };
+const KIND: Record<string, string> = { main: '项目账本', loop: '讨论串', import: '导入' };
 
 export function renderReport(r: TurnReport): string {
   const out: string[] = [];
@@ -133,11 +122,11 @@ export function renderReport(r: TurnReport): string {
   const secs = Math.round(r.waitedMs / 1000);
   if (r.idle) {
     out.push(
-      `状态：项目已安静（等了 ${String(secs)} 秒）${r.tidying.length > 0 ? `；记忆整理还在跑：${r.tidying.join('、')}` : ''}`,
+      `状态：已安静（等了 ${String(secs)} 秒）${r.tidying.length > 0 ? `；记忆提炼还在跑：${r.tidying.join('、')}` : ''}`,
     );
   } else {
     out.push(
-      `状态：等了 ${String(secs)} 秒还没停；在跑：${[...r.busy, ...r.tidying.map((t) => `${t}（记忆整理）`)].join('、')}`,
+      `状态：等了 ${String(secs)} 秒还没停；在跑：${[...r.busy, ...r.tidying.map((t) => `${t}（记忆提炼）`)].join('、')}`,
     );
   }
   return out.join('\n');
@@ -159,9 +148,10 @@ export function renderDelta(d: SessionDelta): string {
       `内置：${tally(d.builtins.map((b) => b.op))}${bad > 0 ? `（${String(bad)} 次失败）` : ''}`,
     );
   }
-  if (d.pageChanges.length > 0) {
-    const paths = [...new Set(d.pageChanges.flatMap((p) => p.paths))];
-    facts.push(`页面：${String(d.pageChanges.length)} 次改动 · ${paths.join('、') || '只挪位置'}`);
+  if (d.snapshots.length > 0) {
+    facts.push(
+      `冻结图快照：${d.snapshots.map((s) => `${s.path} (${s.sha256.slice(0, 8)})`).join('、')}`,
+    );
   }
   if (d.context !== undefined) {
     const lim = d.context.limit !== undefined ? ` / ${d.context.limit.toLocaleString()}` : '';

@@ -1,5 +1,5 @@
 // 文字大小（照 T3 Code 手机 App 的外观页）：只存在这台浏览器里（localStorage）。改的是 <html> 的字号，
-// 界面上按 rem 定的字和间距一起按比例变；学习页的页面小窗另收一份（env-page 递过去）。
+// 界面上按 rem 定的字和间距一起按比例变。
 // 标准 16（与 T3 Code 手机 App 的默认正文同大）。
 import { useCallback, useSyncExternalStore } from 'react';
 

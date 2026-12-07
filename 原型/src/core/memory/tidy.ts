@@ -1,50 +1,89 @@
-// 对话结束整理（工单 W22；设计 `docs/设计/会话/记忆整理.md` §1）：学习对话收起后，从它结束时的上下文分出一支，
-// 在后台把这次对学习者的理解写进记忆。分出的那一支用原对话的系统提示、工具名单与沙盒（续接要同一工作目录，
-// 也保住提示缓存），另加可写的记忆草稿；原有工具一调就回“整理时不能用”。指令与产出不写回原对话的正本，
-// 那一支的原始消息记在 `<数据>/memory/整理/<整理 id>.jsonl`。草稿改完由程序比对、核对，作为一批写进记忆。
+// 自然冷却后台增量提炼（深入 3 & 深入 4）：
+// - 彻底取消人工“结束讨论串”门禁；讨论串静置满自然冷却阈值（默认 2 小时）且水位线后有实质交流时自动入队；
+// - 用与原串完全相同的冻结 systemPrompt + 工具表 + `fork: true, ephemeral: true` 无损复用前缀缓存；
+// - 在可写目录 `记忆草稿/` 产出 `提交.json`（支持 `noop` 零改动推进水位线，或 `updated` 更新双栏条件电报）；
+// - 若提炼中途学习者继续发言，`abortIfRunning(sessionId)` 立即中断当前提炼、不落半成品、不推进水位线。
 import {
   appendFile,
   lstat,
   mkdir,
   readFile,
-  readdir,
   readlink,
   rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+import { isLinearLoop } from '../../shared/quotes.ts';
 import { localMinute } from '../../shared/time.ts';
-import { threadEnded } from '../../shared/threads.ts';
 import type { Hub } from '../hub.ts';
 import type { ModelConversation, SandboxSpec, ToolSpec } from '../model/port.ts';
-import { memoryPathProblem, parseHead, type MemoryChange, type MemoryStore } from './store.ts';
+import { ATTRIBUTION_TAGS, type LedgerEntry, type MemoryStore } from './store.ts';
 
-/** 草稿交回后不对、改了还不对，最多再让它改几次。 */
 const MAX_FIXES = 2;
+const DEFAULT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const SCAN_INTERVAL_MS = 60_000;
 
-/** 原对话里算“这次有新内容”的记录：学习者、模型、别的对话的话，学习者在组件上的操作。 */
-const NEW_CONTENT = new Set([
-  'user_message',
-  'assistant_message',
-  'thread_message',
-  'component_action',
+const TelegramSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date 须为 YYYY-MM-DD'),
+  tag: z.enum(ATTRIBUTION_TAGS),
+  fact: z.string().trim().min(1, 'fact 不能为空').max(220, 'fact 单行不超过 220 字'),
+  change: z.string().trim().max(40, 'change 不超过 40 字').optional(),
+  refs: z.array(z.string().trim().min(1)).min(1, '至少附一处出处坐标'),
+});
+
+const EntrySchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9][a-z0-9_-]{1,63}$/, 'id 须为 2–64 位小写字母、数字、连字符或下划线'),
+  concept: z.string().trim().min(1).max(80),
+  carrier: z.string().trim().min(1).max(80),
+  lines: z
+    .array(TelegramSchema)
+    .min(1)
+    .max(3, '同一条目最多保留 3 行时序电报，超出的中间过渡请压缩折叠'),
+});
+
+const SubmissionSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('noop'),
+    reason: z.string().trim().max(200).optional(),
+  }),
+  z.object({
+    outcome: z.literal('updated'),
+    upserts: z
+      .array(EntrySchema)
+      .min(1, 'outcome 为 updated 时 upserts 不能为空；若无值得入账的锚点请填 noop'),
+  }),
 ]);
+
+export interface EngineeringRefCheck {
+  ok: boolean;
+  humanProposedDecision: boolean;
+  reason?: string;
+}
+
+export type SessionLineKind = 'missing' | 'learner' | 'other';
 
 export interface TidyDeps {
   hub: () => Hub;
   store: MemoryStore;
-  /** `prompts/memory.md`。 */
   prompt: string;
-  /** 原对话的系统提示（与学习对话开模型对话时算的一样）。 */
   systemPrompt: (loopId: string) => Promise<string>;
-  /** 原对话的工具名单。 */
   tools: (loopId: string) => Promise<ToolSpec[]>;
-  /** 原对话的沙盒（同一工作区）。 */
   sandbox: (loopId: string) => Promise<SandboxSpec>;
-  /** 那一行是不是学习者的（他的话、他改过的话、他在组件上的操作、别的对话照抄附上的他的原话）。 */
-  isLearnerLine: (session: string, line: number) => Promise<boolean>;
+  /** 核对 `<sessionId>:L<line>` 是否真实存在，以及是否为学习者本人发言/修订（含热分叉母串原坐标）。 */
+  checkSessionLine: (session: string, line: number) => Promise<SessionLineKind>;
+  /** 核对 `eng:<dirName>:L<line>` 是否属于本项目绑定工程日志且是否为 `origin === "human_proposed"` 的 `decision`。 */
+  checkEngineeringRef: (
+    loopId: string,
+    dirName: string,
+    line: number,
+  ) => Promise<EngineeringRefCheck>;
   newId: (prefix: string) => string;
+  cooldownMs?: number;
 }
 
 class TidyFailure extends Error {}
@@ -52,60 +91,155 @@ class TidyFailure extends Error {}
 export class Tidier {
   private chain: Promise<void> = Promise.resolve();
   private readonly pending = new Set<string>();
+  private readonly cancelGen = new Map<string, number>();
   private closing = false;
   private current: ModelConversation | undefined;
-
-  /** 正在整理的那个对话（驱动接口等安静用）。 */
   private runningFor: string | undefined;
+  private abortedSession: string | undefined;
+  private timer: NodeJS.Timeout | undefined;
+  private readonly cooldownMs: number;
 
-  constructor(private readonly o: TidyDeps) {}
-
-  /** 排一次整理（全局一次只跑一个；同一个对话已在排就不重复排，跑的时候会整理到最新）。 */
-  enqueue(loopId: string): void {
-    if (this.closing || this.pending.has(loopId)) return;
-    this.pending.add(loopId);
-    this.chain = this.chain.then(async () => {
-      this.pending.delete(loopId);
-      if (this.closing) return;
-      this.runningFor = loopId;
-      try {
-        await this.run(loopId);
-      } catch (e) {
-        console.error(`记忆整理（${loopId}）失败：`, e);
-      } finally {
-        this.runningFor = undefined;
-      }
-    });
+  constructor(private readonly o: TidyDeps) {
+    const fromEnv = Number(process.env.STUDIUM_TIDY_COOLDOWN_MS);
+    this.cooldownMs =
+      o.cooldownMs ?? (Number.isFinite(fromEnv) && fromEnv >= 0 ? fromEnv : DEFAULT_COOLDOWN_MS);
   }
 
-  /** 正在整理或排着整理的对话。 */
+  /** 启动自然冷却定时扫描器。 */
+  startScheduler(): void {
+    if (this.timer !== undefined || this.closing) return;
+    this.timer = setInterval(() => {
+      void this.scanIdleLoops();
+    }, SCAN_INTERVAL_MS);
+    this.timer.unref();
+    void this.scanIdleLoops();
+  }
+
+  /** 扫描静置已满冷却阈值且有新增实质交流的单栏学习串。 */
+  async scanIdleLoops(): Promise<void> {
+    if (this.closing) return;
+    const hub = this.o.hub();
+    const now = Date.now();
+    for (const s of hub.listSessions()) {
+      if (s.kind !== 'loop' || !isLinearLoop(s.page) || hub.isDeleted(s.sessionId)) continue;
+      if (
+        hub.isRunning(s.sessionId) ||
+        this.pending.has(s.sessionId) ||
+        this.runningFor === s.sessionId
+      ) {
+        continue;
+      }
+      const lastIso = s.lastVisibleAt ?? s.lastAt ?? s.openedAt;
+      if (now - Date.parse(lastIso) < this.cooldownMs) continue;
+      const recs = await hub.records(s.sessionId).catch(() => []);
+      const watermark = this.watermarkOf(s.sessionId, recs);
+      if (!hasSubstantiveExchangeAfter(recs, watermark)) continue;
+      const headLine = recs.at(-1)?.line ?? 0;
+      const lastFail = this.o.store.lastFailure(s.sessionId);
+      const retryGap = Math.max(this.cooldownMs, 10 * 60_000);
+      if (
+        lastFail !== undefined &&
+        lastFail.upTo >= headLine &&
+        now - Date.parse(lastFail.at) < retryGap
+      ) {
+        continue;
+      }
+      void this.enqueue(s.sessionId, false);
+    }
+  }
+
+  /** 排入后台增量提炼队列（`manual = true` 供驱动工具立即触发单串提炼，免除冷却时长等待）。 */
+  enqueue(loopId: string, manual = true): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    if (!this.pending.has(loopId) && this.runningFor !== loopId) {
+      this.pending.add(loopId);
+      const gen = this.cancelGen.get(loopId) ?? 0;
+      this.chain = this.chain.then(async () => {
+        this.pending.delete(loopId);
+        if (
+          this.closing ||
+          (this.cancelGen.get(loopId) ?? 0) !== gen ||
+          this.o.hub().isRunning(loopId)
+        ) {
+          return;
+        }
+        this.runningFor = loopId;
+        this.abortedSession = undefined;
+        try {
+          await this.run(loopId, manual, gen);
+        } catch (e) {
+          console.error(`记忆提炼（${loopId}）异常：`, e);
+        } finally {
+          this.runningFor = undefined;
+          this.abortedSession = undefined;
+        }
+      });
+    }
+    return this.chain;
+  }
+
+  /** 学习者突然继续在该串发言：立即取消排队或中断正在跑的后台提炼，不写半批、不推进水位线。 */
+  abortIfRunning(sessionId: string): void {
+    this.cancelGen.set(sessionId, (this.cancelGen.get(sessionId) ?? 0) + 1);
+    this.pending.delete(sessionId);
+    if (this.runningFor === sessionId) {
+      this.abortedSession = sessionId;
+      void this.current?.close();
+    }
+  }
+
   busy(): string[] {
     return [...(this.runningFor !== undefined ? [this.runningFor] : []), ...this.pending];
   }
 
-  /** 关服务：停掉正在跑的那一支（没写进去的那批不算，也不记失败，下次启动重排），不再排新的。 */
   async stop(): Promise<void> {
     this.closing = true;
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
     await this.current?.close();
     await this.chain;
   }
 
-  /** 关服务了没有（方法而不是直接读字段：跨 await 时类型检查会把字段当成没变）。 */
-  private stopped(): boolean {
-    return this.closing;
+  private interrupted(loopId: string, gen?: number): boolean {
+    return (
+      this.closing ||
+      this.abortedSession === loopId ||
+      (gen !== undefined && (this.cancelGen.get(loopId) ?? 0) !== gen) ||
+      this.o.hub().isRunning(loopId)
+    );
   }
 
-  private async run(loopId: string): Promise<void> {
+  private watermarkOf(
+    loopId: string,
+    recs: readonly { line: number; record: { type: string; throughLine?: number } }[],
+  ): number {
+    const inSession = recs.reduce(
+      (max, r) =>
+        r.record.type === 'memory_tidied' && typeof r.record.throughLine === 'number'
+          ? Math.max(max, r.record.throughLine)
+          : max,
+      0,
+    );
+    return Math.max(inSession, this.o.store.lastTidy(loopId)?.upTo ?? 0);
+  }
+
+  private async run(loopId: string, manual: boolean, gen: number): Promise<void> {
     const hub = this.o.hub();
-    // close_thread 是在一轮中间调的：等这一轮跑完，续接凭据才包含整场
-    await hub.idle(loopId);
-    if (this.stopped()) return;
+    if (this.interrupted(loopId, gen) || hub.isDeleted(loopId)) return;
+    const opened = await hub.opened(loopId);
+    if (opened.kind !== 'loop' || !isLinearLoop(opened.page)) return;
+    if (!manual) {
+      const summary = hub.listSessions().find((s) => s.sessionId === loopId);
+      const lastIso = summary?.lastVisibleAt ?? summary?.lastAt ?? opened.at;
+      if (Date.now() - Date.parse(lastIso) < this.cooldownMs) return;
+    }
     const recs = await hub.records(loopId);
-    // 排队期间删了、又重开了的不整理（重开的等下次结束再整理到那时）
-    if (hub.isDeleted(loopId) || !threadEnded(recs)) return;
+    const from = this.watermarkOf(loopId, recs);
+    if (!hasSubstantiveExchangeAfter(recs, from)) return;
     const upTo = recs.at(-1)?.line ?? 0;
-    const from = this.o.store.lastTidy(loopId)?.upTo ?? 0;
-    if (!recs.some((r) => r.line > from && NEW_CONTENT.has(r.record.type))) return;
+
     const run = this.o.newId('tidy');
     const logPath = join(this.o.store.workRoot, '整理', `${run}.jsonl`);
     await mkdir(join(this.o.store.workRoot, '整理'), { recursive: true });
@@ -116,10 +250,12 @@ export class Tidier {
         'utf8',
       );
     const fail = async (reason: string) => {
-      console.error(`记忆整理（${loopId}，${run}）没写进去：${reason}`);
+      if (this.interrupted(loopId, gen)) return;
+      console.error(`记忆提炼（${loopId}，${run}）未落盘：${reason}`);
       await log({ type: 'tidy_failed', reason });
       await this.o.store.fail(loopId, run, upTo, reason);
     };
+
     const selected = hub.selectedModel(loopId, 'loop');
     const token = recs
       .map((r) => r.record)
@@ -130,40 +266,43 @@ export class Tidier {
       token.adapter !== selected.adapter.name ||
       token.connection !== selected.connection
     ) {
-      // 不退回从零读原文：接不上这次的上下文，整理就不等价（00 §7）
-      await fail('拿不到这次对话在当前模型服务上的续接凭据（可能换过模型服务）');
+      await fail('缺少当前模型服务的续接凭据，无法做无损前缀分叉提炼');
       return;
     }
-    const base = this.o.store.snapshot();
+
+    const existingEntries = this.o.store.entriesSnapshot();
     const draft = join(this.o.store.workRoot, '草稿', run);
     let link: string | undefined;
     let model: string | undefined;
+
     try {
       const sandbox = await this.o.sandbox(loopId);
-      link = join(sandbox.workdir, '记忆');
+      link = join(sandbox.workdir, '记忆草稿');
       await rm(draft, { recursive: true, force: true });
       await mkdir(draft, { recursive: true });
-      for (const [p, f] of base) await writeFileIn(draft, p, f.text);
-      await writeFileIn(draft, '索引.md', `${this.o.store.indexText()}\n`);
+      await writeFileIn(draft, '当前账本.json', `${JSON.stringify(existingEntries, null, 2)}\n`);
       if (!(await placeLink(link, draft))) {
-        await fail('学习对话的工作区里已有一个叫 记忆 的东西，草稿链接放不进去');
+        await fail('工作区已有非符号链接的 记忆草稿 条目，无法挂载提炼草稿目录');
         return;
       }
+      // 工具定义与原学习串完全一致以命中 100% 前缀缓存；调用时拦截提示只写 记忆草稿/提交.json
       const tools = (await this.o.tools(loopId)).map((t): ToolSpec => ({
         ...t,
         run: () =>
           Promise.resolve({
-            text: '记忆整理时不能用这个工具：这里只整理记忆，改 记忆/ 下的文件就行，改完直接结束这一轮。',
+            text: '后台增量提炼阶段不调用外部会话工具；请直接用 Write 把结果写入 记忆草稿/提交.json 后结束本轮。',
             isError: true,
           }),
       }));
-      if (this.stopped()) return;
+      if (this.interrupted(loopId, gen)) return;
+      const systemPrompt =
+        (await hub.frozenSystemPrompt(loopId)) ?? (await this.o.systemPrompt(loopId));
       const conv = selected.adapter.open({
         ...(selected.model !== undefined ? { model: selected.model } : {}),
         ...(selected.effort !== undefined ? { effort: selected.effort } : {}),
-        systemPrompt: await this.o.systemPrompt(loopId),
+        systemPrompt,
         tools,
-        sandbox: { ...sandbox, writable: [{ name: '记忆', path: draft }] },
+        sandbox: { ...sandbox, writable: [{ name: '记忆草稿', path: draft }] },
         webSearch: true,
         session: { id: loopId, kind: 'loop' },
         resumeToken: token.token,
@@ -178,20 +317,57 @@ export class Tidier {
         upTo,
         adapter: selected.adapter.name,
       });
+
       try {
-        let text = this.firstMessage(loopId, from, upTo, base.size);
+        let text = this.buildPrompt(loopId, from, upTo, existingEntries.length);
         for (let round = 0; ; round++) {
           await log({ type: 'input', text });
           for await (const e of conv.send({ role: 'program', text, plain: true })) {
+            if (this.interrupted(loopId, gen)) return;
             if (e.kind === 'text_delta' || e.kind === 'thinking_delta') continue;
             await log({ type: 'event', event: e });
             if (e.kind === 'model') model = e.name;
             if (e.kind === 'turn_error') throw new TidyFailure(e.notice ?? e.reason);
           }
-          if (this.stopped()) return;
-          const collected = await this.collect(loopId, draft, base);
-          if (collected.problems.length === 0) {
-            const { conflicts } = await this.o.store.commit(
+          // 二次检查：若提炼期间学习者在原串追加了新发言，立即放弃本次落盘
+          const latestRecs = await hub.records(loopId);
+          if (
+            this.interrupted(loopId, gen) ||
+            latestRecs.some((r) => r.line > upTo && r.record.type === 'user_message')
+          ) {
+            await log({ type: 'tidy_aborted_learner_spoke' });
+            return;
+          }
+
+          const checked = await this.validateSubmission(loopId, draft);
+          if ('ok' in checked) {
+            const sub = checked.ok;
+            if (sub.outcome === 'noop') {
+              await this.o.store.commitNoop(loopId, run, upTo, model, sub.reason);
+              await hub.record(loopId, {
+                type: 'memory_tidied',
+                at: new Date().toISOString(),
+                throughLine: upTo,
+                outcome: 'noop',
+                run,
+                ...(model !== undefined ? { model } : {}),
+              });
+              await log({ type: 'tidy_noop', upTo, reason: sub.reason });
+              return;
+            }
+            const cleaned: LedgerEntry[] = sub.upserts.map((u) => ({
+              id: u.id,
+              concept: u.concept,
+              carrier: u.carrier,
+              lines: u.lines.map((l) => ({
+                date: l.date,
+                tag: l.tag,
+                fact: l.fact,
+                ...(l.change !== undefined && l.change !== '' ? { change: l.change } : {}),
+                refs: l.refs,
+              })),
+            }));
+            await this.o.store.commitLedger(
               {
                 kind: 'tidy',
                 session: loopId,
@@ -199,37 +375,31 @@ export class Tidier {
                 adapter: selected.adapter.name,
                 ...(model !== undefined ? { model } : {}),
               },
-              collected.changes,
+              cleaned,
               upTo,
             );
-            if (conflicts.length === 0) {
-              await log({ type: 'tidy_committed', changes: collected.changes.map((c) => c.path) });
-              return;
-            }
-            // 被别处改过：草稿里这几项换成最新内容（它不重写就等于这次不改，不会盖掉别处的），请它把改动重新加上
-            for (const p of conflicts) {
-              const now = this.o.store.snapshot().get(p);
-              if (now === undefined) continue;
-              base.set(p, now);
-              await writeFileIn(draft, p, now.text);
-            }
-            collected.problems.push(
-              ...conflicts.map(
-                (p) =>
-                  `记忆/${p} 在你整理期间被别处改过（多半是别的学习对话中途记了一笔）。草稿里这一项已换成最新内容：先读它，把你这次的改动重新加上去，不要删掉那边新加的。`,
-              ),
-            );
+            await hub.record(loopId, {
+              type: 'memory_tidied',
+              at: new Date().toISOString(),
+              throughLine: upTo,
+              outcome: 'updated',
+              run,
+              ...(model !== undefined ? { model } : {}),
+            });
+            await log({ type: 'tidy_committed', upTo, ids: cleaned.map((c) => c.id) });
+            return;
           }
+
           if (round >= MAX_FIXES) {
             await fail(
-              `草稿改了 ${String(round + 1)} 次还有问题：${collected.problems.join('；')}`,
+              `提交校验连续 ${String(round + 1)} 次未通过：${checked.problems.join('；')}`,
             );
             return;
           }
-          text = `程序（${localMinute(new Date().toISOString())}）：草稿还不能收，下面几处改好后直接结束这一轮：\n${collected.problems.map((p) => `- ${p}`).join('\n')}`;
+          text = `程序（${localMinute(new Date().toISOString())}）：记忆草稿/提交.json 校验未通过，请修正以下问题后重新用 Write 覆盖 记忆草稿/提交.json 并结束本轮：\n${checked.problems.map((p) => `- ${p}`).join('\n')}`;
         }
       } catch (e) {
-        if (this.stopped()) return;
+        if (this.interrupted(loopId, gen)) return;
         if (e instanceof TidyFailure) {
           await fail(`模型报错：${e.message}`);
           return;
@@ -240,111 +410,161 @@ export class Tidier {
         await conv.close();
       }
     } catch (e) {
-      // 别的出错（开模型对话、文件）同样记一行失败，下次结束时连同这次一起整理
-      if (this.stopped()) return;
-      await fail(`出错：${e instanceof Error ? e.message : String(e)}`);
+      if (this.interrupted(loopId, gen)) return;
+      await fail(`异常：${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      // 链接只在还指向这份草稿时拿掉（不碰学习对话后来自己放的东西）
       if (link !== undefined && (await linkTarget(link)) === draft) await rm(link, { force: true });
       await rm(draft, { recursive: true, force: true });
     }
   }
 
-  private firstMessage(loopId: string, from: number, upTo: number, entries: number): string {
+  private buildPrompt(loopId: string, from: number, upTo: number, count: number): string {
     const hub = this.o.hub();
-    const title = hub.listSessions().find((s) => s.sessionId === loopId)?.title ?? '';
+    const s = hub.listSessions().find((x) => x.sessionId === loopId);
+    const forkHint =
+      s?.forkedFrom !== undefined
+        ? `\n- 注意：本串自母串 \`${s.forkedFrom.sessionId}:L${String(s.forkedFrom.line)}\` 热分叉而来；分叉点之前的母串内容不属于本串新增进展，若引用分叉前对比上下文请保留母串原坐标。`
+        : '';
     return [
       `程序（${localMinute(new Date().toISOString())}）：`,
       this.o.prompt.trim(),
       '',
-      '**这次的事实**',
-      '',
-      `- 对话：${loopId}「${title}」；这次整理到 L${String(upTo)}。`,
-      ...(from > 0
-        ? [
-            `- 这是重开后再次结束：上次整理到 L${String(from)}。只整理 L${String(from + 1)}–L${String(upTo)} 新增的部分；之前的内容上次已经整理过，不当新证据。`,
-          ]
-        : []),
-      `- 记忆草稿在 记忆/（现有 ${String(entries)} 个条目）；这次的经历条目写 记忆/经历/${loopId}.md（已有就在上面改写）。`,
-      `- 现在 ${localMinute(new Date().toISOString())}。`,
+      '**本次增量提炼边界**',
+      `- 当前讨论串：\`${loopId}\`「${s?.title ?? ''}」`,
+      `- 仅提炼本串正本新增区间：\`${loopId}:L${String(from + 1)}–L${String(upTo)}\`（此前内容已处理过，勿重复记账）。${forkHint}`,
+      `- 现有常驻账本共 ${String(count)} 条，完整 JSON 在 \`记忆草稿/当前账本.json\`。`,
+      `- 请将提炼结果写入 \`记忆草稿/提交.json\`（不对学习者说话，写完直接结束本轮）：`,
+      `  1. 若该新增区间只是纯事务性问答、查语法/API、或未产生高价值认知锚点变化，写：\`{"outcome":"noop","reason":"简述原因"}\``,
+      `  2. 若确有需要新建或追加更新的高价值锚点，写：\`{"outcome":"updated","upserts":[{"id":"...","concept":"底层数理关系","carrier":"当年具体载体","lines":[{"date":"${new Date().toISOString().slice(0, 10)}","tag":"独立用出","fact":"条件化事实","change":"演变简注","refs":["${loopId}:L..."]}]}]}\`（更新已有 id 时保留其仍有效的旧行并追加新行，总行数不超过 3 行）。`,
     ].join('\n');
   }
 
-  /** 比对草稿：改了、新建的作为一批；不对的写成要它改的几句话。 */
-  private async collect(
+  private async validateSubmission(
     loopId: string,
     draft: string,
-    base: Map<string, { text: string; version: number }>,
-  ): Promise<{ changes: MemoryChange[]; problems: string[] }> {
-    const files = await walk(draft);
+  ): Promise<{ ok: z.infer<typeof SubmissionSchema> } | { problems: string[] }> {
+    const filePath = join(draft, '提交.json');
+    let rawText: string;
+    try {
+      rawText = await readFile(filePath, 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { problems: ['尚未写出 记忆草稿/提交.json（无改动也请写 {"outcome":"noop"}）'] };
+      }
+      throw e;
+    }
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawText);
+    } catch (e) {
+      return {
+        problems: [
+          `记忆草稿/提交.json 不是合法 JSON：${e instanceof Error ? e.message : String(e)}`,
+        ],
+      };
+    }
+    const parsed = SubmissionSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return {
+        problems: parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}：${i.message}`),
+      };
+    }
+    if (parsed.data.outcome === 'noop') return { ok: parsed.data };
+
     const problems: string[] = [];
-    const changes: MemoryChange[] = [];
-    const seen = new Set(files);
-    for (const p of base.keys()) {
-      if (!seen.has(p)) {
-        problems.push(
-          `删了 记忆/${p}：条目不删；拆、合、取代时旧条目留着，写一句指向新条目，开头的 现在 改成 已被取代`,
-        );
+    for (const entry of parsed.data.upserts) {
+      for (const line of entry.lines) {
+        const check = await this.verifyAttributionRefs(loopId, entry.id, line.tag, line.refs);
+        if (check !== undefined) problems.push(check);
       }
     }
-    const episode = `经历/${loopId}.md`;
-    for (const p of files) {
-      if (p === '索引.md') continue; // 程序生成，改了不收
-      const bad = memoryPathProblem(p);
-      if (bad !== undefined) {
-        problems.push(`记忆/${bad}`);
-        continue;
-      }
-      const text = await readFile(join(draft, p), 'utf8');
-      const old = base.get(p);
-      if (old?.text === text) continue;
-      if (p.startsWith('经历/') && p !== episode) {
-        problems.push(`记忆/${p}：这里只写这次对话的经历条目 记忆/${episode}，别的对话的不改`);
-        continue;
-      }
-      if (p.startsWith('认识/')) {
-        const head = parseHead(text);
-        if (typeof head === 'string') {
-          problems.push(`记忆/${p}：${head}`);
-          continue;
-        }
-      }
-      const wrong = await this.wrongLearnerRefs(text);
-      if (wrong.length > 0) {
-        problems.push(
-          `记忆/${p}：标成“学习者说的做的”的这几处，那一行不是学习者的话或操作：${wrong.join('、')}（是模型说的就标“模型的推断”，程序的事就标“程序观测到的”，或改对行号）`,
-        );
-        continue;
-      }
-      changes.push({ path: p, text, base: old?.version ?? null });
-    }
-    if (!changes.some((c) => c.path === episode) && !problems.some((x) => x.includes(episode))) {
-      problems.push(`这次对话的经历条目 记忆/${episode} 还没写`);
-    }
-    return { changes, problems };
+    return problems.length > 0 ? { problems } : { ok: parsed.data };
   }
 
-  /** 依据里标“学习者说的做的”的 `会话id:L行号`，那一行不是学习者的。 */
-  private async wrongLearnerRefs(text: string): Promise<string[]> {
-    const wrong: string[] = [];
-    for (const row of text.split('\n')) {
-      if (!row.includes('学习者说的做的')) continue;
-      const refs = [...row.matchAll(/([0-9A-Za-z_-]+):L(\d+)/g)];
-      if (refs.length === 0) {
-        wrong.push(`“${row.trim().slice(0, 40)}”（没写成 会话id:L行号）`);
+  /**
+   * 机械核查归因红线（深入 3 & 深入 4）：
+   * - 标为 `独立用出` 或 `强提示算出` 的电报，其 `refs` 必须至少命中一行真实的学习者本人发言（`<sessionId>:L<start>(-L<end>)?`），
+   *   或命中一条 `origin === "human_proposed"` 的外部工程决策（`eng:<dirName>:L<line>`）；
+   * - 若引用外部工程 `agent_proposed_human_approved` 决策或纯硬件 `observation` 却标成 `独立用出`/`强提示算出` 且无讨论串推导原话，当场驳回。
+   */
+  private async verifyAttributionRefs(
+    loopId: string,
+    entryId: string,
+    tag: (typeof ATTRIBUTION_TAGS)[number],
+    refs: string[],
+  ): Promise<string | undefined> {
+    let hasLearnerSpeech = false;
+    let hasHumanEngDecision = false;
+    const engRejections: string[] = [];
+
+    for (const ref of refs) {
+      const engMatch = /^eng:([^:]+):L(\d+)$/.exec(ref.trim());
+      if (engMatch?.[1] !== undefined && engMatch[2] !== undefined) {
+        const res = await this.o.checkEngineeringRef(loopId, engMatch[1], Number(engMatch[2]));
+        if (!res.ok) {
+          return `条目 ${entryId} 引用的工程日志 ${ref} 不存在：${res.reason ?? '请核对目录名与行号'}`;
+        }
+        if (res.humanProposedDecision) hasHumanEngDecision = true;
+        else if (res.reason !== undefined) engRejections.push(`${ref}（${res.reason}）`);
         continue;
       }
-      for (const m of refs) {
-        const [ref, session, line] = m;
-        if (session === undefined || line === undefined) continue;
-        if (!(await this.o.isLearnerLine(session, Number(line)))) wrong.push(ref);
+      const sessMatch = /^([0-9A-Za-z_-]+):L(\d+)(?:-L?(\d+))?$/.exec(ref.trim());
+      if (sessMatch?.[1] !== undefined && sessMatch[2] !== undefined) {
+        const sid = sessMatch[1];
+        const start = Number(sessMatch[2]);
+        const end = sessMatch[3] !== undefined ? Number(sessMatch[3]) : start;
+        if (end < start || end - start > 80) {
+          return `条目 ${entryId} 的出处 ${ref} 行段不合理（起止需递增且跨度不超过 80 行）`;
+        }
+        const startKind = await this.o.checkSessionLine(sid, start);
+        const endKind = end === start ? startKind : await this.o.checkSessionLine(sid, end);
+        if (startKind === 'missing' || endKind === 'missing') {
+          return `条目 ${entryId} 引用的会话或行号 ${ref} 不存在（请核对真实会话 id 与有效行号范围）`;
+        }
+        if (startKind === 'learner' || endKind === 'learner') {
+          hasLearnerSpeech = true;
+        } else {
+          for (let l = start + 1; l < end; l++) {
+            if ((await this.o.checkSessionLine(sid, l)) === 'learner') {
+              hasLearnerSpeech = true;
+              break;
+            }
+          }
+        }
+        continue;
+      }
+      return `条目 ${entryId} 的出处格式不合法：「${ref}」（应为 会话id:L起-L止 或 eng:目录名:L行号）`;
+    }
+
+    if (tag === '独立用出' || tag === '强提示算出') {
+      if (!hasLearnerSpeech && !hasHumanEngDecision) {
+        const detail =
+          engRejections.length > 0
+            ? `；所引工程记录 ${engRejections.join('、')} 不能单独充当掌握度证据（agent_proposed_human_approved 最高只能标“确认代理方案/仅取结论”，实测异常须经排障讨论串验证）`
+            : '；所引行段里没有学习者本人的发言';
+        return `条目 ${entryId} 标为 [${tag}]，但未包含学习者本人发言行或 human_proposed 工程决策${detail}`;
       }
     }
-    return wrong;
+    return undefined;
   }
 }
 
-/** 链接指向哪里；不是链接或不存在给 undefined。 */
+/** 在给定水位线之后是否至少有一句学习者发言 + 一句教学回复（排除空壳串或只问未答半截串）。 */
+function hasSubstantiveExchangeAfter(
+  recs: readonly { line: number; record: { type: string } }[],
+  afterLine: number,
+): boolean {
+  let hasLearner = false;
+  let hasAssistant = false;
+  for (const r of recs) {
+    if (r.line <= afterLine) continue;
+    if (r.record.type === 'user_message' || r.record.type === 'message_edited') hasLearner = true;
+    if (r.record.type === 'assistant_message') hasAssistant = true;
+    if (hasLearner && hasAssistant) return true;
+  }
+  return false;
+}
+
 export async function linkTarget(link: string): Promise<string | undefined> {
   try {
     return await readlink(link);
@@ -355,7 +575,6 @@ export async function linkTarget(link: string): Promise<string | undefined> {
   }
 }
 
-/** 工作区里放 记忆 → 草稿 的链接；已有别的链接就换掉，已有真文件 / 目录就放不进（返回 false）。 */
 async function placeLink(link: string, draft: string): Promise<boolean> {
   try {
     const st = await lstat(link);
@@ -372,15 +591,4 @@ async function writeFileIn(root: string, path: string, text: string): Promise<vo
   const dest = join(root, path);
   await mkdir(dirname(dest), { recursive: true });
   await writeFile(dest, text, 'utf8');
-}
-
-/** 草稿里全部文件（相对草稿、用 `/` 分隔）；不跟进链接。 */
-async function walk(root: string): Promise<string[]> {
-  const out: string[] = [];
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
-  for (const e of entries) {
-    if (!e.isFile()) continue;
-    out.push(relative(root, join(e.parentPath, e.name)).split('\\').join('/'));
-  }
-  return out.sort();
 }

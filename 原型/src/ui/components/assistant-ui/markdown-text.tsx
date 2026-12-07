@@ -1,12 +1,12 @@
-// 来自 assistant-ui 模板 0.0.121（MIT）；加了公式（remark-math + KaTeX）与流式公式预处理、中日韩标点旁的加粗（remark-cjk-friendly）；
-// 书里出处标记换成链接、再由链接组件画成出处小标签。
-
+// 原生一维单栏 Markdown + KaTeX + 内联 Mermaid 图表 + 轮次冻结定量图快照渲染（深入 2）。
 import '@assistant-ui/react-markdown/styles/dot.css';
 
 import {
   type CodeHeaderProps,
   MarkdownTextPrimitive,
+  type MarkdownTextPrimitiveProps,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
+  type SyntaxHighlighterProps,
   useIsMarkdownCodeBlock,
 } from '@assistant-ui/react-markdown';
 import remarkCjkFriendly from 'remark-cjk-friendly';
@@ -16,18 +16,178 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { useAuiState } from '@assistant-ui/react';
 import Markdown, { type Components } from 'react-markdown';
-import { type FC, memo, useCallback, useMemo } from 'react';
+import { type FC, memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { prepareMath } from '@/lib/math';
 import { CitationChip } from '@/components/sources/citation';
 import { citationIndex, linkCitations } from '@/source-model';
-import { CheckIcon, CopyIcon } from 'lucide-react';
-
+import { CheckIcon, CodeIcon, CopyIcon, EyeIcon, Maximize2Icon } from 'lucide-react';
+import { authenticatedUrl } from '@/api';
+import { Modal } from '@/components/input/modal';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { cn } from '@/lib/utils';
 
-/** 加粗等记号紧挨中日韩标点时也生效（如“**问题？**接着”；CommonMark 原规则在这里不认）。 */
 const REMARK = [remarkGfm, remarkCjkFriendly, remarkMath];
+
+let mermaidLoadPromise: Promise<typeof import('mermaid').default> | undefined;
+function loadMermaid() {
+  mermaidLoadPromise ??= import('mermaid').then((m) => m.default);
+  return mermaidLoadPromise;
+}
+
+/** 流式安全的内联 Mermaid 结构/拓扑图渲染器（支持亮暗主题自适应与源码切换）。 */
+const MermaidDiagram: FC<{ code: string }> = memo(function MermaidDiagram({ code }) {
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const [svg, setSvg] = useState<string | undefined>(undefined);
+  const [renderErr, setRenderErr] = useState<string | undefined>(undefined);
+  const [showSource, setShowSource] = useState(false);
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const trimmed = code.trim();
+
+  useEffect(() => {
+    if (trimmed === '') return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const mermaid = await loadMermaid();
+          const isDark =
+            typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            suppressErrorRendering: true,
+            theme: isDark ? 'dark' : 'neutral',
+            fontFamily: 'inherit',
+          });
+          await mermaid.parse(trimmed, { suppressErrors: false });
+          const renderId = `mmd-${rawId}-${String(Date.now())}`;
+          const res = await mermaid.render(renderId, trimmed);
+          if (!cancelled) {
+            setSvg(res.svg);
+            setRenderErr(undefined);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setRenderErr(err instanceof Error ? err.message : String(err));
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trimmed, rawId]);
+
+  return (
+    <div
+      data-testid="mermaid-block"
+      className="bg-card/50 my-3 overflow-hidden rounded-[0.6rem] border"
+    >
+      <div className="bg-code flex items-center justify-between border-b px-3 py-1 text-xs">
+        <span className="text-muted-foreground font-medium">结构图 · Mermaid</span>
+        <div className="flex items-center gap-1">
+          <TooltipIconButton
+            tooltip={showSource ? '查看图表' : '查看源码'}
+            onClick={() => setShowSource((v) => !v)}
+          >
+            {showSource ? <EyeIcon /> : <CodeIcon />}
+          </TooltipIconButton>
+          <TooltipIconButton
+            tooltip="复制源码"
+            onClick={() => {
+              if (!isCopied && trimmed !== '') copyToClipboard(trimmed);
+            }}
+          >
+            {isCopied ? <CheckIcon /> : <CopyIcon />}
+          </TooltipIconButton>
+        </div>
+      </div>
+      {showSource || svg === undefined ? (
+        <pre className="bg-code overflow-x-auto p-3.5 font-mono text-[0.8rem] leading-relaxed">
+          <code>{trimmed}</code>
+          {renderErr !== undefined && showSource && (
+            <span className="text-muted-foreground mt-2 block text-xs">
+              （图表语法待完成或无法解析：{renderErr.split('\n')[0]}）
+            </span>
+          )}
+        </pre>
+      ) : (
+        <div
+          className="flex justify-center overflow-x-auto p-4 [&_svg]:max-w-full [&_svg]:h-auto"
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      )}
+    </div>
+  );
+});
+
+const MermaidSyntaxHighlighter: FC<SyntaxHighlighterProps> = ({ code }) => (
+  <MermaidDiagram code={code} />
+);
+
+const EmptyCodeHeader: FC<CodeHeaderProps> = () => null;
+
+const LANGUAGE_OVERRIDES: NonNullable<MarkdownTextPrimitiveProps['componentsByLanguage']> = {
+  mermaid: {
+    CodeHeader: EmptyCodeHeader,
+    SyntaxHighlighter: MermaidSyntaxHighlighter,
+  },
+};
+
+/** 沙盒定量图快照与内联图片渲染（带点击放大灯箱与图注）。 */
+const MarkdownImage: FC<React.ComponentPropsWithoutRef<'img'>> = ({ src, alt, className }) => {
+  const [zoomed, setZoomed] = useState(false);
+  if (typeof src !== 'string' || src === '') return null;
+  const resolvedSrc = src.startsWith('/snapshots/')
+    ? authenticatedUrl(src)
+    : src.startsWith('/api/snapshots/')
+      ? authenticatedUrl(src.slice('/api'.length))
+      : src;
+  return (
+    <>
+      <span className="my-3 inline-flex max-w-full flex-col items-start gap-1.5">
+        <button
+          type="button"
+          onClick={() => setZoomed(true)}
+          className="group/img bg-card relative overflow-hidden rounded-xl border shadow-xs transition-shadow hover:shadow-md"
+          title="点击放大查看高清原图"
+        >
+          <img
+            src={resolvedSrc}
+            alt={alt ?? '定量图'}
+            loading="lazy"
+            className={cn('max-h-[28rem] w-auto max-w-full object-contain', className)}
+          />
+          <span className="bg-background/85 text-foreground pointer-events-none absolute end-2 bottom-2 flex items-center gap-1 rounded-md border px-2 py-1 text-xs opacity-0 shadow-xs transition-opacity group-hover/img:opacity-100">
+            <Maximize2Icon className="size-3" />
+            放大
+          </span>
+        </button>
+        {alt !== undefined && alt.trim() !== '' && (
+          <span className="text-muted-foreground text-xs leading-relaxed">{alt}</span>
+        )}
+      </span>
+      {zoomed && (
+        <Modal
+          label={alt ?? '查看原图'}
+          onClose={() => setZoomed(false)}
+          className="flex max-h-[92dvh] w-[min(72rem,96vw)] flex-col items-center gap-3 overflow-auto p-4"
+        >
+          <img
+            src={resolvedSrc}
+            alt={alt ?? '定量图'}
+            className="max-h-[82dvh] w-auto max-w-full rounded-lg object-contain"
+          />
+          {alt !== undefined && alt.trim() !== '' && (
+            <p className="text-muted-foreground text-center text-xs">{alt}</p>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+};
 
 const MarkdownTextImpl = () => {
   const streaming = useAuiState((s) => s.message.status?.type === 'running');
@@ -42,6 +202,7 @@ const MarkdownTextImpl = () => {
       preprocess={preprocess}
       className="aui-md"
       components={defaultComponents}
+      componentsByLanguage={LANGUAGE_OVERRIDES}
       defer
     />
   );
@@ -69,7 +230,6 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   );
 };
 
-/** 两种渲染共用的标签样式（assistant-ui 的消息里、学习页的文字块里）。 */
 const mdComponents = {
   h1: ({ className, ...props }) => (
     <h1
@@ -142,6 +302,7 @@ const mdComponents = {
       />
     );
   },
+  img: (props) => <MarkdownImage {...props} />,
   blockquote: ({ className, ...props }) => (
     <blockquote
       className={cn('aui-md-blockquote my-[0.65rem] border-s-2 border-current/35 ps-3', className)}
@@ -239,10 +400,6 @@ const mdComponents = {
 
 const defaultComponents = memoizeMarkdownComponents({ ...mdComponents, CodeHeader });
 
-/**
- * 不靠 assistant-ui 消息上下文的同款渲染（W10 学习页的文字块）：公式、表格、出处标记照旧；
- * streaming 时没写完的公式先显示原文（实现选型「公式流式显示」）。代码块不带复制栏。
- */
 export const PlainMarkdown = memo(function PlainMarkdown(props: {
   text: string;
   streaming?: boolean;
@@ -262,17 +419,38 @@ export const PlainMarkdown = memo(function PlainMarkdown(props: {
 });
 
 const plainComponents: Components = {
-  // 两边的类型写法不同（assistant-ui 的与 react-markdown 的），标签样式是同一套
   ...(mdComponents as Components),
-  pre: ({ className, ...props }) => (
-    <pre
-      className={cn(
-        'aui-md-pre bg-code my-[0.65rem] overflow-x-auto rounded-[0.6rem] border p-3.5 font-mono text-[0.8rem] leading-relaxed',
-        className,
-      )}
-      {...props}
-    />
-  ),
+  pre: ({ className, children, ...props }) => {
+    const child: unknown = Array.isArray(children) ? children[0] : children;
+    if (
+      typeof child === 'object' &&
+      child !== null &&
+      'props' in child &&
+      typeof (child as { props?: { className?: unknown; children?: unknown } }).props?.className ===
+        'string' &&
+      (child as { props: { className: string } }).props.className.includes('language-mermaid')
+    ) {
+      const rawChildren = (child as { props: { children?: unknown } }).props.children;
+      const codeText =
+        typeof rawChildren === 'string'
+          ? rawChildren
+          : Array.isArray(rawChildren)
+            ? rawChildren.filter((x): x is string => typeof x === 'string').join('')
+            : '';
+      return <MermaidDiagram code={codeText} />;
+    }
+    return (
+      <pre
+        className={cn(
+          'aui-md-pre bg-code my-[0.65rem] overflow-x-auto rounded-[0.6rem] border p-3.5 font-mono text-[0.8rem] leading-relaxed',
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </pre>
+    );
+  },
   code: ({ className, ...props }) => (
     <code
       className={cn(

@@ -3,13 +3,20 @@
 import { DatabaseSync } from 'node:sqlite';
 import { rmSync } from 'node:fs';
 import type { SessionSummary } from '../../shared/protocol.ts';
-import { CONVERSATION_KINDS, type LogRecord, type NumberedRecord } from '../../shared/records.ts';
+import {
+  CONVERSATION_KINDS,
+  type EngineeringLogOrigin,
+  type LineagePointer,
+  type LogRecord,
+  type NumberedRecord,
+  type SessionOpened,
+} from '../../shared/records.ts';
 import { isVisibleActivity } from '../../shared/session-activity.ts';
 import type { DataDir } from '../log/data-dir.ts';
 import { readRecords } from '../log/session-log.ts';
 
-// 15：界面活动时间单独派生，不让后台记录顶走“继续学习”；旧 last_at 的模型上下文含义不变。
-const SCHEMA_VERSION = 15;
+// 16：索引单栏通用学习串元数据（project_id、page、spawned_from、forked_from、eng_origin、latest_route_note）。
+const SCHEMA_VERSION = 16;
 
 export class DerivedIndex {
   private constructor(private readonly db: DatabaseSync) {}
@@ -57,27 +64,44 @@ export class DerivedIndex {
     if (record.type === 'session_opened') {
       this.db
         .prepare(
-          'INSERT OR REPLACE INTO sessions (session_id, kind, title, parent, opened_at, last_at, visible_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          `INSERT OR REPLACE INTO sessions (
+            session_id, kind, title, parent, project_id, page,
+            spawned_from, forked_from, eng_origin, latest_route_note,
+            opened_at, last_at, visible_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
         )
         .run(
           sessionId,
           record.kind,
           record.title,
           record.parent ?? null,
+          record.parent ?? null,
+          record.page ?? null,
+          record.spawnedFrom !== undefined ? JSON.stringify(record.spawnedFrom) : null,
+          record.forkedFrom !== undefined ? JSON.stringify(record.forkedFrom) : null,
+          record.engLogOrigin !== undefined ? JSON.stringify(record.engLogOrigin) : null,
           record.at,
           record.at,
           record.at,
         );
     } else if (record.type === 'thread_deleted') {
-      // 学习者删了一个讨论串（W12 §4.3）：记在主对话里；另记一张表，重建时不怕被删的那条还没建
+      // 学习者删了一个讨论串：记在项目账本或该串正本里；另记一张表，重建时不怕顺序颠倒
       this.db.prepare('INSERT OR REPLACE INTO deleted (session_id) VALUES (?)').run(record.session);
-      this.touch(sessionId, record.at);
+      if (record.session !== sessionId) this.touch(sessionId, record.at);
+    } else if (record.type === 'thread_assigned') {
+      this.db
+        .prepare('UPDATE sessions SET project_id = ?, last_at = ? WHERE session_id = ?')
+        .run(record.projectId, record.at, sessionId);
+    } else if (record.type === 'route_note') {
+      this.db
+        .prepare('UPDATE sessions SET latest_route_note = ?, last_at = ? WHERE session_id = ?')
+        .run(record.text, record.at, sessionId);
     } else if (record.type === 'project_title' || record.type === 'thread_title') {
       // 项目改名、讨论串自己起的标题：正本开头那行不改，派生层取最新一条
       this.db
         .prepare('UPDATE sessions SET title = ?, last_at = ? WHERE session_id = ?')
         .run(record.title, record.at, sessionId);
-    } else {
+    } else if (record.type !== 'memory_tidied') {
       const mark = markOf(record);
       if (mark !== undefined) {
         this.db
@@ -86,7 +110,7 @@ export class DerivedIndex {
       } else {
         const raw = record as { type: string; repair?: unknown };
         if (!(raw.type === 'cross_note' && raw.repair !== undefined)) {
-          // 维护旧记录不算学习活动，不把数天前的学习误标成刚发生。
+          // 后台整理水位线与旧记录维护不算会话活动，不把静置讨论串误标成刚发生。
           this.touch(sessionId, record.at);
         }
       }
@@ -108,7 +132,9 @@ export class DerivedIndex {
   listSessions(): SessionSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT s.session_id, s.kind, s.title, s.parent, s.opened_at, s.last_at, s.visible_at, s.mark
+        `SELECT s.session_id, s.kind, s.title, s.parent, s.project_id, s.page,
+                s.spawned_from, s.forked_from, s.eng_origin, s.latest_route_note,
+                s.opened_at, s.last_at, s.visible_at, s.mark
          FROM sessions s
          WHERE s.session_id NOT IN (SELECT session_id FROM deleted)
          ORDER BY s.opened_at DESC`,
@@ -118,24 +144,41 @@ export class DerivedIndex {
       kind: SessionSummary['kind'];
       title: string;
       parent: string | null;
+      project_id: string | null;
+      page: NonNullable<SessionOpened['page']> | null;
+      spawned_from: string | null;
+      forked_from: string | null;
+      eng_origin: string | null;
+      latest_route_note: string | null;
       opened_at: string;
       last_at: string | null;
       visible_at: string;
       mark: 'ended' | null;
     }[];
-    return rows.map((r) => ({
-      sessionId: r.session_id,
-      kind: r.kind,
-      title: r.title,
-      openedAt: r.opened_at,
-      ...(r.last_at !== null ? { lastAt: r.last_at } : {}),
-      lastVisibleAt: r.visible_at,
-      ...(r.parent !== null ? { parent: r.parent } : {}),
-      ...(r.mark !== null ? { mark: r.mark } : {}),
-    }));
+    return rows.map((r) => {
+      const spawnedFrom = parseJson(r.spawned_from) as LineagePointer | undefined;
+      const forkedFrom = parseJson(r.forked_from) as LineagePointer | undefined;
+      const engLogOrigin = parseJson(r.eng_origin) as EngineeringLogOrigin | undefined;
+      return {
+        sessionId: r.session_id,
+        kind: r.kind,
+        title: r.title,
+        openedAt: r.opened_at,
+        ...(r.last_at !== null ? { lastAt: r.last_at } : {}),
+        lastVisibleAt: r.visible_at,
+        ...(r.parent !== null ? { parent: r.parent } : {}),
+        ...(r.project_id !== null ? { projectId: r.project_id } : {}),
+        ...(r.page !== null ? { page: r.page } : {}),
+        ...(spawnedFrom !== undefined ? { spawnedFrom } : {}),
+        ...(forkedFrom !== undefined ? { forkedFrom } : {}),
+        ...(engLogOrigin !== undefined ? { engLogOrigin } : {}),
+        ...(r.latest_route_note !== null ? { latestRouteNote: r.latest_route_note } : {}),
+        ...(r.mark !== null ? { mark: r.mark } : {}),
+      };
+    });
   }
 
-  /** 学习者删掉的讨论串（W12 §4.3）。 */
+  /** 学习者删掉的讨论串。 */
   isDeleted(sessionId: string): boolean {
     return (
       this.db.prepare('SELECT 1 AS x FROM deleted WHERE session_id = ?').get(sessionId) !==
@@ -143,7 +186,7 @@ export class DerivedIndex {
     );
   }
 
-  /** 这几个会话里，before 之前学习者最后一次说话的时间（W12 §3.1 来历标注里的“距学习者上次说话多久”）。 */
+  /** 这几个会话里，before 之前学习者最后一次说话的时间。 */
   lastLearnerAt(sessionIds: string[], before: string): string | undefined {
     if (sessionIds.length === 0) return undefined;
     const row = this.db
@@ -177,6 +220,15 @@ export class DerivedIndex {
   }
 }
 
+function parseJson(raw: string | null): unknown {
+  if (raw === null || raw === '') return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 function createSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE sessions (
@@ -184,6 +236,12 @@ function createSchema(db: DatabaseSync): void {
       kind TEXT NOT NULL,
       title TEXT NOT NULL,
       parent TEXT,
+      project_id TEXT,
+      page TEXT,
+      spawned_from TEXT,
+      forked_from TEXT,
+      eng_origin TEXT,
+      latest_route_note TEXT,
       opened_at TEXT NOT NULL,
       last_at TEXT NOT NULL,
       visible_at TEXT NOT NULL,
@@ -203,7 +261,7 @@ function createSchema(db: DatabaseSync): void {
   `);
 }
 
-/** 会改对话状态的记录 → 记号；null = 回到开着（结束的讨论串又重开）。别的记录不动记号。同 threadEnd（shared/threads.ts）。 */
+/** 会改历史讨论串结束状态的记录 → 记号；null = 回到开着。 */
 function markOf(r: LogRecord): 'ended' | null | undefined {
   switch (r.type) {
     case 'thread_closed':

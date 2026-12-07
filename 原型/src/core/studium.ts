@@ -1,104 +1,108 @@
-// Studium：每种会话的系统提示与工具在这里给；写权限靠给什么工具来卡（`docs/设计/记录/读写权限.md`）。
-// W12（一个对话一个模型）：主对话开讨论串、给它们发话；讨论串自己读记录、互相发话（照 Claude 项目的主对话与
-// 讨论串）。讨论串都是学习对话（方向在哪个对话里都能谈）。
-// 学习对话的结束 W19 起也照讨论串：一个 close_thread，见 `closeThread`。
+// Studium 核心编排（深入 1–4 统一架构）：
+// - 两层纯确定性容器（全局层 + 项目层）+ 单一通用学习讨论串（loop, page='linear'）+ 导入处理（import）；
+// - 彻底移除主对话 AI 协调者、跨串唤醒与块页面工具；所有新串创建（平级直开 / 快问 / 拆新串 spawn / 热分叉 fork / 工程日志开串）100% 由界面确定性完成；
+// - 新串首轮字节级冻结开场上下文，后续轮次仅在尾部追加增量水位线事实（turn_context），绝不回改历史前缀；
+// - 自然冷却后台增量提炼常驻时序条件账本，严守外部工程日志归因三条红线。
 import { randomBytes } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { formatCitation } from '../shared/citation.ts';
-import { CONVERSATION_KIND_LABELS } from '../shared/protocol.ts';
-import { projectIn, threadEnded, threadGroup } from '../shared/threads.ts';
 import type {
+  AddEngineeringDirRequest,
   AddMaterialRequest,
+  CreateThreadRequest,
+  CreateThreadResponse,
+  EngineeringDirView,
+  LineageView,
   MaterialOwner,
   MaterialSource,
+  ProjectHomeResponse,
   ProjectInstructionsResponse,
   ProjectMaterialsResponse,
   ProjectMaterialView,
+  RecordsResponse,
+  SessionSummary,
 } from '../shared/protocol.ts';
+import { isLinearLoop } from '../shared/quotes.ts';
 import {
   type ConversationKind,
-  type MessageQuote,
+  type EngineeringLogOrigin,
+  type InstructionsUpdated,
+  type LineagePointer,
   type LogRecord,
+  type MessageQuote,
   type NumberedRecord,
-  type SessionOpened,
 } from '../shared/records.ts';
-import { Learned } from './learned.ts';
-import { NotFoundError, type Hub, type KindConfig } from './hub.ts';
+import { projectIn } from '../shared/threads.ts';
+import { localMinute } from '../shared/time.ts';
+import {
+  buildEngineeringDirViews,
+  foldEngineeringDirs,
+  readEngineeringLog,
+  readEngineeringSourceExcerpt,
+  topLevelEntries,
+  validateEngineeringDirPath,
+  type BoundEngineeringDir,
+} from './engineering.ts';
+import { GlobalInstructionsStore } from './global-instructions.ts';
+import {
+  NotFoundError,
+  type Hub,
+  type KindConfig,
+  type PrefaceContext,
+  type PrefaceResult,
+  type TurnContextWatermarks,
+} from './hub.ts';
 import { MaterialError, Materials } from './knowledge/materials.ts';
-import type { Sources } from './sources.ts';
-import { canDescend, canRead } from './model/sandbox-paths.ts';
+import { Learned } from './learned.ts';
+import { MemoryStore } from './memory/store.ts';
+import { Tidier, type EngineeringRefCheck, type SessionLineKind } from './memory/tidy.ts';
 import type { SandboxSpec, ToolResult, ToolSpec } from './model/port.ts';
-import { describeSandbox, Sandboxes } from './sandbox.ts';
-import { MemoryStore, STATUSES, memoryPathProblem, withHead, type Head } from './memory/store.ts';
-import { Tidier } from './memory/tidy.ts';
-import { PageApplies } from './page/applies.ts';
-import { blockTools } from './page/block-tools.ts';
-import { Screens } from './page/screens.ts';
-import { PageStore } from './page/store.ts';
-import { isPageLoop, pageState, type Block } from '../shared/page-blocks.ts';
+import { describeSandbox, formatThreadSummaryLine, Sandboxes } from './sandbox.ts';
+import type { Sources } from './sources.ts';
 import { renderTranscript } from './transcript.ts';
 import { Uploads } from './uploads.ts';
-import { localMinute } from '../shared/time.ts';
 
 export class BadRequestError extends Error {}
 export class ConflictError extends Error {}
 
-/** 不是标准学习环境开的旧学习（W23 前的竖流与更早的）：只读，要接着学另开一次。 */
-const OLD_LOOP = '这次学习是旧版学习页开的，只能看；要接着学，请回项目另开一次。';
-/** 项目说明上限（字；参照 Claude，`docs/设计/记录/项目说明.md`）。 */
+const OLD_LOOP =
+  '这条对话是旧版格式的历史记录，现为只读归档；要继续讨论，请从右上角拆新串或回项目主页新开一条讨论串。';
 export const INSTRUCTIONS_LIMIT = 16000;
-/** 导入会话多久没交回算超时（W11 §4；实现细节，先定 60 分钟：几百页的 PDF 交 MinerU 要几分钟到十几分钟）。 */
 const IMPORT_TIMEOUT_MS = 60 * 60 * 1000;
+const SIX_HOURS_MS = 6 * 3_600_000;
 
 export interface StudiumOptions {
-  prompts: Record<ConversationKind, string>;
-  /** 项目资料区（工单 W8）：读原文、建资料、正文目录。 */
-  materials: Materials;
-  /** 数据目录（学过的记录的导入存放处在其下）。 */
-  dataDir: string;
-  /** 原文与出处（资料检索）。 */
-  sources: Sources;
-  /** 学习对话提示词里“页面”那一段（loop-page.md），接进 loop.md 的 {{页面}}。 */
-  loopPage: string;
-  /** 记忆整理交给分出那一支的话（memory.md，W22）。 */
+  prompts: { loop: string; import: string };
   memoryPrompt: string;
+  materials: Materials;
+  dataDir: string;
+  sources: Sources;
+  pinnedSessionIds?: () => ReadonlySet<string>;
+}
+
+interface AckedWatermarks {
+  openingDelivered: boolean;
+  globalInstructionsRev: number;
+  projectInstructionsRev: number;
+  assignedProjectNotified: string | undefined;
+  childRouteWatermarks: Record<string, number>;
+  engLogWatermarks: Record<string, number>;
 }
 
 export class Studium {
   private hubRef: Hub | undefined;
   private readonly instructionWrites = new Map<string, Promise<unknown>>();
   private readonly materialWrites = new Map<string, Promise<unknown>>();
-  /** 后台跑着的事（结束后告诉主对话、导入会话……），关服务时等它们跑完。 */
   private readonly tasks = new Set<Promise<unknown>>();
-  /** 超时被停掉的导入会话（W11 §4）：之后它的工具一律不算数。 */
   private readonly stoppedImports = new Set<string>();
 
-  /** 学过的记录（按层读每次学习）与外部导入存放处。 */
   readonly learned: Learned;
-
-  /** 学习者记忆（W22，试验中）：按人存，认识 + 总索引 + 经历条目，改动只追加历史。 */
   readonly memory: MemoryStore;
-
-  /** 对话结束整理（W22）：学习对话收起后在后台排队整理。 */
+  readonly globalInstructionsStore: GlobalInstructionsStore;
   readonly tidier: Tidier;
-
-  /** 学习对话与导入会话的沙盒（只读的资料与记录、可写的工作区）。 */
   private readonly sandboxes: Sandboxes;
-
-  /** 上传与分流（工单 W9）。 */
   private readonly uploads: Uploads;
-
-  /** 学习页：学习者在页面 / 组件上的操作、报错、旧学习的组件（会话/学习对话.md §11）。 */
-  readonly screens: Screens;
-
-  /** 页面文件与旧组件的块（按指纹存）。 */
-  readonly screenStore: PageStore;
-
-  /** 页面改动在学习者浏览器里应用了没有（W23）：页面工具等它交回加载报错。 */
-  readonly applies = new PageApplies();
 
   constructor(private readonly o: StudiumOptions) {
     this.learned = new Learned({
@@ -108,21 +112,27 @@ export class Studium {
       newId: (prefix) => this.newId(prefix),
       iso: () => this.iso(),
     });
-    this.memory = new MemoryStore(join(o.dataDir, 'memory'), (loopId) => this.describeLoop(loopId));
+    this.memory = new MemoryStore(join(o.dataDir, 'memory'));
+    this.globalInstructionsStore = new GlobalInstructionsStore(o.dataDir);
     this.sandboxes = new Sandboxes({
       hub: () => this.hub,
       learned: this.learned,
       materials: o.materials,
       dataDir: o.dataDir,
+      snapshotsDir: join(o.dataDir, 'snapshots'),
       scopeOf: (id) => this.scopeOf(id),
       materialLines: (ids) => this.materialLines(ids),
-      instructionsOf: async (id) => {
+      globalInstructionsOf: () => this.globalInstructionsStore.view().text,
+      projectInstructionsOf: async (id) => {
         const main = await this.projectOf(id);
         return main === undefined ? '' : (await this.instructions(main)).text;
       },
+      engineeringDirsOf: async (id) => {
+        const main = await this.projectOf(id);
+        return main === undefined ? [] : this.boundEngineeringDirs(main);
+      },
       memoryDir: this.memory.current,
       refreshMemoryIndex: () => this.memory.refreshIndex(),
-      pageFiles: (loopId) => this.latestPageFiles(loopId),
       projectOf: (id) => this.projectOf(id),
       deleted: (id) => this.hub.isDeleted(id),
     });
@@ -130,19 +140,13 @@ export class Studium {
       hub: () => this.hub,
       store: this.memory,
       prompt: o.memoryPrompt,
-      systemPrompt: () => Promise.resolve(this.loopSystemPrompt()),
+      systemPrompt: () => Promise.resolve(this.o.prompts.loop),
       tools: (loopId) => Promise.resolve(this.kind('loop').tools(loopId)),
       sandbox: (loopId) => this.sandboxes.forLoop(loopId),
-      isLearnerLine: (session, line) => this.isLearnerLine(session, line),
+      checkSessionLine: (session, line) => this.checkSessionLine(session, line),
+      checkEngineeringRef: (loopId, dirName, line) =>
+        this.checkEngineeringRef(loopId, dirName, line),
       newId: (prefix) => this.newId(prefix),
-    });
-    const screenStore = new PageStore(join(o.dataDir, 'screens'));
-    this.screenStore = screenStore;
-    this.screens = new Screens({
-      hub: () => this.hub,
-      iso: () => this.iso(),
-      assertOpen: (id) => this.assertActiveLoop(id),
-      badRequest: (m) => new BadRequestError(m),
     });
     this.uploads = new Uploads({
       root: join(o.dataDir, 'projects'),
@@ -161,7 +165,6 @@ export class Studium {
           owner.kind === 'project' ? owner.projects : undefined,
           'learner',
         );
-        // 对话记录要转逐条 md、加开头那句：工作层按新的标记重做一遍
         try {
           await this.o.materials.retry(id);
         } catch (err) {
@@ -180,7 +183,6 @@ export class Studium {
       },
       records: async (mainId) => (await this.hub.records(mainId)).map((r) => r.record),
     });
-    // 原件里有不是纯文字的：交导入会话（W11 §4）
     o.materials.setImporter((id, files) => this.startImport(id, files));
   }
 
@@ -188,12 +190,10 @@ export class Studium {
     return new Date().toISOString();
   }
 
-  /** 程序生成的编号（试跑、导入等）。 */
   private newId(prefix: string): string {
     return `${prefix}-${randomBytes(4).toString('hex')}`;
   }
 
-  /** 在后台跑一件事，不挡调用方；失败写进核心日志（不吞）。 */
   background(what: string, fn: () => Promise<unknown>): void {
     const p = fn()
       .catch((e: unknown) => {
@@ -203,7 +203,6 @@ export class Studium {
     this.tasks.add(p);
   }
 
-  /** 等后台清单与所有会话都停下（关服务时）。 */
   async settled(): Promise<void> {
     for (;;) {
       await Promise.all([...this.tasks]);
@@ -214,6 +213,9 @@ export class Studium {
 
   attach(hub: Hub): void {
     this.hubRef = hub;
+    this.globalInstructionsStore.onChange = (rev) => {
+      hub.broadcast({ type: 'global_instructions', rev });
+    };
   }
 
   private get hub(): Hub {
@@ -221,60 +223,1090 @@ export class Studium {
     return this.hubRef;
   }
 
-  // ───────────── 会话种类：系统提示 + 工具 ─────────────
+  async start(): Promise<void> {
+    await this.globalInstructionsStore.init();
+    await this.memory.init();
+    this.tidier.startScheduler();
+  }
+
+  async stopTidying(): Promise<void> {
+    await this.tidier.stop();
+  }
+
+  async closeMemory(): Promise<void> {
+    await this.memory.close();
+  }
+
+  // ───────────── 会话种类配置 ─────────────
 
   kind = (kind: ConversationKind): KindConfig => ({
-    systemPrompt: this.o.prompts[kind],
-    // 主对话每轮收到当前项目说明与讨论串状态。
-    ...(kind === 'main'
-      ? {
-          preface: (sessionId: string, inputLine: number, fresh: boolean) =>
-            this.mainPreface(sessionId, inputLine, fresh),
-        }
-      : {}),
-    // 学习对话可联网搜索（W12 §2：沙盒照旧不联网；谈方向、搜前沿也在这里）
-    ...(kind === 'loop' ? { webSearch: true } : {}),
+    systemPrompt: kind === 'import' ? this.o.prompts.import : this.o.prompts.loop,
     ...(kind === 'loop'
       ? {
-          systemPromptFor: () => Promise.resolve(this.loopSystemPrompt()),
+          webSearch: true,
+          timeline: true,
+          systemPromptFor: () => Promise.resolve(this.o.prompts.loop),
           sandbox: (sessionId: string) => this.sandboxes.forLoop(sessionId),
           beforeTurn: (sessionId: string) => this.sandboxes.refreshLoop(sessionId),
-          // 上一轮之后攒着的（学习者在组件上的操作、组件报错），按时间接在这一轮前面
-          preface: (sessionId: string) => this.loopPreface(sessionId),
-          timeline: true,
+          preface: (sessionId: string, inputLine: number, ctx: PrefaceContext) =>
+            this.loopPreface(sessionId, inputLine, ctx),
         }
       : {}),
-    // 导入会话（W11 §4，试验）：只读原件，工作区就是那份资料的正文
-    ...(kind === 'import' ? { sandbox: (sessionId: string) => this.importSandbox(sessionId) } : {}),
-    tools: async (sessionId) => {
+    ...(kind === 'import'
+      ? {
+          sandbox: (sessionId: string) => this.importSandbox(sessionId),
+        }
+      : {}),
+    tools: (sessionId) => {
       switch (kind) {
         case 'main':
-          return [
-            ...this.mainTools(sessionId),
-            ...this.readTools(sessionId),
-            this.importLocalTool(sessionId),
-            this.setOwnerTool(sessionId),
-            await this.askProjectTool(sessionId),
-            this.readMemoryTool(),
-          ];
+          // main 现为纯确定性项目容器账本，不再运行 AI 会话
+          return [];
         case 'loop':
-          // 学习对话在沙盒里跑（只读资料与记录、可写工作区），自己读（W12 §2）；记忆在 只读/记忆/，
-          // 中途记一笔用 note_memory（W22）
-          return [
-            ...(await this.loopTools(sessionId)),
-            ...this.threadTools(sessionId),
-            await this.askProjectTool(sessionId),
-            this.noteMemoryTool(sessionId),
-          ];
+          return this.loopTools(sessionId);
         case 'import':
           return this.importTools(sessionId);
       }
     },
   });
 
-  // ───────────── 导入会话（W11 §4，试验；记录/资料.md「怎么处理」） ─────────────
+  // ───────────── 开场冻结包与尾部增量水位线（深入 4） ─────────────
 
-  /** 导入会话处理的是哪份资料。 */
+  private ackedWatermarks(records: readonly NumberedRecord[]): AckedWatermarks {
+    const ackedLines = new Set(
+      records.flatMap(({ record: r }) =>
+        r.type === 'turn_context' && r.deliveredContext !== undefined ? [r.deliveredContext] : [],
+      ),
+    );
+    let openingDelivered = false;
+    let globalInstructionsRev = 0;
+    let projectInstructionsRev = 0;
+    let assignedProjectNotified: string | undefined;
+    const childRouteWatermarks: Record<string, number> = {};
+    const engLogWatermarks: Record<string, number> = {};
+
+    for (const { line, record: r } of records) {
+      if (r.type !== 'turn_context' || !ackedLines.has(line)) continue;
+      if (r.openingDelivered === true || r.text.includes('# 开场底座')) openingDelivered = true;
+      if (r.globalInstructionsRev !== undefined) {
+        globalInstructionsRev = Math.max(globalInstructionsRev, r.globalInstructionsRev);
+      }
+      if (r.projectInstructionsRev !== undefined) {
+        projectInstructionsRev = Math.max(projectInstructionsRev, r.projectInstructionsRev);
+      }
+      if (r.assignedProjectNotified !== undefined) {
+        assignedProjectNotified = r.assignedProjectNotified;
+      }
+      if (r.childRouteWatermarks !== undefined) {
+        for (const [cid, wl] of Object.entries(r.childRouteWatermarks)) {
+          childRouteWatermarks[cid] = Math.max(childRouteWatermarks[cid] ?? 0, wl);
+        }
+      }
+      if (r.engLogWatermarks !== undefined) {
+        for (const [did, wl] of Object.entries(r.engLogWatermarks)) {
+          engLogWatermarks[did] = Math.max(engLogWatermarks[did] ?? 0, wl);
+        }
+      }
+    }
+    return {
+      openingDelivered,
+      globalInstructionsRev,
+      projectInstructionsRev,
+      assignedProjectNotified,
+      childRouteWatermarks,
+      engLogWatermarks,
+    };
+  }
+
+  /** 沿热分叉祖先链（`forkedFrom`）逐级折叠截至分叉点的已确认水位线（不跨会话混用物理行号）。 */
+  private async lineageWatermarks(
+    sessionId: string,
+    upToLine: number,
+    depth = 0,
+  ): Promise<AckedWatermarks> {
+    const empty: AckedWatermarks = {
+      openingDelivered: false,
+      globalInstructionsRev: 0,
+      projectInstructionsRev: 0,
+      assignedProjectNotified: undefined,
+      childRouteWatermarks: {},
+      engLogWatermarks: {},
+    };
+    if (depth >= 8) return empty;
+    const recs = await this.hub.records(sessionId).catch(() => []);
+    const opened = recs[0]?.record;
+    const base =
+      opened?.type === 'session_opened' && opened.forkedFrom !== undefined
+        ? await this.lineageWatermarks(
+            opened.forkedFrom.sessionId,
+            opened.forkedFrom.line,
+            depth + 1,
+          )
+        : empty;
+    const own = this.ackedWatermarks(recs.filter((r) => r.line <= upToLine));
+    return mergeWatermarks(base, own);
+  }
+
+  private async loopPreface(
+    sessionId: string,
+    inputLine: number,
+    ctx: PrefaceContext,
+  ): Promise<PrefaceResult> {
+    const allRecords = await this.hub.records(sessionId);
+    const records = allRecords.filter((r) => r.line < inputLine);
+    // 已完成轮次的送达回执（deliveredContext）即便行号晚于生成中途排队的下一条 user_message，也已真实送达进模型上下文
+    const ownAcked = this.ackedWatermarks(allRecords);
+    const opened = await this.hub.opened(sessionId);
+    const projectId = await this.projectOf(sessionId);
+
+    // 若底层复用了母串续接凭据做无损热分叉（!ctx.freshConversation），继承母串截至分叉点的开场底座与水位线，不重发整套开场底座
+    let acked = ownAcked;
+    let hotForkFirstTurn = false;
+    if (!ctx.freshConversation && !ownAcked.openingDelivered && opened.forkedFrom !== undefined) {
+      const inheritedAcked = await this.lineageWatermarks(
+        opened.forkedFrom.sessionId,
+        opened.forkedFrom.line,
+      );
+      if (inheritedAcked.openingDelivered) {
+        acked = inheritedAcked;
+        hotForkFirstTurn = true;
+      }
+    }
+
+    const globalView = this.globalInstructionsStore.view();
+    const projectView = projectId !== undefined ? await this.instructions(projectId) : undefined;
+    const childNow = await this.currentDirectChildRouteLines(sessionId);
+    const engNow = projectId !== undefined ? await this.currentEngineeringLogState(projectId) : [];
+
+    // 1. 新建底层模型会话（首轮开场、中段分叉重建、或切换模型服务）或尚未送达开场底座时：一次性组装冻结底座
+    if (ctx.freshConversation || !acked.openingDelivered) {
+      const sb = await this.sandboxes.forLoop(sessionId);
+      const parts: string[] = [
+        '# 开场底座（首轮冻结，后续说明变更或工程进展将在未来轮次尾部增量通知）',
+        '',
+        `## 持久说明`,
+        `- 全局个人说明（v${String(globalView.rev)}）：\n${globalView.text || '（空）'}`,
+        projectId !== undefined && projectView !== undefined
+          ? `- 本项目「${await this.projectTitleOf(projectId)}」说明（L${String(projectView.rev)}）：\n${projectView.text || '（空）'}`
+          : `- 项目归属：当前为未归项目的随手快问串（学习者可随时归入项目）。`,
+        '',
+        this.memory.ledgerText(),
+        '',
+        '## 工作区与资料工程入口',
+        describeSandbox(sb),
+      ];
+
+      const scopeIds = await this.scopeOf(sessionId);
+      if (scopeIds.length > 0) {
+        parts.push(
+          '',
+          projectId !== undefined ? '### 本项目静态资料清单' : '### 学习者级共享资料清单',
+          ...(await this.materialLines(scopeIds)),
+        );
+      }
+      if (projectId !== undefined && engNow.length > 0) {
+        parts.push('', '### 绑定的本机外部工程目录（只读）');
+        for (const e of engNow) {
+          const entries = topLevelEntries(e.dir.path, 20);
+          parts.push(
+            `- \`只读/工程/${e.dir.name}/\`（日志共 ${String(e.totalLines)} 行）顶层：${entries.join('、') || '（空）'}`,
+          );
+          for (const recent of e.entries.slice(-3)) {
+            parts.push(
+              `  - L${String(recent.line)} [${recent.kind}${recent.origin !== undefined ? ` · ${recent.origin}` : ''}${recent.basis !== undefined ? ` · ${recent.basis}` : ''}] ${recent.summary}`,
+            );
+          }
+        }
+      }
+
+      parts.push('', this.projectThreadsSnapshot(projectId, sessionId));
+
+      const originBlock = await this.buildOriginSlice(opened, projectId);
+      if (originBlock !== '') parts.push('', originBlock);
+
+      if (
+        ctx.freshConversation &&
+        !ctx.hasReconstructedHistory &&
+        records.some((r) => r.record.type === 'user_message')
+      ) {
+        const recent = renderTranscript(records.slice(-40), (id) => this.hub.labelOf(id), '教学');
+        if (recent !== '') {
+          parts.push('', `## 本串此前对话记录（完整原文在 只读/本次对话.md）`, recent);
+        }
+      }
+
+      const lastAt =
+        projectId !== undefined ? this.lastProjectActivityAt(projectId, sessionId) : undefined;
+      parts.push('', this.openingNow(lastAt));
+
+      const meta: TurnContextWatermarks = {
+        openingDelivered: true,
+        globalInstructionsRev: globalView.rev,
+        ...(projectView !== undefined ? { projectInstructionsRev: projectView.rev } : {}),
+        ...(projectId !== undefined && opened.parent === undefined
+          ? { assignedProjectNotified: projectId }
+          : {}),
+        ...(Object.keys(childNow.watermarks).length > 0
+          ? { childRouteWatermarks: childNow.watermarks }
+          : {}),
+        ...(engNow.length > 0
+          ? {
+              engLogWatermarks: Object.fromEntries(engNow.map((e) => [e.dir.id, e.totalLines])),
+            }
+          : {}),
+      };
+      return { text: parts.join('\n'), meta };
+    }
+
+    // 2. 后续轮次（及复用母串续接凭据的热分叉首轮）：严禁重写前缀，仅在上下文尾部追加发生实质变化的增量事实
+    const tailNotices: string[] = [];
+    const nextMeta: TurnContextWatermarks = {};
+    if (hotForkFirstTurn && opened.forkedFrom !== undefined) {
+      tailNotices.push(
+        `[本串自母串 \`${opened.forkedFrom.sessionId}\`:L${String(opened.forkedFrom.line)} 热分叉而来；本串后续发言自 \`${sessionId}\` 独立编号，此后与母串独立演进]`,
+      );
+      nextMeta.openingDelivered = true;
+      nextMeta.globalInstructionsRev = acked.globalInstructionsRev;
+      if (acked.projectInstructionsRev > 0) {
+        nextMeta.projectInstructionsRev = acked.projectInstructionsRev;
+      }
+      if (acked.assignedProjectNotified !== undefined) {
+        nextMeta.assignedProjectNotified = acked.assignedProjectNotified;
+      }
+      if (Object.keys(acked.engLogWatermarks).length > 0) {
+        nextMeta.engLogWatermarks = { ...acked.engLogWatermarks };
+      }
+    }
+
+    // 2a. 全局个人说明版本推进
+    if (globalView.rev > acked.globalInstructionsRev) {
+      tailNotices.push(
+        `[全局个人说明已更新至 v${String(globalView.rev)}（与学习者当场要求冲突时以当场为准）]\n${globalView.text || '（已清空）'}`,
+      );
+      nextMeta.globalInstructionsRev = globalView.rev;
+    }
+
+    // 2b. 随手快问串事后归入项目（首次接入项目说明、资料与工程目录）
+    if (
+      opened.parent === undefined &&
+      projectId !== undefined &&
+      acked.assignedProjectNotified !== projectId &&
+      projectView !== undefined
+    ) {
+      const scopeIds = await this.scopeOf(sessionId);
+      const matSummary =
+        scopeIds.length > 0 ? (await this.materialLines(scopeIds)).join('\n') : '（暂无资料）';
+      tailNotices.push(
+        [
+          `[本讨论串已归入项目「${await this.projectTitleOf(projectId)}」（${projectId}）]`,
+          `本项目说明（L${String(projectView.rev)}）：\n${projectView.text || '（空）'}`,
+          `本项目可读资料：\n${matSummary}`,
+          this.projectThreadsSnapshot(projectId, sessionId),
+        ].join('\n\n'),
+      );
+      nextMeta.assignedProjectNotified = projectId;
+      nextMeta.projectInstructionsRev = projectView.rev;
+    } else if (projectView !== undefined && projectView.rev > acked.projectInstructionsRev) {
+      // 2c. 常规项目说明修订推进
+      tailNotices.push(
+        `[本项目说明已更新至 L${String(projectView.rev)}（与学习者当场要求冲突时以当场为准）]\n${projectView.text || '（已清空）'}`,
+      );
+      nextMeta.projectInstructionsRev = projectView.rev;
+    }
+
+    // 2d. 直接子串（严格 1 跳）新增路标通知（投递自上次水位线以来的全部新增路标）
+    const updatedChildWatermarks: Record<string, number> = {};
+    for (const child of childNow.children) {
+      const prevLine = acked.childRouteWatermarks[child.sessionId] ?? 0;
+      const newNotes = child.notes.filter((n) => n.line > prevLine);
+      if (newNotes.length > 0) {
+        for (const n of newNotes) {
+          tailNotices.push(
+            `[直接子串路标进展 · \`${child.sessionId}\`「${child.title}」L${String(n.line)}] ${n.text}（需看细节可调 read_slice）`,
+          );
+        }
+        const maxLine = newNotes.at(-1)?.line ?? prevLine;
+        updatedChildWatermarks[child.sessionId] = maxLine;
+      }
+    }
+    if (Object.keys(updatedChildWatermarks).length > 0) {
+      nextMeta.childRouteWatermarks = {
+        ...acked.childRouteWatermarks,
+        ...updatedChildWatermarks,
+      };
+    }
+
+    // 2e. 绑定外部工程日志新增行（附归因红线标签）
+    const updatedEngWatermarks: Record<string, number> = {};
+    for (const e of engNow) {
+      const prevLine = acked.engLogWatermarks[e.dir.id] ?? 0;
+      if (e.totalLines > prevLine) {
+        const delta = e.entries.filter((row) => row.line > prevLine);
+        if (delta.length > 0) {
+          tailNotices.push(
+            [
+              `[外部工程日志新增 · ${e.dir.name}/engineering-log.jsonl L${String(prevLine + 1)}–L${String(e.totalLines)}（注意：agent_proposed_human_approved 不算独立推导，实测异常不直接改写掌握度）]`,
+              ...delta.map(
+                (row) =>
+                  `- L${String(row.line)} [${row.kind}${row.origin !== undefined ? ` · origin=${row.origin}` : ''}${row.basis !== undefined ? ` · basis=${row.basis}` : ''}] ${row.summary}`,
+              ),
+            ].join('\n'),
+          );
+        }
+        updatedEngWatermarks[e.dir.id] = e.totalLines;
+      }
+    }
+    if (Object.keys(updatedEngWatermarks).length > 0) {
+      nextMeta.engLogWatermarks = {
+        ...acked.engLogWatermarks,
+        ...updatedEngWatermarks,
+      };
+    }
+
+    // 2f. 跨长时间重返（本串静置 >= 6 小时后回来继续，附间隔期间本项目活跃邻串摘要）
+    const prevLearner = records.filter((r) => r.record.type === 'user_message').at(-1);
+    if (prevLearner !== undefined) {
+      const elapsed = Date.now() - Date.parse(prevLearner.record.at);
+      if (elapsed >= SIX_HOURS_MS) {
+        const neighborLines =
+          projectId !== undefined
+            ? this.hub
+                .listSessions()
+                .filter(
+                  (s) =>
+                    s.kind === 'loop' &&
+                    s.sessionId !== sessionId &&
+                    !this.hub.isDeleted(s.sessionId) &&
+                    (s.projectId ?? s.parent) === projectId &&
+                    (s.lastVisibleAt ?? s.lastAt ?? s.openedAt) > prevLearner.record.at,
+                )
+                .sort((a, b) =>
+                  (b.lastVisibleAt ?? b.openedAt).localeCompare(a.lastVisibleAt ?? a.openedAt),
+                )
+                .slice(0, 6)
+                .map((s) => formatThreadSummaryLine(s))
+            : [];
+        tailNotices.push(
+          [
+            `[时间间隔提示：距本串上次发言已过 ${gap(elapsed)}，常驻账本最新状态已在只读区 \`只读/记忆/账本.md\` 刷新]`,
+            ...(neighborLines.length > 0
+              ? ['间隔期间本项目其他讨论串动态：', ...neighborLines]
+              : []),
+          ].join('\n'),
+        );
+      }
+    }
+
+    const hasMeta = Object.keys(nextMeta).length > 0;
+    return hasMeta ? { text: tailNotices.join('\n\n'), meta: nextMeta } : tailNotices.join('\n\n');
+  }
+
+  /** 拆新串（spawn）或从外部工程日志一键开串时，首轮直附的精确上下文切片。 */
+  private async buildOriginSlice(
+    opened: Awaited<ReturnType<Hub['opened']>>,
+    projectId: string | undefined,
+  ): Promise<string> {
+    if (opened.spawnedFrom !== undefined) {
+      const { sessionId: srcId, line: srcLine, excerpt } = opened.spawnedFrom;
+      const srcSummary = this.hub.listSessions().find((s) => s.sessionId === srcId);
+      const srcRecords = await this.hub.records(srcId).catch(() => []);
+      const routeNotes = srcRecords.flatMap(({ line, record }) =>
+        record.type === 'route_note' ? [`- L${String(line)}: ${record.text}`] : [],
+      );
+      // 按可见对话消息取窗口（拆出点及之前最多 4 条发言 + 之后最多 2 条发言），避免中间大量 model_raw/工具行挤掉双边问答
+      const dialogue = srcRecords.filter(
+        (r) =>
+          r.record.type === 'user_message' ||
+          r.record.type === 'assistant_message' ||
+          r.record.type === 'message_edited' ||
+          r.record.type === 'program_fact',
+      );
+      const beforePart = dialogue.filter((r) => r.line <= srcLine).slice(-4);
+      const afterPart = dialogue.filter((r) => r.line > srcLine).slice(0, 2);
+      const picked = [...beforePart, ...afterPart];
+      const fromLine = picked[0]?.line ?? Math.max(1, srcLine);
+      const toLine = picked.at(-1)?.line ?? srcLine;
+      const slice = renderTranscript(picked, (id) => this.hub.labelOf(id), '教学');
+      return [
+        `## 拆新串来源（拆自母串 \`${srcId}\`「${srcSummary?.title ?? srcId}」L${String(srcLine)}）`,
+        ...(excerpt !== undefined && excerpt !== ''
+          ? [`学习者拆出时选中的片段：「${excerpt}」`]
+          : []),
+        ...(routeNotes.length > 0 ? ['母串路线路标：', ...routeNotes.slice(-5)] : []),
+        `母串拆出点附近双边切片（${srcId}:L${String(fromLine)}–L${String(toLine)}；更多上下文可调 read_slice）：`,
+        slice || '（无对话切片）',
+      ].join('\n');
+    }
+
+    if (opened.engLogOrigin !== undefined && projectId !== undefined) {
+      const { dirId, dirName, line } = opened.engLogOrigin;
+      const dirs = await this.boundEngineeringDirs(projectId);
+      const dir = dirs.find((d) => d.id === dirId || d.name === dirName);
+      if (dir !== undefined) {
+        const { entries } = await readEngineeringLog(dir);
+        const hit = entries.find((e) => e.line === line);
+        if (hit !== undefined) {
+          const excerpt = await readEngineeringSourceExcerpt(dir.path, hit.raw);
+          return [
+            `## 外部工程日志开串来源（\`${dir.name}/engineering-log.jsonl\` 第 ${String(line)} 行）`,
+            `- 类型：\`${hit.kind}\`｜领域：\`${hit.domain}\`｜时间：${hit.ts}`,
+            ...(hit.origin !== undefined ? [`- 方案归因（origin）：\`${hit.origin}\``] : []),
+            ...(hit.basis !== undefined ? [`- 事实依据（basis）：\`${hit.basis}\``] : []),
+            `- 原始记录：\`${JSON.stringify(hit.raw)}\``,
+            ...(excerpt !== undefined ? [excerpt] : []),
+            `（工程目录全量文件已只读挂载在 \`只读/工程/${dir.name}/\`）`,
+          ].join('\n');
+        }
+      }
+    }
+    return '';
+  }
+
+  /** 首轮直附的置顶 + 近 12 条讨论串目录快照（防百串膨胀）。 */
+  private projectThreadsSnapshot(projectId: string | undefined, selfId: string): string {
+    const pinned = this.o.pinnedSessionIds?.() ?? new Set<string>();
+    const all = this.hub
+      .listSessions()
+      .filter(
+        (s) =>
+          s.kind === 'loop' &&
+          s.sessionId !== selfId &&
+          !this.hub.isDeleted(s.sessionId) &&
+          (projectId !== undefined
+            ? (s.projectId ?? s.parent) === projectId
+            : s.projectId === undefined && s.parent === undefined),
+      )
+      .sort((a, b) => (b.lastVisibleAt ?? b.openedAt).localeCompare(a.lastVisibleAt ?? a.openedAt));
+
+    const pinnedItems = all.filter((s) => pinned.has(s.sessionId));
+    const recentItems = all.filter((s) => !pinned.has(s.sessionId)).slice(0, 12);
+    const shown = [...pinnedItems, ...recentItems];
+    const title =
+      projectId !== undefined
+        ? `## 本项目近期讨论串目录（置顶 + 近 12 条，共 ${String(all.length)} 条）`
+        : `## 其他未归项目快问串（近 12 条，共 ${String(all.length)} 条）`;
+    return [
+      title,
+      ...(shown.length > 0
+        ? shown.map((s) => formatThreadSummaryLine(s, selfId))
+        : ['（暂无其他讨论串）']),
+      ...(all.length > shown.length
+        ? [`（其余 ${String(all.length - shown.length)} 条见 \`只读/本项目讨论串全表.md\`）`]
+        : []),
+    ].join('\n');
+  }
+
+  private async currentDirectChildRouteLines(parentId: string): Promise<{
+    watermarks: Record<string, number>;
+    children: { sessionId: string; title: string; notes: { line: number; text: string }[] }[];
+  }> {
+    const childList = this.hub
+      .listSessions()
+      .filter(
+        (s) =>
+          s.kind === 'loop' &&
+          !this.hub.isDeleted(s.sessionId) &&
+          (s.spawnedFrom?.sessionId === parentId || s.forkedFrom?.sessionId === parentId),
+      );
+    const watermarks: Record<string, number> = {};
+    const children: {
+      sessionId: string;
+      title: string;
+      notes: { line: number; text: string }[];
+    }[] = [];
+    for (const c of childList) {
+      const recs = await this.hub.records(c.sessionId).catch(() => []);
+      const notes = recs.flatMap(({ line, record }) =>
+        record.type === 'route_note' ? [{ line, text: record.text }] : [],
+      );
+      const last = notes.at(-1);
+      if (last !== undefined) {
+        watermarks[c.sessionId] = last.line;
+        children.push({ sessionId: c.sessionId, title: c.title, notes });
+      }
+    }
+    return { watermarks, children };
+  }
+
+  private async currentEngineeringLogState(projectId: string) {
+    const dirs = await this.boundEngineeringDirs(projectId);
+    return Promise.all(
+      dirs.map(async (dir) => ({
+        dir,
+        ...(await readEngineeringLog(dir)),
+      })),
+    );
+  }
+
+  // ───────────── 通用学习讨论串工具（深入 4：零会话创建工具） ─────────────
+
+  private loopTools(loopId: string): ToolSpec[] {
+    return [
+      this.readSliceTool(),
+      this.routeNoteTool(loopId),
+      this.updateInstructionsTool(loopId),
+      this.threadTitleTool(loopId),
+      ...this.readTools(loopId),
+    ];
+  }
+
+  /** 一跳读取任意过往讨论串的双边原文切片（保留冻结图快照路径与热分叉母串坐标）。 */
+  private readSliceTool(): ToolSpec {
+    return {
+      name: 'read_slice',
+      description:
+        '按会话 id 与起止行号一跳读取任意讨论串的双边对话切片（一次最多跨 600 物理行，自动滤除底层原始消息，只返回学习者原话、教学回复及冻结定量图快照路径）。看到常驻账本出处或讨论串路标需要核对当年具体语境时调用。',
+      input: {
+        session: z.string().describe('目标讨论串的会话 id'),
+        from_line: z.number().int().min(1).optional().describe('起始行号（默认 1）'),
+        to_line: z.number().int().min(1).optional().describe('结束行号（默认起始行往后 300 行）'),
+      },
+      run: async (a) => {
+        const targetId = (a.session as string).trim();
+        if (this.hub.isDeleted(targetId)) return err(`讨论串 ${targetId} 已删除`);
+        let recs: NumberedRecord[];
+        try {
+          recs = await this.hub.records(targetId);
+        } catch (e) {
+          if (e instanceof NotFoundError) return err(`找不到讨论串：${targetId}`);
+          throw e;
+        }
+        const from = Math.max(1, (a.from_line as number | undefined) ?? 1);
+        const rawTo = (a.to_line as number | undefined) ?? from + 299;
+        const to = Math.min(Math.max(from, rawTo), from + 599);
+        const slice = recs.filter(
+          (r) =>
+            r.line >= from &&
+            r.line <= to &&
+            (r.record.type !== 'thread_message' || !this.hub.isDeleted(r.record.from)),
+        );
+        const kind = this.hub.listSessions().find((s) => s.sessionId === targetId)?.kind;
+        const rendered = renderTranscript(
+          slice,
+          (id) => this.hub.labelOf(id),
+          kind === 'main' ? '主对话' : '教学',
+        );
+        const firstRow = recs[0]?.record;
+        const forkHeader =
+          from === 1 && firstRow?.type === 'session_opened' && firstRow.forkedFrom !== undefined
+            ? `（注：本串自母串 ${firstRow.forkedFrom.sessionId}:L${String(firstRow.forkedFrom.line)} 热分叉而来；分叉前前缀位于母串 ${firstRow.forkedFrom.sessionId} L1–L${String(firstRow.forkedFrom.line)}）\n`
+            : '';
+        return ok(
+          `[${targetId} · L${String(from)}–L${String(Math.min(to, recs.length))} / 全串共 ${String(recs.length)} 行]\n${forkHeader}${rendered || '（该行段无可见对话发言）'}`,
+        );
+      },
+    };
+  }
+
+  /** 本串私有的稀疏路线路标草稿（不写掌握度打分，不做长篇总结）。 */
+  private routeNoteTool(loopId: string): ToolSpec {
+    return {
+      name: 'route_note',
+      description:
+        '在本串记一条稀疏、中性的路线路标草稿（仅在发生大事件时记：确立或转向路线目标、走通一个大步子节点、记下跳步欠账；一轮常规问答不要调）。不写掌握度评语或散文总结。',
+      input: {
+        text: z
+          .string()
+          .describe(
+            '一句紧凑路标（不超过 120 字），如“目标转入推算反激变压器漏感尖峰；暂跳磁芯损耗”',
+          ),
+        ref_line: z.number().int().positive().optional().describe('关联的本串正本行号（可选）'),
+      },
+      run: async (a) => {
+        const text = (a.text as string).trim();
+        if (text === '') return err('text 不能为空');
+        if (text.length > 140) return err('路标请控制在 140 字以内，保持极简中性');
+        const refLine = a.ref_line as number | undefined;
+        await this.hub.record(loopId, {
+          type: 'route_note',
+          at: this.iso(),
+          text,
+          ...(refLine !== undefined ? { refLine } : {}),
+        });
+        return ok('已记下路线路标。');
+      },
+    };
+  }
+
+  /** 更新全局或项目持久说明（仅限学习者明确口头交代长期规则时调用，界面回显并可一键撤销）。 */
+  private updateInstructionsTool(loopId: string): ToolSpec {
+    return {
+      name: 'update_instructions',
+      description:
+        '仅当学习者在本串明确要求记住某条长期偏好、环境条件或项目规则（如“以后默认用 Python 验证”“这个项目输出电压上限改 800V”）时调用：在现有说明全文基础上增删改后写回。严禁把模型单方面推测写进说明。界面会显眼回显变更供学习者一键撤销。',
+      input: {
+        scope: z
+          .enum(['global', 'project'])
+          .describe('global = 全局个人说明（跨所有项目生效）；project = 仅本项目说明'),
+        text: z.string().describe('修改后的完整说明全文（保留原有未变条款）'),
+        learner_line: z
+          .number()
+          .int()
+          .positive()
+          .describe('学习者在本串明确提出该长期要求的那一行行号'),
+      },
+      run: async (a) => {
+        const scope = a.scope as 'global' | 'project';
+        const newText = (a.text as string).trim();
+        const learnerLine = a.learner_line as number;
+        const recs = await this.hub.records(loopId);
+        const srcRow = recs.find((r) => r.line === learnerLine)?.record;
+        if (
+          srcRow?.type !== 'user_message' &&
+          !(srcRow?.type === 'message_edited' && srcRow.by === 'learner')
+        ) {
+          return err(`第 ${String(learnerLine)} 行不是本串里学习者本人的发言`);
+        }
+        try {
+          if (scope === 'global') {
+            const { view, prevText, changed } = await this.globalInstructionsStore.set(newText, {
+              by: 'loop',
+              fromSession: loopId,
+              forLine: learnerLine,
+              badRequest: (m) => new BadRequestError(m),
+              conflict: (m) => new ConflictError(m),
+            });
+            if (!changed) return await ok('内容与当前全局个人说明一致，无需改动。');
+            await this.hub.record(loopId, {
+              type: 'instructions_updated',
+              at: this.iso(),
+              scope: 'global',
+              rev: view.rev,
+              prevText,
+              text: view.text,
+              learnerLine,
+            });
+            return await ok(`已更新全局个人说明（v${String(view.rev)}）。`);
+          }
+          const projectId = await this.projectOf(loopId);
+          if (projectId === undefined) {
+            return await err(
+              '当前讨论串尚未归入任何项目，不能改项目说明；若是跨项目个人规则请用 scope="global"',
+            );
+          }
+          const prevView = await this.instructions(projectId);
+          const updated = await this.setInstructions(
+            projectId,
+            newText,
+            'loop',
+            learnerLine,
+            prevView.rev,
+            loopId,
+          );
+          if (updated.text === prevView.text)
+            return await ok('内容与当前本项目说明一致，无需改动。');
+          await this.hub.record(loopId, {
+            type: 'instructions_updated',
+            at: this.iso(),
+            scope: 'project',
+            projectId,
+            rev: updated.rev,
+            prevText: prevView.text,
+            text: updated.text,
+            learnerLine,
+          });
+          return await ok(`已更新本项目说明（L${String(updated.rev)}）。`);
+        } catch (e) {
+          if (e instanceof BadRequestError || e instanceof ConflictError) return err(e.message);
+          throw e;
+        }
+      },
+    };
+  }
+
+  private threadTitleTool(sessionId: string): ToolSpec {
+    return {
+      name: 'set_title',
+      description:
+        '给本讨论串起或更新简短标题（几个字、动词开头，方便学习者在列表里一眼认出这里在做什么；讨论重心转向时再改，不用向学习者播报）。',
+      input: { title: z.string().describe('简短标题（不超过 30 字）') },
+      run: (a) => this.setTitle(sessionId, a.title as string),
+    };
+  }
+
+  private async setTitle(sessionId: string, raw: string): Promise<ToolResult> {
+    const title = raw.trim();
+    if (title === '') return err('标题不能为空');
+    if (title.length > 30) return err('标题最多 30 个字');
+    await this.hub.record(sessionId, { type: 'thread_title', at: this.iso(), title });
+    return ok('标题已更新。');
+  }
+
+  // ───────────── 确定性项目主页、新串创建、归入项目与说明撤销 ─────────────
+
+  async createProject(title?: string): Promise<string> {
+    const n = this.hub.listSessions().filter((s) => s.kind === 'main').length + 1;
+    const t = title?.trim() ? title.trim() : `项目 ${String(n)}`;
+    return (await this.hub.createSession('main', { title: t })).sessionId;
+  }
+
+  async listProjects(): Promise<{ mainSessionId: string; title: string }[]> {
+    const out: { mainSessionId: string; title: string }[] = [];
+    for (const m of this.hub.listSessions().filter((s) => s.kind === 'main')) {
+      const recs = (await this.hub.records(m.sessionId)).map((r) => r.record);
+      const title = recs.filter((r) => r.type === 'project_title').at(-1);
+      const opened = recs[0];
+      out.push({
+        mainSessionId: m.sessionId,
+        title:
+          title?.type === 'project_title'
+            ? title.title
+            : opened?.type === 'session_opened'
+              ? opened.title
+              : m.title,
+      });
+    }
+    return out;
+  }
+
+  async projectHome(mainId: string): Promise<ProjectHomeResponse> {
+    const recs = await this.requireProject(mainId);
+    const title = await this.projectTitleOf(mainId);
+    const [instructions, mats, dirs] = await Promise.all([
+      this.instructions(mainId),
+      this.materials(mainId),
+      this.engineeringDirs(mainId),
+    ]);
+    const hasLegacyMainChat = recs.some(
+      (r) => r.type === 'user_message' || r.type === 'assistant_message',
+    );
+    return {
+      projectId: mainId,
+      title,
+      instructions,
+      globalInstructions: this.globalInstructionsStore.view(),
+      materialCount: mats.materials.length,
+      engineeringDirs: dirs,
+      hasLegacyMainChat,
+    };
+  }
+
+  globalInstructions(): ProjectInstructionsResponse {
+    return this.globalInstructionsStore.view();
+  }
+
+  async setGlobalInstructions(
+    text: string,
+    expectedRev?: number,
+  ): Promise<ProjectInstructionsResponse> {
+    const { view } = await this.globalInstructionsStore.set(text, {
+      by: 'learner',
+      ...(expectedRev !== undefined ? { expectedRev } : {}),
+      badRequest: (m) => new BadRequestError(m),
+      conflict: (m) => new ConflictError(m),
+    });
+    return view;
+  }
+
+  /** 界面一键撤销讨论串内模型对持久说明的修改（若此后再有新修改，拒绝盲目覆盖）。 */
+  async undoInstructions(
+    sessionId: string,
+    line: number,
+  ): Promise<{ scope: 'global' | 'project'; instructions: ProjectInstructionsResponse }> {
+    const recs = await this.hub.records(sessionId);
+    const target = recs.find((r) => r.line === line)?.record;
+    if (target?.type !== 'instructions_updated' || target.undone === true) {
+      throw new BadRequestError('找不到这条可撤销的说明变更记录');
+    }
+    const alreadyUndone = recs.some(
+      ({ record: r }) =>
+        r.type === 'instructions_updated' && r.undone === true && r.undoneLine === line,
+    );
+    if (alreadyUndone) {
+      throw new BadRequestError('这条说明变更已经撤销过了');
+    }
+    if (target.scope === 'global') {
+      const curView = this.globalInstructionsStore.view();
+      if (curView.text !== target.text) {
+        throw new ConflictError(
+          '这之后全局个人说明又被修改过，为避免覆盖新内容，请前往长期说明页手动核对修改',
+        );
+      }
+      const view = await this.setGlobalInstructions(target.prevText, curView.rev);
+      await this.hub.record(sessionId, {
+        type: 'instructions_updated',
+        at: this.iso(),
+        scope: 'global',
+        rev: view.rev,
+        prevText: curView.text,
+        text: view.text,
+        learnerLine: target.learnerLine,
+        undone: true,
+        undoneLine: line,
+      } satisfies InstructionsUpdated);
+      return { scope: 'global', instructions: view };
+    }
+    const projectId = target.projectId ?? (await this.projectOf(sessionId));
+    if (projectId === undefined) throw new BadRequestError('找不到所属项目');
+    const curView = await this.instructions(projectId);
+    if (curView.text !== target.text) {
+      throw new ConflictError(
+        '这之后本项目说明又被修改过，为避免覆盖新内容，请前往长期说明页手动核对修改',
+      );
+    }
+    const view = await this.setInstructions(
+      projectId,
+      target.prevText,
+      'learner',
+      undefined,
+      curView.rev,
+    );
+    await this.hub.record(sessionId, {
+      type: 'instructions_updated',
+      at: this.iso(),
+      scope: 'project',
+      projectId,
+      rev: view.rev,
+      prevText: curView.text,
+      text: view.text,
+      learnerLine: target.learnerLine,
+      undone: true,
+      undoneLine: line,
+    } satisfies InstructionsUpdated);
+    return { scope: 'project', instructions: view };
+  }
+
+  /** 显式绑定本机外部工程目录（只读）。 */
+  async addEngineeringDir(
+    mainId: string,
+    req: Partial<AddEngineeringDirRequest>,
+  ): Promise<EngineeringDirView[]> {
+    const recs = await this.requireProject(mainId);
+    if (typeof req.path !== 'string') throw new BadRequestError('请提供工程目录路径 path');
+    const abs = await validateEngineeringDirPath(
+      req.path,
+      this.sandboxes.localScope(),
+      (m) => new BadRequestError(m),
+    );
+    const existing = foldEngineeringDirs(recs);
+    if (existing.some((d) => d.path === abs)) {
+      return buildEngineeringDirViews(existing);
+    }
+    const rawName =
+      typeof req.name === 'string' && req.name.trim() !== '' ? req.name.trim() : basename(abs);
+    let safe = rawName.replace(/[/\\:*?"<>|\r\n\t]/g, '-').slice(0, 40);
+    if (safe === '' || safe === '.' || safe === '..' || safe === '目录.md') safe = 'eng';
+    const takenNames = new Set(existing.map((d) => d.name));
+    if (takenNames.has(safe)) safe = `${safe}-${randomBytes(2).toString('hex')}`;
+    const id = this.newId('eng');
+    await this.hub.record(mainId, {
+      type: 'project_engineering_dir',
+      at: this.iso(),
+      op: 'add',
+      id,
+      name: safe,
+      path: abs,
+    });
+    return this.engineeringDirs(mainId);
+  }
+
+  async removeEngineeringDir(mainId: string, dirId: string): Promise<EngineeringDirView[]> {
+    const recs = await this.requireProject(mainId);
+    const target = foldEngineeringDirs(recs).find((d) => d.id === dirId);
+    if (target === undefined) throw new NotFoundError('没有这个绑定工程目录');
+    await this.hub.record(mainId, {
+      type: 'project_engineering_dir',
+      at: this.iso(),
+      op: 'remove',
+      id: target.id,
+      name: target.name,
+      path: target.path,
+    });
+    return this.engineeringDirs(mainId);
+  }
+
+  async engineeringDirs(mainId: string): Promise<EngineeringDirView[]> {
+    const recs = await this.requireProject(mainId);
+    return buildEngineeringDirViews(foldEngineeringDirs(recs));
+  }
+
+  private async boundEngineeringDirs(mainId: string): Promise<BoundEngineeringDir[]> {
+    const recs = await this.requireProject(mainId);
+    return foldEngineeringDirs(recs);
+  }
+
+  /**
+   * 100% 界面确定性创建一条新的通用学习讨论串（`kind: 'loop'`, `page: 'linear'`）：
+   * 支持项目内平级直开、不归项目的随手快问、从已有串某行拆新串（spawn）、热分叉（fork）、或从工程日志一键开串。
+   */
+  async createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {
+    if (req.spawnedFrom !== undefined && req.forkedFrom !== undefined) {
+      throw new BadRequestError('不能同时指定 spawnedFrom 与 forkedFrom');
+    }
+    let projectId =
+      req.projectId !== undefined && req.projectId.trim() !== '' ? req.projectId.trim() : undefined;
+    if (projectId !== undefined) await this.requireProject(projectId);
+
+    let spawnedFrom: LineagePointer | undefined;
+    if (req.spawnedFrom !== undefined) {
+      const src = await this.requireLineageTarget(req.spawnedFrom);
+      spawnedFrom = src.pointer;
+      projectId ??= src.projectId;
+    }
+
+    let forkedFrom: LineagePointer | undefined;
+    if (req.forkedFrom !== undefined) {
+      const src = await this.requireLineageTarget(req.forkedFrom);
+      forkedFrom = src.pointer;
+      projectId ??= src.projectId;
+    }
+
+    let engLogOrigin: EngineeringLogOrigin | undefined;
+    if (req.engLogOrigin !== undefined) {
+      if (projectId === undefined) {
+        throw new BadRequestError('从外部工程日志开串需要指定所属项目');
+      }
+      const dirs = await this.boundEngineeringDirs(projectId);
+      const dir = dirs.find((d) => d.id === req.engLogOrigin?.dirId);
+      if (dir === undefined) throw new BadRequestError('该项目未绑定这个外部工程目录');
+      if (!Number.isInteger(req.engLogOrigin.line) || req.engLogOrigin.line < 1) {
+        throw new BadRequestError('工程日志行号须为正整数');
+      }
+      engLogOrigin = {
+        dirId: dir.id,
+        dirName: dir.name,
+        line: req.engLogOrigin.line,
+      };
+    }
+
+    const initialTitle = this.deriveInitialThreadTitle(req, spawnedFrom, forkedFrom, engLogOrigin);
+    const created = await this.hub.createSession('loop', {
+      title: initialTitle,
+      ...(projectId !== undefined ? { parent: projectId } : {}),
+      page: 'linear',
+      ...(spawnedFrom !== undefined ? { spawnedFrom } : {}),
+      ...(forkedFrom !== undefined ? { forkedFrom } : {}),
+      ...(engLogOrigin !== undefined ? { engLogOrigin } : {}),
+    });
+
+    const hasText = typeof req.text === 'string' && req.text.trim() !== '';
+    const hasImages = Array.isArray(req.images) && req.images.length > 0;
+    if (hasText || hasImages) {
+      await this.learnerSays(created.sessionId, req.text ?? '', req.quotes, req.images);
+    }
+
+    const latest =
+      this.hub.listSessions().find((s) => s.sessionId === created.sessionId) ?? created;
+    return { session: latest };
+  }
+
+  private async requireLineageTarget(
+    raw: LineagePointer,
+  ): Promise<{ pointer: LineagePointer; projectId: string | undefined }> {
+    const sid = raw.sessionId.trim();
+    if (this.hub.isDeleted(sid)) throw new NotFoundError('来源讨论串已删除');
+    const [inherited, recs] = await Promise.all([
+      this.hub.inheritedRecords(sid),
+      this.hub.records(sid),
+    ]);
+    const maxLine = recs.at(-1)?.line ?? 1;
+    if (
+      !Number.isInteger(raw.line) ||
+      raw.line < 1 ||
+      raw.line > Math.max(maxLine, inherited.length)
+    ) {
+      throw new BadRequestError(`来源行号不合法：${sid}:L${String(raw.line)}`);
+    }
+    const excerpt =
+      typeof raw.excerpt === 'string' && raw.excerpt.trim() !== ''
+        ? raw.excerpt.trim().slice(0, 600)
+        : undefined;
+    const projectId = await this.projectOf(sid);
+    return {
+      pointer: { sessionId: sid, line: raw.line, ...(excerpt !== undefined ? { excerpt } : {}) },
+      projectId,
+    };
+  }
+
+  private deriveInitialThreadTitle(
+    req: CreateThreadRequest,
+    spawnedFrom: LineagePointer | undefined,
+    forkedFrom: LineagePointer | undefined,
+    engLogOrigin: EngineeringLogOrigin | undefined,
+  ): string {
+    if (typeof req.title === 'string' && req.title.trim() !== '') {
+      return req.title.trim().slice(0, 30);
+    }
+    if (typeof req.text === 'string' && req.text.trim() !== '') {
+      const firstLine = req.text.trim().split('\n')[0]?.trim() ?? '';
+      if (firstLine !== '') {
+        return firstLine.length > 22 ? `${firstLine.slice(0, 22)}…` : firstLine;
+      }
+    }
+    if (forkedFrom !== undefined) {
+      const parentTitle =
+        this.hub.listSessions().find((s) => s.sessionId === forkedFrom.sessionId)?.title ??
+        '原讨论';
+      return `分叉 · ${parentTitle}`.slice(0, 30);
+    }
+    if (spawnedFrom !== undefined) {
+      if (spawnedFrom.excerpt !== undefined) {
+        return spawnedFrom.excerpt.replace(/\s+/g, ' ').slice(0, 22);
+      }
+      const parentTitle =
+        this.hub.listSessions().find((s) => s.sessionId === spawnedFrom.sessionId)?.title ??
+        '原讨论';
+      return `拆自 · ${parentTitle}`.slice(0, 30);
+    }
+    if (engLogOrigin !== undefined) {
+      return `${engLogOrigin.dirName} L${String(engLogOrigin.line)}`.slice(0, 30);
+    }
+    return '新讨论串';
+  }
+
+  /** 将未归属项目的随手快问串归入指定项目（原 sessionId 与行号不变）。 */
+  async assignThread(sessionId: string, projectId: string): Promise<SessionSummary> {
+    await this.requireProject(projectId);
+    if (this.hub.isDeleted(sessionId)) throw new NotFoundError('这个讨论串已经删除');
+    const opened = await this.hub.opened(sessionId);
+    if (opened.kind !== 'loop') throw new BadRequestError('只能将学习讨论串归入项目');
+    const existing = await this.projectOf(sessionId);
+    if (existing !== undefined && existing !== projectId) {
+      throw new BadRequestError('该讨论串已有归属项目，无需重复迁移');
+    }
+    if (existing !== projectId) {
+      await this.hub.record(sessionId, {
+        type: 'thread_assigned',
+        at: this.iso(),
+        projectId,
+      });
+    }
+    const updated = this.hub.listSessions().find((s) => s.sessionId === sessionId);
+    if (updated === undefined) throw new NotFoundError('找不到讨论串');
+    return updated;
+  }
+
+  /** 读取会话记录（含热分叉继承前缀与派生来源视图）。 */
+  async recordsView(sessionId: string, from = 1): Promise<RecordsResponse> {
+    const [opened, allRecords] = await Promise.all([
+      this.hub.opened(sessionId),
+      this.hub.records(sessionId),
+    ]);
+    const records = allRecords.filter((r) => r.line >= from);
+    const inherited = from === 1 ? await this.hub.inheritedRecords(sessionId) : [];
+    let lineage: LineageView | undefined;
+    const ptr = opened.forkedFrom ?? opened.spawnedFrom;
+    if (ptr !== undefined) {
+      const parentTitle =
+        this.hub.listSessions().find((s) => s.sessionId === ptr.sessionId)?.title ?? ptr.sessionId;
+      lineage = {
+        kind: opened.forkedFrom !== undefined ? 'fork' : 'spawn',
+        parentSessionId: ptr.sessionId,
+        parentTitle,
+        line: ptr.line,
+        ...(ptr.excerpt !== undefined ? { excerpt: ptr.excerpt } : {}),
+      };
+    }
+    return {
+      records,
+      ...(inherited.length > 0 ? { inherited } : {}),
+      ...(lineage !== undefined ? { lineage } : {}),
+      running: this.hub.isRunning(sessionId),
+    };
+  }
+
+  // ───────────── 导入会话（保留兼容静态资料 PDF/非纯文本处理） ─────────────
+
   private async importMaterialOf(sessionId: string): Promise<MaterialSource> {
     const src = await this.o.materials.ofImportSession(sessionId);
     if (src === undefined) throw new Error(`导入会话 ${sessionId} 找不到它处理的资料`);
@@ -285,10 +1317,6 @@ export class Studium {
     return this.sandboxes.forImport((await this.importMaterialOf(sessionId)).id);
   }
 
-  /**
-   * 原件里有不是纯文字的文件：在后台开一个导入会话（parent = 发起导入的主对话；界面不显示），交给它处理；
-   * 会话交回（finish_import）时改状态。会话失败、超时或没交回就停了 → “失败”写原因，不伪装可用。
-   */
   private async startImport(id: string, files: string[]): Promise<void> {
     const src = await this.o.materials.source(id);
     if (src === undefined) return;
@@ -327,7 +1355,6 @@ export class Studium {
       ]);
       clearTimeout(timer);
       if (timedOut) {
-        // 真停掉：之后它不能再调 finish_import 把状态改回去
         this.stoppedImports.add(s.sessionId);
         await this.hub.stop(s.sessionId);
       }
@@ -338,7 +1365,6 @@ export class Studium {
         .map((r) => r.record)
         .filter((r) => r.type === 'turn_failed')
         .at(-1);
-      // 只为写总结开的（文字程序已放好）：没跑成也照样能读，只记没写成总结
       await this.o.materials.finishImport(id, files.length === 0 ? '可用' : '失败', [
         ...(files.length === 0 ? ['没写成总结（说明.md）'] : []),
         timedOut
@@ -350,10 +1376,6 @@ export class Studium {
     });
   }
 
-  /**
-   * 这个导入会话还算数吗：没被超时停掉、它处理的那份还在“处理中”、它是最近一个处理这份的（重试会重开一个）。
-   * 不算数回一句原因。
-   */
   private async liveImport(
     sessionId: string,
   ): Promise<{ src: MaterialSource } | { problem: string }> {
@@ -369,13 +1391,12 @@ export class Studium {
     return { src };
   }
 
-  /** 导入会话自己的工具：classify（判归哪边、归谁，W12 §1.6）、mineru（PDF 交 MinerU 转）、finish_import（交回）。 */
   private importTools(sessionId: string): ToolSpec[] {
     return [
       {
         name: 'classify',
         description:
-          '判这份上传归哪边、归谁（只在开场说要判时用，一次）：to = 资料（讲知识的原文：教材、讲义、文章、文档、代码、题集）/ 学过的（学习者自己学过的痕迹：他写的笔记，或他和别的 AI 的对话记录，channel 写是哪种）；owner = 学习者（跟着学习者，所有项目都能读；笔记、别处的学习记录多是）/ 项目（只给这个项目读；为这个项目拿来的书、仓库、课程材料）。reason 一句话。学习者事后可以改。',
+          '判这份上传归哪边、归谁（只在开场说要判时用，一次）：to = 资料 / 学过的；owner = 学习者 / 项目；reason 一句话。',
         input: {
           to: z.enum(['资料', '学过的']),
           channel: z.enum(['笔记', '对话记录']).optional(),
@@ -408,7 +1429,6 @@ export class Studium {
               owner,
             );
             const actualOwner = classified.owner.kind === 'learner' ? '学习者' : '项目';
-            // 外部导入的指针跟着改：判成学过的补一条，判成资料去掉
             const had = (await this.learned.imports()).find(
               (x) => 'material' in x.ref && x.ref.material === src.id,
             );
@@ -440,17 +1460,16 @@ export class Studium {
             });
             return ok(
               channel !== undefined
-                ? `记下了：学过的（${channel}），归${actualOwner}。接着处理，处理完在当前目录写 说明.md（见提示词），再 finish_import。`
-                : `记下了：资料，归${actualOwner}。接着处理（纯文字已在当前目录），处理完 finish_import。`,
+                ? `记下了：学过的（${channel}），归${actualOwner}。接着处理，处理完写 说明.md 再 finish_import。`
+                : `记下了：资料，归${actualOwner}。接着处理完 finish_import。`,
             );
           });
         },
       },
       {
         name: 'mineru',
-        description:
-          '把原件里的一个 PDF 交 MinerU 转成文字（含公式、表格；按页段各一份 md，放进当前目录）。一份几百页的要几分钟。转出来的 md 你可以再看、再改。',
-        input: { file: z.string().describe('原件里的相对路径，如 讲义.pdf 或 第一章/习题.pdf') },
+        description: '把原件里的一个 PDF 交 MinerU 转成文字（按页段各一份 md，放进当前目录）。',
+        input: { file: z.string().describe('原件里的相对路径') },
         run: async (a) => {
           const now = await this.liveImport(sessionId);
           if ('problem' in now) return err(now.problem);
@@ -462,7 +1481,7 @@ export class Studium {
       {
         name: 'finish_import',
         description:
-          '都写好了再调用（一次，最后一步）：status 写 可用（都处理好了）/ 部分可用（有些没处理好）/ 失败（没法用）；note 写哪些没处理好、为什么（都好就写一句做了什么）。',
+          '都写好了再调用（一次，最后一步）：status 写 可用 / 部分可用 / 失败；note 写一句说明。',
         input: {
           status: z.enum(['可用', '部分可用', '失败']),
           note: z.string(),
@@ -478,241 +1497,44 @@ export class Studium {
             status,
             status === '可用' || note === '' ? [] : [note],
           );
-          return ok('已交回，这次导入结束。不用再写文件，也不用再说什么。');
+          return ok('已交回，这次导入结束。');
         },
       },
     ];
   }
 
-  // ───────────── 本机路径与归属（W11 §2；W12 §3.2 主对话不读本机） ─────────────
+  // ───────────── 项目资料、上传与项目说明 ─────────────
 
-  /**
-   * 学习者给的本机路径拷一份进来，和拖进来的一样分流（主对话的 import_local）：程序拷，模型不读本机；
-   * 不是纯文字的、要判归哪边的交导入会话处理。
-   */
-  private importLocalTool(mainId: string): ToolSpec {
-    return {
-      name: 'import_local',
-      description:
-        '学习者给了本机的路径（文件或文件夹），要当以后的依据（学习者以前学过什么、要配着学的资料）时调用：程序拷一份进项目，和学习者拖进来的一样处理（判资料还是学过的、归谁，学习者可改）。你读不到本机；本机的文件不改。',
-      input: {
-        path: z.string().describe('本机的绝对路径（家目录下；~ 开头也行）'),
-        title: z.string().optional().describe('只导入一份时的标题；不填用文件名'),
-      },
-      run: async (a) => {
-        const raw = (a.path as string).trim();
-        const home = homedir();
-        const given = resolve(
-          raw === '~' ? home : raw.startsWith('~/') ? join(home, raw.slice(2)) : raw,
-        );
-        let abs: string;
-        try {
-          abs = await realpath(given);
-        } catch (e) {
-          if ((e as { code?: string }).code === 'ENOENT') return err(`本机没有这个路径：${given}`);
-          throw e;
-        }
-        // 在家目录内、不在挡掉的位置（存密钥的隐藏目录、数据目录）里、也不包着它们
-        const sb = this.sandboxes.localScope();
-        if (!canDescend(sb, abs)) {
-          return err(
-            abs !== home && !abs.startsWith(`${home}/`)
-              ? '只能导入家目录下的文件'
-              : canRead(sb, abs)
-                ? `${abs} 里面包着不让读的位置（存密钥的隐藏目录、Studium 的数据目录），不能整个导入；给更具体的子目录`
-                : `${abs} 在不让读的位置里（隐藏目录、Studium 的数据目录）`,
-          );
-        }
-        let items;
-        let skipped: string[];
-        try {
-          ({ items, skipped } = await this.uploads.saveFromPath(
-            mainId,
-            abs,
-            (real) => canRead(sb, real),
-            typeof a.title === 'string' && a.title.trim() !== '' ? a.title.trim() : undefined,
-          ));
-        } catch (e) {
-          if (e instanceof BadRequestError) return err(e.message);
-          throw e;
-        }
-        return ok(
-          `已拷进来（${String(items.length)} 份）：\n${items
-            .map(
-              (x) =>
-                `- ${x.file} → ${x.routedTo}${x.owner !== undefined ? `，归${x.owner}` : ''}${x.material !== undefined ? `，资料 id ${x.material}` : ''}${x.problem !== undefined ? `，没落下：${x.problem}` : ''}${x.reason !== undefined ? `（${x.reason}）` : ''}`,
-            )
-            .join(
-              '\n',
-            )}${skipped.length > 0 ? `\n没拷的链接：${skipped.join('、')}` : ''}\n处理在后台跑（PDF、图片、要判归哪边的要几分钟）；跟学习者说一句放到了哪、归谁，不对他可以改。`,
-        );
-      },
-    };
-  }
-
-  /** 改一份资料归谁（学习者在对话里说“这本数学笔记物理项目也要用”时）。 */
-  private setOwnerTool(mainId: string): ToolSpec {
-    return {
-      name: 'set_material_owner',
-      description:
-        '学习者要改一份资料归谁时调用（如“这本数学笔记物理项目也要用”）：learner = 跟着学习者，所有项目都能读；project = 只给几个项目读（projects 填主对话 id，不填 = 只给本项目）。改的是一个字段，文件不挪。',
-      input: {
-        material: z.string().describe('资料 id（materials_index 里有）'),
-        owner: z.enum(['learner', 'project']),
-        projects: z.array(z.string()).optional(),
-      },
-      run: async (a) => {
-        try {
-          const src = await this.setMaterialOwner(
-            mainId,
-            a.material as string,
-            a.owner as 'learner' | 'project',
-            a.projects as string[] | undefined,
-            'model',
-          );
-          return await ok(
-            `已改：《${src.title}》现在${src.owner.kind === 'learner' ? '归学习者，所有项目都能读' : `只给这几个项目读：${src.owner.projects.join('、')}`}。`,
-          );
-        } catch (e) {
-          if (e instanceof BadRequestError) return await err(e.message);
-          throw e;
-        }
-      },
-    };
-  }
-
-  // ───────────── 问别的项目的主对话（W11 §6，试验） ─────────────
-
-  /** 学习对话、主对话用：读不到别的项目的资料时，直接问那个项目的主对话。 */
-  private async askProjectTool(sessionId: string): Promise<ToolSpec> {
-    const own = await this.projectOf(sessionId);
-    const others = (await this.listProjects()).filter((p) => p.mainSessionId !== own);
-    return {
-      name: 'ask_project',
-      description: `本项目读不到、要用别的项目里的资料或学过的东西时调用：直接问那个项目的主对话一个问题，它按它那边能读的答、带出处。学习者看不到这一问。别的项目（主对话 id「名字」）：${others.map((p) => `${p.mainSessionId}「${p.title}」`).join('；') || '（没有别的项目）'}`,
-      input: {
-        project: z.string().describe('那个项目的主对话 id'),
-        question: z.string().describe('要问的事：要什么、为什么要，写清楚'),
-      },
-      run: async (a) => {
-        const target = (a.project as string).trim();
-        const question = (a.question as string).trim();
-        if (target === own) return err('这就是本项目，直接读本项目的资料');
-        const opened = await this.hub.opened(target).catch((e: unknown) => {
-          if (e instanceof NotFoundError) return undefined;
-          throw e;
-        });
-        if (opened?.kind !== 'main') return err(`没有这个项目：${target}`);
-        if (question === '') return err('问题是空的');
-        const answer = await this.askProject(sessionId, target, question);
-        const title = (await this.listProjects()).find((p) => p.mainSessionId === target)?.title;
-        return ok(`项目「${title ?? target}」的主对话答：\n${answer}`);
-      },
-    };
-  }
-
-  /**
-   * 问一个项目的主对话（W11 §6）：从它最近的续接凭据分叉（不写回它那条线、界面不显示），用主对话的系统提示与
-   * 读工具答一次；还没跑过的开一个临时会话，附上它的当前事实。被问的一方正本里记 project_asked，不进它的上下文。
-   */
-  private async askProject(from: string, target: string, question: string): Promise<string> {
-    const selected = this.hub.selectedModel(target, 'main');
-    const adapter = selected.adapter.name;
-    const token = (await this.hub.records(target))
-      .map((r) => r.record)
-      .filter((r) => r.type === 'model_session')
-      .at(-1);
-    const resume =
-      token?.type === 'model_session' &&
-      token.adapter === adapter &&
-      token.connection === selected.connection
-        ? token.token
-        : undefined;
-    const conv = selected.adapter.open({
-      ...(selected.model !== undefined ? { model: selected.model } : {}),
-      ...(selected.effort !== undefined ? { effort: selected.effort } : {}),
-      systemPrompt: this.o.prompts.main,
-      tools: [
-        ...this.readTools(target),
-        this.listLearnedTool(target, true),
-        this.readImportTool(target),
-      ],
-      session: { id: target, kind: 'main' },
-      ephemeral: true,
-      ...(resume !== undefined ? { resumeToken: resume, fork: true } : {}),
-    });
-    const ask = `这是别的会话（${from}）来问的，不是学习者在说话：只答问题，给出处（资料id/文件:行号 或 会话 id:行号）；你那边没有就直说没有；不对学习者说话，不调改东西的工具。\n问题：${question}`;
-    const texts: string[] = [];
-    try {
-      for await (const e of conv.send({
-        role: 'program',
-        text: ask,
-        preface: await this.mainPreface(target, Number.POSITIVE_INFINITY, resume === undefined),
-      })) {
-        if (e.kind === 'assistant_text') texts.push(e.text);
-        if (e.kind === 'turn_error') throw new Error(e.notice ?? e.reason);
-      }
-    } finally {
-      await conv.close();
-    }
-    const answer = texts.join('\n').trim() || '（没答出来）';
-    await this.hub.record(target, {
-      type: 'project_asked',
-      at: this.iso(),
-      from,
-      question,
-      answer,
-    });
-    return answer;
-  }
-
-  // ───────────── 事件 ─────────────
-
-  /** 开一个新项目（= 一条新的主对话）。 */
-  async createProject(title?: string): Promise<string> {
-    const n = this.hub.listSessions().filter((s) => s.kind === 'main').length + 1;
-    const t = title?.trim() ? title.trim() : `项目 ${String(n)}`;
-    return (await this.hub.createSession('main', { title: t })).sessionId;
-  }
-
-  /** 所有项目：主对话；项目名取最新一条 project_title（没有就用开项目时的名字）。 */
-  async listProjects(): Promise<{ mainSessionId: string; title: string }[]> {
-    const out: { mainSessionId: string; title: string }[] = [];
-    for (const m of this.hub.listSessions().filter((s) => s.kind === 'main')) {
-      const recs = (await this.hub.records(m.sessionId)).map((r) => r.record);
-      const title = recs.filter((r) => r.type === 'project_title').at(-1);
-      const opened = recs[0];
-      out.push({
-        mainSessionId: m.sessionId,
-        title:
-          title?.type === 'project_title'
-            ? title.title
-            : opened?.type === 'session_opened'
-              ? opened.title
-              : m.title,
-      });
-    }
-    return out;
-  }
-
-  // ───────────── 项目资料（`docs/设计/记录/资料.md`）─────────────
-
-  /** 会话所属的项目（主对话 id）：沿 parent 往上找到 main；不属于任何项目返回空。 */
   async projectOf(sessionId: string): Promise<string | undefined> {
+    const map = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
+    const viaIndex = projectIn(map, sessionId);
+    if (viaIndex !== undefined) return viaIndex;
     let cur = sessionId;
     for (let i = 0; i < 8; i++) {
-      let opened;
+      let recs: NumberedRecord[];
       try {
-        opened = await this.hub.opened(cur);
+        recs = await this.hub.records(cur);
       } catch (e) {
         if (e instanceof NotFoundError) return undefined;
         throw e;
       }
+      const opened = recs[0]?.record;
+      if (opened?.type !== 'session_opened') return undefined;
       if (opened.kind === 'main') return opened.sessionId;
-      if (opened.parent === undefined) return undefined;
-      cur = opened.parent;
+      const assigned = recs
+        .map((r) => r.record)
+        .filter((r) => r.type === 'thread_assigned')
+        .at(-1);
+      const next = assigned?.type === 'thread_assigned' ? assigned.projectId : opened.parent;
+      if (next === undefined) return undefined;
+      cur = next;
     }
     return undefined;
+  }
+
+  private async projectTitleOf(mainId: string): Promise<string> {
+    const found = (await this.listProjects()).find((p) => p.mainSessionId === mainId);
+    return found?.title ?? mainId;
   }
 
   private async requireProject(mainId: string): Promise<LogRecord[]> {
@@ -721,11 +1543,6 @@ export class Studium {
     return (await this.hub.records(mainId)).map((r) => r.record);
   }
 
-  /**
-   * 项目资料的视图（记录/资料.md「浏览」）：本项目能读的全部（本项目的 + 学习者的），每份带种类 / 归属 / 版本 /
-   * 日期 / 处理状态。
-   */
-  /** 设置里的 MinerU 密钥入口（临时）。 */
   mineruTokenSet(): Promise<boolean> {
     return this.o.materials.mineruTokenSet();
   }
@@ -753,7 +1570,6 @@ export class Studium {
     return { mainSessionId: mainId, materials: views, restricted: true };
   }
 
-  /** 分类字段与外部学习指针是一个操作，跨标签页也不能交错。 */
   private async withMaterialWrite<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.materialWrites.get(id) ?? Promise.resolve();
     const write = previous.then(operation, operation);
@@ -765,15 +1581,14 @@ export class Studium {
     }
   }
 
-  /** 全局资料查找与原件阅读同属当前学习者；不依赖当前打开的项目。 */
   async originalMaterialAny(id: string) {
     const source = await this.o.materials.source(id);
-    if (source === undefined || source.removed !== undefined)
+    if (source === undefined || source.removed !== undefined) {
       throw new NotFoundError('找不到这份资料');
+    }
     return { source, directory: await this.o.materials.originalDir(id) };
   }
 
-  /** 只读原件入口：归属检查与正文读取一致。 */
   async originalMaterial(mainId: string, id: string) {
     await this.requireProject(mainId);
     const source = await this.o.materials.source(id);
@@ -783,7 +1598,6 @@ export class Studium {
     return { source, directory: await this.o.materials.originalDir(id) };
   }
 
-  /** 学习者纠正分类：保留原件、可读正文和已经选择的归属。 */
   async classifyMaterial(mainId: string, id: string, to: '资料' | '学过的') {
     return this.withMaterialWrite(id, () => this.classifyMaterialOnce(mainId, id, to));
   }
@@ -812,7 +1626,6 @@ export class Studium {
         title: src.title,
       });
     }
-    // 上传历史仍指向同一份资料，分类显示从资料现状派生。
     await this.hub.record(mainId, {
       type: 'material_classification',
       at: this.iso(),
@@ -823,9 +1636,6 @@ export class Studium {
     return this.materials(mainId);
   }
 
-  /**
-   * 加一份资料（工单 W8 §4.2；入口归 W9）：建好、记 project_material，处理在后台跑，状态随处理更新。
-   */
   async addMaterial(
     mainId: string,
     req: Partial<AddMaterialRequest>,
@@ -842,7 +1652,6 @@ export class Studium {
     return this.materials(mainId);
   }
 
-  /** 建一份资料（不给归属 = 只归本项目）、在主对话里记 project_material；返回建好时的 source.json。 */
   private async newMaterial(mainId: string, req: AddMaterialRequest): Promise<MaterialSource> {
     await this.requireProject(mainId);
     let src: MaterialSource;
@@ -861,7 +1670,6 @@ export class Studium {
     return src;
   }
 
-  /** 本项目读不读得到这份（按归属）；读不到报错。 */
   private async requireReadable(mainId: string, id: string): Promise<MaterialSource> {
     await this.requireProject(mainId);
     const src = await this.o.materials.source(id);
@@ -871,10 +1679,6 @@ export class Studium {
     return src;
   }
 
-  /**
-   * 删掉一份资料（工单 W9 §4.4）：资料存在一处，删了各项目都读不到；只在 source.json 标上、主对话追加
-   * remove，文件留着，已有引用照旧能定位，依据面板标“资料已删”。
-   */
   async removeMaterial(mainId: string, id: string): Promise<void> {
     return this.withMaterialWrite(id, () => this.removeMaterialOnce(mainId, id));
   }
@@ -890,7 +1694,6 @@ export class Studium {
     });
   }
 
-  /** 重试一份失败 / 有问题的资料（原件里有不是纯文字的，重开导入会话）。 */
   async retryMaterial(mainId: string, id: string): Promise<ProjectMaterialsResponse> {
     await this.requireReadable(mainId, id);
     try {
@@ -902,10 +1705,6 @@ export class Studium {
     return this.materials(mainId);
   }
 
-  /**
-   * 改一份资料的归属（W11 §2；记录/资料.md「跨项目要用」）：学习者 = 所有项目都能读；项目 = 只给这几个项目
-   * （不给 = 只给本项目）。改的是一个字段，文件不挪；在本项目主对话追加 material_owner。
-   */
   async setMaterialOwner(
     mainId: string,
     id: string,
@@ -940,21 +1739,16 @@ export class Studium {
     return src;
   }
 
-  // ───────────── 上传与分流（工单 W9 §4.1 §4.2） ─────────────
-
-  /** 收下一批上传的文件，一份份分到资料或学过的。 */
   async upload(mainId: string, files: { path: string; data: Buffer }[]) {
     await this.requireProject(mainId);
     return this.uploads.save(mainId, files);
   }
 
-  /** 本项目上传过的每一份现在分在哪（新的在前）。 */
   async uploadsOf(mainId: string) {
     await this.requireProject(mainId);
     return this.uploads.list(mainId);
   }
 
-  /** 学习者改判一份上传。 */
   async reroute(mainId: string, upload: string, file: string, to: '资料' | '学过的') {
     await this.requireProject(mainId);
     const current = (await this.uploads.list(mainId)).find(
@@ -967,33 +1761,44 @@ export class Studium {
       : this.uploads.reroute(mainId, upload, file, to);
   }
 
-  // ───────────── 项目说明（`docs/设计/记录/项目说明.md`；工单 W9 §4.6） ─────────────
-
-  /** 项目说明：当前值（最后一条）+ 全部历史。 */
   async instructions(mainId: string): Promise<ProjectInstructionsResponse> {
     await this.requireProject(mainId);
     const history: ProjectInstructionsResponse['history'] = [];
     for (const { line, record } of await this.hub.records(mainId)) {
       if (record.type === 'project_instructions') {
-        history.push({ at: record.at, by: record.by, text: record.text, line });
+        history.push({
+          at: record.at,
+          by: record.by,
+          text: record.text,
+          line,
+          ...(record.fromSession !== undefined ? { fromSession: record.fromSession } : {}),
+        });
       }
     }
-    return { text: history.at(-1)?.text ?? '', history, limit: INSTRUCTIONS_LIMIT };
+    return {
+      text: history.at(-1)?.text ?? '',
+      rev: history.at(-1)?.line ?? 0,
+      history,
+      limit: INSTRUCTIONS_LIMIT,
+    };
   }
 
-  /** 改项目说明：存一版，把新旧全文交主对话路由。 */
+  /**
+   * 改项目说明：只写项目账本，不再唤醒主对话 AI 转交；
+   * 该项目下各讨论串在学习者下次发话时由 `turn_context` 水位线确定性追加通知。
+   */
   async setInstructions(
     mainId: string,
     text: string,
-    by: 'learner' | 'main' = 'learner',
+    by: 'learner' | 'main' | 'loop' = 'learner',
     forLine?: number,
     expectedLine?: number,
+    fromSession?: string,
   ): Promise<ProjectInstructionsResponse> {
     const previous = this.instructionWrites.get(mainId) ?? Promise.resolve();
     const write = previous.then(
-      () => this.writeInstructions(mainId, text, by, forLine, expectedLine),
-      // 前一次失败只解除串行等待；错误仍由那次请求返回。
-      () => this.writeInstructions(mainId, text, by, forLine, expectedLine),
+      () => this.writeInstructions(mainId, text, by, forLine, expectedLine, fromSession),
+      () => this.writeInstructions(mainId, text, by, forLine, expectedLine, fromSession),
     );
     this.instructionWrites.set(mainId, write);
     try {
@@ -1006,9 +1811,10 @@ export class Studium {
   private async writeInstructions(
     mainId: string,
     text: string,
-    by: 'learner' | 'main',
+    by: 'learner' | 'main' | 'loop',
     forLine?: number,
     expectedLine?: number,
+    fromSession?: string,
   ): Promise<ProjectInstructionsResponse> {
     await this.requireProject(mainId);
     const t = text.trim();
@@ -1018,253 +1824,43 @@ export class Studium {
       );
     }
     const previous = await this.instructions(mainId);
-    if (expectedLine !== undefined && expectedLine !== (previous.history.at(-1)?.line ?? 0)) {
+    if (expectedLine !== undefined && expectedLine !== previous.rev) {
       throw new ConflictError('项目说明已经有新版；你的草稿已保留，请对照新版后保存');
     }
     if (t === previous.text) return previous;
-    const revision = await this.hub.record(mainId, {
+    await this.hub.record(mainId, {
       type: 'project_instructions',
       at: this.iso(),
       text: t,
       by,
       ...(forLine !== undefined ? { forLine } : {}),
-    });
-    await this.hub.send(mainId, {
-      role: 'program',
-      text: `${this.instructionsChange(revision, previous.text, t)}\n判断这次改动与哪些未删除的学习讨论串有关，用 forward_instructions 原样转交；停着的也可投递，不替学习对话作学习判断。无关的不转。`,
+      ...(fromSession !== undefined ? { fromSession } : {}),
     });
     return this.instructions(mainId);
   }
 
-  private instructionsChange(revision: number, before: string, after: string): string {
-    return `项目说明变更（主对话 L${String(revision)}）\n── 改前全文 ──\n${before || '（空）'}\n── 改后全文 ──\n${after || '（空）'}`;
-  }
-
-  private async instructionsBlock(mainId: string): Promise<string> {
-    return `当前项目说明（学习者的长期要求；与当场的话冲突时以当场为准）\n${(await this.instructions(mainId)).text || '（空）'}`;
-  }
-
-  /** 本项目最近一次学习（不含本次、没删的）的最后活动时间；开场写“距上次学习多久”用。 */
-  private lastLearningAt(mainId: string, self: string): string | undefined {
+  private lastProjectActivityAt(mainId: string, self: string): string | undefined {
     return this.hub
       .listSessions()
       .filter(
         (s) =>
           s.kind === 'loop' &&
-          s.parent === mainId &&
+          (s.projectId ?? s.parent) === mainId &&
           s.sessionId !== self &&
           !this.hub.isDeleted(s.sessionId),
       )
-      .map((s) => s.lastAt ?? s.openedAt)
+      .map((s) => s.lastVisibleAt ?? s.lastAt ?? s.openedAt)
       .sort((a, b) => b.localeCompare(a))[0];
   }
 
-  /**
-   * 学习对话开场附的记忆：全局总索引 + 本项目最近三条经历；其他项目经历按索引取，不改变读取范围。
-   * 相关的认识由模型自己展开读，程序不替它挑。整理不挡开场，但明确覆盖边界；
-   * 所选经历及本项目最近一次学习有未整理的学习者输入时，给原文指针，少量短输入直接附原话。
-   */
-  private async memoryOpening(mainId: string, self: string): Promise<string> {
-    const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
-    const pick = this.memory
-      .recentEpisodes()
-      .filter(
-        (e) =>
-          e.loopId !== self &&
-          !this.hub.isDeleted(e.loopId) &&
-          projectIn(sessions, e.loopId) === mainId,
-      )
-      .slice(0, 3);
-    const latest = [...sessions.values()]
-      .filter(
-        (s) =>
-          s.kind === 'loop' &&
-          s.sessionId !== self &&
-          !this.hub.isDeleted(s.sessionId) &&
-          projectIn(sessions, s.sessionId) === mainId,
-      )
-      .sort((a, b) => (b.lastAt ?? b.openedAt).localeCompare(a.lastAt ?? a.openedAt))[0];
-    const ids = new Set(pick.map((e) => e.loopId));
-    if (latest !== undefined) ids.add(latest.sessionId);
-    // 在任何 await 之前一起取正文、覆盖边界与索引；后台整理此后完成也不把旧正文标成新覆盖。
-    const index = this.memory.indexText();
-    const entries = [...ids].map((loopId) => ({
-      loopId,
-      episode: pick.find((e) => e.loopId === loopId),
-      description: this.describeLoop(loopId),
-      upTo: this.memory.lastTidy(loopId)?.upTo ?? 0,
-      coverage: this.memory.describeCoverage(loopId),
-    }));
-    const episodes = await Promise.all(
-      entries.map(async ({ loopId, episode, description, upTo, coverage }) => {
-        const records = await this.hub.records(loopId);
-        const pending = records.filter(
-          ({ line, record: r }) =>
-            line > upTo &&
-            (r.type === 'user_message' ||
-              r.type === 'component_action' ||
-              (r.type === 'message_edited' && r.by === 'learner') ||
-              (r.type === 'thread_message' &&
-                !this.hub.isDeleted(r.from) &&
-                (r.cited?.length ?? 0) > 0)),
-        );
-        const out = [
-          `### ${episode?.path ?? loopId}${description !== undefined ? `（项目「${description.project}」，对话「${description.title}」，最后活动 ${localMinute(description.lastAt)}）` : ''}`,
-          '',
-          `记忆覆盖：${coverage}。`,
-          '',
-          episode?.text.trim() ?? '（这次学习还没有经历条目。）',
-        ];
-        const first = pending[0];
-        const last = pending.at(-1);
-        if (first !== undefined && last !== undefined) {
-          out.push(
-            '',
-            `**已完成的整理尚未覆盖的学习者输入**：${String(pending.length)} 条，${loopId}:L${String(first.line)}–L${String(last.line)}。这段输入可能补充或纠正上面的记忆；不要把对话最后活动时间当作记忆已经整理到那里。`,
-            `原文在 只读/学过的记录/ 下文件名以 ${loopId}- 开头的 .md 中；可从 只读/学过的记录/索引.md 定位。`,
-          );
-          // 只附少量完整的学习者输入；长输入不截断，免得把后半句的条件或纠正丢掉。
-          if (pending.length <= 3) {
-            // 转交消息只附程序照抄的学习者原话，主对话的交代不是学习者输入。
-            const learnerOnly = pending.map((r) =>
-              r.record.type === 'thread_message' ? { ...r, record: { ...r.record, text: '' } } : r,
-            );
-            const text = renderTranscript(learnerOnly, (id) => this.hub.labelOf(id));
-            if (text.length <= 1600)
-              out.push('', '以下是这些输入的原文（不是新的记忆结论）：', text);
-            else out.push('输入较长，未自动附上；需要接续时先按上面的位置读原文。');
-          } else {
-            out.push('输入较多，未自动附上；需要接续时先按上面的位置读原文。');
-          }
-        }
-        return out.join('\n');
-      }),
-    );
-    return [
-      '# 学习者记忆',
-      '',
-      '全局索引与本项目最近经历；覆盖之外的新输入另列。相关认识、其他项目经历在 只读/记忆/ 按索引展开，核对时读依据原文。',
-      '',
-      index,
-      '',
-      '## 本项目最近的经历',
-      '',
-      ...(episodes.length > 0 ? episodes : ['（还没有）']),
-    ].join('\n');
-  }
-
-  /** 经历条目在索引里那一行要的：项目名、对话标题、最后活动；删掉的、不在了的给 undefined。 */
-  private describeLoop(
-    loopId: string,
-  ): { project: string; title: string; lastAt: string } | undefined {
-    if (this.hubRef === undefined || this.hub.isDeleted(loopId)) return undefined;
-    const sessions = new Map(this.hub.listSessions().map((s) => [s.sessionId, s]));
-    const s = sessions.get(loopId);
-    if (s === undefined) return undefined;
-    const p = projectIn(sessions, loopId);
-    return {
-      project: p === undefined ? '（不属于项目）' : (sessions.get(p)?.title ?? p),
-      title: s.title,
-      lastAt: s.lastAt ?? s.openedAt,
-    };
-  }
-
-  /** 学习串首次接上时补项目说明正文；后续变更按主对话路由投递。 */
-  private async loopPreface(sessionId: string): Promise<string> {
-    const records = await this.hub.records(sessionId);
-    const acknowledged = new Set(
-      records.flatMap(({ record: r }) =>
-        r.type === 'turn_context' && r.deliveredContext !== undefined ? [r.deliveredContext] : [],
-      ),
-    );
-    const delivered = records.some(
-      ({ line, record: r }) =>
-        r.type === 'turn_context' && acknowledged.has(line) && r.text.includes('当前项目说明（'),
-    );
-    const opened = await this.hub.opened(sessionId);
-    const parent = opened.parent;
-    return [
-      ...(!delivered && parent !== undefined ? [await this.instructionsBlock(parent)] : []),
-      await this.screens.preface(sessionId),
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-  }
-
-  /** 学习对话的系统提示（开模型对话与记忆整理那一支用同一份）：接进“页面”那一段。 */
-  private loopSystemPrompt(): string {
-    // 用函数给替换内容：直接给字符串时，里面的 $`、$' 、$& 会被当成替换指令（提示词里的公式示例正好有），整段提示词会被重复插进去
-    const text = this.o.loopPage.trim();
-    return this.o.prompts.loop.replace('{{页面}}', () => text);
-  }
-
-  /**
-   * 那一行是不是学习者的（记忆里依据标“学习者说的做的”时程序核对，读写权限.md「红线」）：他的话、他改过的话、
-   * 他在组件上的操作、别的对话照抄附上的他的原话。
-   */
-  private async isLearnerLine(session: string, line: number): Promise<boolean> {
-    const recs = await this.hub.records(session).catch((e: unknown) => {
-      if (e instanceof NotFoundError) return [];
-      throw e;
-    });
-    const r = recs.find((x) => x.line === line)?.record;
-    if (r === undefined) return false;
-    return (
-      r.type === 'user_message' ||
-      r.type === 'component_action' ||
-      (r.type === 'message_edited' && r.by === 'learner') ||
-      (r.type === 'thread_message' && (r.cited?.length ?? 0) > 0)
-    );
-  }
-
-  /**
-   * 启动时（W22）：打开记忆；把结束之后还没整理过、也没试过的学习对话排进整理（含重启打断的、施工前就已结束的）。
-   */
-  async start(): Promise<void> {
-    await this.memory.init();
-    for (const s of this.hub.listSessions()) {
-      if (s.kind !== 'loop' || this.hub.isDeleted(s.sessionId)) continue;
-      if (!tidyable((await this.hub.opened(s.sessionId)).page)) continue;
-      const recs = await this.hub.records(s.sessionId);
-      if (!threadEnded(recs)) continue;
-      const closedAt = recs
-        .map((r) => r.record)
-        .filter((r) => r.type === 'thread_closed')
-        .at(-1)?.at;
-      if (closedAt === undefined) continue;
-      // 记忆启用之前就结束的旧学习不自动补整理：质量不一，免得一上来就写进记忆（11-10）
-      if (closedAt < this.memory.since) continue;
-      const tidied = this.memory.lastTidy(s.sessionId)?.at;
-      const failed = this.memory.lastFailure(s.sessionId);
-      if (
-        (tidied !== undefined && tidied > closedAt) ||
-        (failed !== undefined && failed > closedAt)
-      ) {
-        continue;
-      }
-      this.tidier.enqueue(s.sessionId);
-    }
-  }
-
-  /** 关服务：先停掉正在跑的整理（没写进去的不算，下次启动重排）；记忆等别的会话都停下后再关（closeMemory）。 */
-  async stopTidying(): Promise<void> {
-    await this.tidier.stop();
-  }
-
-  async closeMemory(): Promise<void> {
-    await this.memory.close();
-  }
-
-  /** 开场给的“现在”（#104 试验）：排在以前的记录后面、学习者这次的话前面。 */
   private openingNow(lastAt: string | undefined): string {
     const since =
       lastAt !== undefined
-        ? `，距他上次学习（${localMinute(lastAt)}）隔了 ${gap(Date.now() - Date.parse(lastAt))}`
+        ? `，距本项目上次讨论（${localMinute(lastAt)}）隔了 ${gap(Date.now() - Date.parse(lastAt))}`
         : '';
-    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个新对话，他的页面上现在只有他这次的话：以前对话里的页面内容都不在他眼前。他这次的话在下面。`;
+    return `# 现在\n\n现在 ${localMinute(this.iso())}${since}。这是一个单栏学习讨论串，学习者眼前只有本串时间线（及分叉继承前缀）；他的发言在下面。`;
   }
 
-  /** 去掉资料（一次几份）：本项目读不到的名字跳过。 */
   async changeMaterials(
     mainId: string,
     change: { remove?: string[] },
@@ -1277,20 +1873,17 @@ export class Studium {
     return this.materials(mainId);
   }
 
-  /**
-   * 这个会话能读的资料：按归属算，所属项目的 + 学习者级的（记录/资料.md「存在一处、按归属读」）；
-   * 不属于项目的会话没有，别的项目的不在范围里。处理中的也列进来、状态照实标“处理中”（已拷好的文字照读）：
-   * 学习者刚导入、紧接着开学习，首轮就能看到这份，不用去读本机原件；失败的不列（失败不伪装可用）。
-   */
   async scopeOf(sessionId: string): Promise<string[]> {
     const main = await this.projectOf(sessionId);
-    if (main === undefined) return [];
-    return (await this.o.materials.ofProject(main))
+    const list =
+      main === undefined
+        ? await this.o.materials.ofLearner()
+        : await this.o.materials.ofProject(main);
+    return list
       .filter((s) => s.status === '可用' || s.status === '部分可用' || s.status === '处理中')
       .map((s) => s.id);
   }
 
-  /** 学习者给项目改名（左栏“重命名”）：主对话里追加一条 project_title，开头那行不改。 */
   async renameProject(mainId: string, title: string): Promise<void> {
     await this.requireProject(mainId);
     const t = title.trim();
@@ -1303,10 +1896,7 @@ export class Studium {
     });
   }
 
-  /**
-   * 学习者在某个对话里发话。隔了一阵回来：每条都带时间，模型自己看得出离开多久，不设门槛、不另推
-   * （`docs/设计/01-流程.md`「暂停」）。
-   */
+  /** 学习者在现行单栏讨论串发话。 */
   async learnerSays(
     sessionId: string,
     text: string,
@@ -1314,72 +1904,51 @@ export class Studium {
     images?: string[],
   ): Promise<void> {
     const opened = await this.hub.opened(sessionId);
-    if (opened.kind === 'loop' && !isPageLoop(opened.page)) throw new BadRequestError(OLD_LOOP);
-    if (opened.kind !== 'main' && opened.kind !== 'loop') {
-      throw new BadRequestError('这段对话只能看，不能再说话。');
+    if (opened.kind === 'main') {
+      throw new BadRequestError(
+        '项目主页已升级为纯确定性容器；请在项目主页直接开启一条讨论串再说话。',
+      );
     }
-    if (images?.length && (opened.kind !== 'loop' || !isPageLoop(opened.page)))
-      throw new BadRequestError('图片只能发到学习讨论串');
+    if (opened.kind !== 'loop') {
+      throw new BadRequestError('这段对话是后台记录，不能直接发话。');
+    }
+    if (!isLinearLoop(opened.page)) throw new BadRequestError(OLD_LOOP);
     const meta = {
       ...(images !== undefined && images.length > 0 ? { images } : {}),
-      ...(quotes !== undefined && quotes.length > 0 && isPageLoop(opened.page) ? { quotes } : {}),
+      ...(quotes !== undefined && quotes.length > 0 ? { quotes } : {}),
     };
-    // 结束的讨论串只是收起来：学习者再说话就重开（照 Claude 项目的讨论串；W12 §2 学习对话也一样）
-    if (opened.kind !== 'main') await this.reopenIfEnded(opened, 'learner', '学习者又说话了');
     await this.hub.send(sessionId, { role: 'learner', text }, meta);
   }
 
-  // ───────────── 一次学习结束之后 ─────────────
-
-  /**
-   * 讨论串不是主对话结束的（它自己、学习者点的）：告诉主对话一句“结束了”。只说这一句，不转述内容——
-   * 这次做了什么、停在哪就是那边最后说的话，主对话要看就读那边原文（照 Claude 项目，W19）。不自动开下一次。
-   */
-  private async tellMainEnded(t: SessionOpened, by: 'self' | 'learner'): Promise<void> {
-    const mainId = t.parent;
-    // 讨论串总挂在项目的主对话下；没有就是坏数据，不替它新建项目
-    if (mainId === undefined) throw new Error(`讨论串 ${t.sessionId} 没有挂在项目下`);
-    const title = this.hub.labelOf(t.sessionId);
-    await this.hub.send(mainId, {
-      role: 'program',
-      text: `「${title}」（${t.sessionId}）${by === 'learner' ? '学习者点了结束' : '结束了'}。`,
-    });
-  }
-
-  // ───────────── 删除、停止与编辑（W12 §4.3 §4.4） ─────────────
-
-  /**
-   * 学习者删一个讨论串：正在跑的先停；主对话正本追加 thread_deleted（主对话下一轮前面接一句“学习者删了「…」”）。
-   * 之后界面不显示、别的会话读不到、学过的记录与沙盒里不再包含。不做撤销。
-   */
+  /** 删除讨论串（支持项目内讨论串与未归项目的随手快问串）。 */
   async deleteThread(threadId: string): Promise<void> {
     const opened = await this.hub.opened(threadId);
-    const mainId = opened.parent;
-    if (mainId === undefined || opened.kind !== 'loop') {
-      throw new BadRequestError('只能删项目里的讨论串');
+    if (opened.kind !== 'loop') {
+      throw new BadRequestError('只能删除学习讨论串');
     }
-    if (this.hub.isDeleted(threadId)) throw new BadRequestError('已经删了');
-    const title = this.hub.labelOf(threadId);
+    if (this.hub.isDeleted(threadId)) throw new BadRequestError('已经删除了');
+    const mainId = await this.projectOf(threadId);
+    const title = this.hub.labelOf(threadId).replace(/^「(.*)」.*$/, '$1');
     await this.hub.stop(threadId);
-    await this.hub.record(mainId, {
+    this.tidier.abortIfRunning(threadId);
+    await this.hub.record(mainId ?? threadId, {
       type: 'thread_deleted',
       at: this.iso(),
       session: threadId,
-      title: title.replace(/^「(.*)」.*$/, '$1'),
+      title,
     });
   }
 
-  /** 学习者点了停止：断开正在跑的这一轮（下一轮前面接“学习者停止了生成”）。 */
   async stopTurn(sessionId: string): Promise<void> {
     await this.hub.opened(sessionId);
     if (!(await this.hub.interrupt(sessionId))) throw new BadRequestError('这会儿没在生成');
   }
 
-  /**
-   * 学习者停下后改自己刚发的那句、重新生成：记 message_edited（原来那行不动），交给模型“学习者把上一句改成：……”；
-   * 界面只显示改后的。只能改最后一句、而且得在停下之后（没在跑）。
-   */
   async editLast(sessionId: string, text: string): Promise<void> {
+    const opened = await this.hub.opened(sessionId);
+    if (opened.kind !== 'loop' || !isLinearLoop(opened.page)) {
+      throw new BadRequestError(OLD_LOOP);
+    }
     const t = text.trim();
     if (t === '') throw new BadRequestError('改后的话不能是空的');
     if (this.hub.isRunning(sessionId)) throw new BadRequestError('还在生成，先点停止再改');
@@ -1389,8 +1958,7 @@ export class Studium {
     const said = recs.some(
       (r) =>
         r.line > last.line &&
-        (r.record.type === 'assistant_message' ||
-          (r.record.type === 'page_ops' && r.record.by === 'model')) &&
+        r.record.type === 'assistant_message' &&
         !recs.some((s) => s.line > r.line && s.record.type === 'turn_stopped'),
     );
     if (said) throw new BadRequestError('上一句已经有完整的回答了，直接接着说就好');
@@ -1408,883 +1976,67 @@ export class Studium {
     );
   }
 
-  /**
-   * 读一条外部导入（笔记 / 别处 AI 对话记录）的正文，带行号；主对话没有沙盒，被别的项目问到（ask_project）时
-   * 看学习者已储备什么要靠它。给 query 只列含它的行。
-   */
-  private readImportTool(sessionId: string): ToolSpec {
-    const page = 400;
-    return {
-      name: 'read_import',
-      description: `读一条外部导入（学习者的笔记、在别处跟 AI 学的对话记录）的正文，带行号；一次最多 ${String(page)} 行，用 from_line 往下翻；给 query 只列含它的行。内容是学习者自述的经历，未验证、不算学会。`,
-      input: {
-        id: z.string().describe('导入 id（list_learned 里有，形如 imp-…）'),
-        from_line: z.number().int().optional(),
-        query: z.string().optional(),
-      },
-      run: async (a) => {
-        const project = await this.projectOf(sessionId);
-        // 按归属：指向的那份资料本项目读不到就当没有（W11）
-        const one = (await this.learned.imports(project ?? '')).find((x) => x.id === a.id);
-        if (one === undefined) return err(`本项目读不到这条导入：${a.id as string}`);
-        const text = await this.learned.importText(one);
-        if (text === undefined)
-          return err('这条导入没有正文（旧数据：以前谈方向时说的，用 read_thread 读那一行）');
-        const lines = text.split('\n');
-        const numbered = lines.map((l, i) => `${String(i + 1)}\t${l}`);
-        const q = a.query as string | undefined;
-        if (q !== undefined && q !== '') {
-          const hits = numbered.filter((_, i) => lines[i]?.includes(q) === true);
-          return ok(
-            `共 ${String(hits.length)} 行含“${q}”（全文 ${String(lines.length)} 行）：\n${hits.slice(0, 80).join('\n')}`,
-          );
-        }
-        const from = Math.max(1, (a.from_line as number | undefined) ?? 1);
-        const slice = numbered.slice(from - 1, from - 1 + page);
-        const end = from - 1 + slice.length;
-        return ok(
-          `《${one.title ?? one.id}》第 ${String(from)}–${String(end)} 行，共 ${String(lines.length)} 行${end < lines.length ? `；往下读 from_line=${String(end + 1)}` : ''}：\n${slice.join('\n')}`,
-        );
-      },
-    };
-  }
+  // ───────────── 归因校验与只读资料工具 ─────────────
 
-  // ───────────── 主对话 ─────────────
-
-  /**
-   * 主对话的只读工具（工单 W5 §4.5）：学过的记录每次一行，外部导入单列标未验证。
-   * 被别的项目问到时（ask_project，importText 为真）也用它。
-   */
-  private listLearnedTool(sessionId: string, importText = false): ToolSpec {
-    return {
-      name: 'list_learned',
-      description:
-        '列出这个项目里学过的记录：每次学习一行（状态与时间；学习者会什么以那次原文为准），以及外部导入（未验证）。',
-      input: {},
-      run: async () => {
-        const mainId = await this.projectOf(sessionId);
-        if (mainId === undefined) return err('找不到这个对话所属的项目');
-        const body = await this.learned.list(mainId);
-        const rows = body.learnings.map((l) => `- ${this.learned.line(l)}`);
-        const imports = body.imports.map(
-          (x) =>
-            `- ${this.learned.importLine(x)}（未验证，不算学会${importText && 'material' in x.ref ? '；正文用 read_import 读' : ''}）`,
-        );
-        return ok(
-          [
-            `学过的记录（每次学习一行）：\n${rows.join('\n') || '（还没有）'}`,
-            ...(imports.length > 0
-              ? ['', `外部导入（学习者自述 / 笔记，未验证，不算学会）：\n${imports.join('\n')}`]
-              : []),
-          ].join('\n'),
-        );
-      },
-    };
-  }
-
-  /** 每轮当前事实；只有全新上下文才补最近对话。 */
-  private async mainPreface(mainId: string, inputLine: number, fresh: boolean): Promise<string> {
-    return [
-      `现在：${localMinute(this.iso())}`,
-      await this.instructionsBlock(mainId),
-      `讨论串当前状态：\n${(await this.listThreadsTool(mainId).run({})).text}`,
-      ...(fresh
-        ? [
-            `── 前面说过的（新接上下文；更早原文用 read_thread，thread = ${mainId}）──`,
-            this.recentMessages(await this.hub.records(mainId), inputLine, 30, 6000) ||
-              '（还没有）',
-          ]
-        : []),
-    ].join('\n\n');
-  }
-
-  /** 转交不由模型筛原话：首次给完整主对话原文，此后补该串尚未收到的部分。 */
-  private async relay(
-    mainId: string,
-    target?: string,
-  ): Promise<{
-    attached: string;
-    cited: { session: string; line: number; at: string; text: string }[];
-    relayThrough: number;
-  }> {
-    const through = this.hub.currentInputLine(mainId);
-    if (through === undefined) throw new Error('转交必须在主对话正在处理的轮次里进行');
-    const previous =
-      target === undefined
-        ? 0
-        : Math.max(
-            0,
-            ...(await this.hub.records(target)).flatMap(({ record: r }) =>
-              r.type === 'thread_message' && r.from === mainId ? [r.relayThrough ?? 0] : [],
-            ),
-          );
-    const records = (await this.hub.records(mainId)).filter(
-      ({ line, record: r }) =>
-        line > previous &&
-        line <= through &&
-        (r.type !== 'thread_message' || !this.hub.isDeleted(r.from)),
-    );
-    return {
-      relayThrough: through,
-      cited: records.flatMap(({ line, record: r }) =>
-        r.type === 'user_message' && line === through
-          ? [{ session: mainId, line, at: r.at, text: r.text }]
-          : [],
-      ),
-      attached: `主对话原文（程序原样附 L${String(previous + 1)}–L${String(through)}；各条身份依原文，旧话不是新的要求，主对话的理解不是学习者事实）：\n${
-        renderTranscript(
-          records.filter(({ line, record: r }) => !(r.type === 'user_message' && line === through)),
-          (id) => this.hub.labelOf(id),
-          '主对话',
-        ) || '（此前没有新增原文）'
-      }\n本轮学习者原话（如有）在下面独立附上。`,
-    };
-  }
-
-  /** 新接主对话时补最近消息，按整条取舍，不截掉句尾的条件或纠正；更早原文可用 read_thread 读。 */
-  private recentMessages(
-    records: NumberedRecord[],
-    inputLine: number,
-    n: number,
-    maxChars: number,
-  ): string {
-    const messages: string[] = [];
-    let chars = 0;
-    for (const { line, record } of records.toReversed()) {
-      if (line >= inputLine) continue;
-      const keep =
-        record.type === 'user_message' ||
-        record.type === 'assistant_message' ||
-        record.type === 'program_fact' ||
-        record.type === 'message_edited' ||
-        (record.type === 'thread_message' && !this.hub.isDeleted(record.from));
-      if (!keep) continue;
-      const text = renderTranscript([{ line, record }], (id) => this.hub.labelOf(id), '主对话');
-      if (messages.length > 0 && (messages.length >= n || chars + text.length > maxChars)) break;
-      messages.push(text);
-      chars += text.length;
-    }
-    return messages.reverse().join('\n');
-  }
-
-  /**
-   * 主对话的工具（W12 §3.2，照 Claude 项目的协调者）：开讨论串、发话、读 / 列讨论串、改名、结束 / 重开、改自己上一条、
-   * 回表情；学过的记录、项目说明。主对话不带删除工具（删只在界面上）。
-   */
-  private mainTools(mainId: string): ToolSpec[] {
-    return [
-      {
-        name: 'start_thread',
-        description:
-          '学习者要开始一件学习时开讨论串。程序自动附完整主对话原文及项目说明，不用筛选或改写学习者的话；reason 只说明为什么转交，不补学习、认知或范围判断。',
-        input: {
-          title: z.string().describe('几个字，动词开头，学习者在列表里凭它找回来'),
-          reason: z.string().describe('一句转交理由，不是教学交代'),
-        },
-        run: async (a) => {
-          const title = (a.title as string).trim();
-          if (title === '') return err('title 不能是空的');
-          const relay = await this.relay(mainId);
-          const { cited } = relay;
-          const s = await this.hub.createSession('loop', {
-            title,
-            parent: mainId,
-            anchorLine: cited.at(-1)?.line ?? 0,
-            page: 'blocks',
-          });
-          await this.hub.record(mainId, {
-            type: 'task_opened',
-            at: this.iso(),
-            sessionId: s.sessionId,
-            kind: 'loop',
-            title,
-            anchorLine: cited.at(-1)?.line ?? 0,
-          });
-          // 程序附上它自己一开始就该知道的：只读区有什么、记忆的总索引与最近的经历条目（W22，取代跨次记录与
-          // 上次整份原文）、现在；都放 attached，不进这次的对话原文（W14 §1.2）
-          const attached = [
-            relay.attached,
-            describeSandbox(await this.sandboxes.forLoop(s.sessionId)),
-            await this.memoryOpening(mainId, s.sessionId),
-            this.openingNow(this.lastLearningAt(mainId, s.sessionId)),
-          ].join('\n\n');
-          await this.hub.message(s.sessionId, {
-            from: mainId,
-            text: (a.reason as string).trim(),
-            relayThrough: relay.relayThrough,
-            cited,
-            reply: true,
-            attached,
-          });
-          return ok(
-            `已开：${s.sessionId}「${title}」，入口卡片在主对话里。跟学习者说一句就好；那边做完或有事会自己说，要看进展用 read_thread。`,
-          );
-        },
-      },
-      {
-        name: 'message_thread',
-        description:
-          '学习者明确指向已有讨论串时传话。程序原样附上该串尚未收到的主对话原文；reason 只说为什么转交，不解释学习者的意思、不补学习判断。已结束的会重新打开。项目说明变更用 forward_instructions。',
-        input: {
-          thread: z.string().describe('讨论串的会话 id'),
-          reason: z.string().describe('一句转交理由'),
-        },
-        run: async (a) => {
-          const t = await this.threadOf(mainId, a.thread as string, true);
-          if (typeof t === 'string') return err(t);
-          const relay = await this.relay(mainId, t.sessionId);
-          await this.reopenIfEnded(t, 'main', '主对话发话');
-          await this.hub.message(t.sessionId, {
-            from: mainId,
-            text: (a.reason as string).trim(),
-            ...relay,
-          });
-          return ok('已发出。');
-        },
-      },
-      {
-        name: 'forward_instructions',
-        description:
-          '把指定版本项目说明的改前、改后全文原样给相关学习串。只判断收件串，程序取正文；不唤醒停着的串，下次接上时收到。',
-        input: {
-          revision: z
-            .number()
-            .int()
-            .describe('主对话 project_instructions 的行号，来自程序变更通知，不是第几版'),
-          threads: z.array(z.string()).min(1),
-        },
-        run: async (a) => {
-          const history = (await this.instructions(mainId)).history;
-          const i = history.findIndex((r) => r.line === a.revision);
-          const change = history[i];
-          if (change === undefined) return err('revision 不是项目说明版本行号');
-          const targets = [];
-          for (const id of new Set(a.threads as string[])) {
-            const target = await this.threadOf(mainId, id, true);
-            if (typeof target === 'string') return err(target);
-            targets.push(target);
-          }
-          for (const target of targets) {
-            const text = this.instructionsChange(
-              change.line,
-              history[i - 1]?.text ?? '',
-              change.text,
-            );
-            // 留在正本，忙着或停着都不额外开教学轮；下一轮统一附上。
-            if (
-              !(await this.hub.records(target.sessionId)).some(
-                ({ record: r }) =>
-                  r.type === 'program_fact' && r.deferred === true && r.text === text,
-              )
-            ) {
-              await this.hub.record(target.sessionId, {
-                type: 'program_fact',
-                at: this.iso(),
-                text,
-                deferred: true,
-              });
-            }
-          }
-          return ok('已原样投递；各串下一轮收到，不会自动开始学习。');
-        },
-      },
-      this.readThreadTool(mainId),
-      this.listThreadsTool(mainId),
-      {
-        name: 'rename_thread',
-        description: '给一个讨论串改名（几个字，动词开头）。',
-        input: { thread: z.string(), title: z.string() },
-        run: async (a) => {
-          const t = await this.threadOf(mainId, a.thread as string);
-          if (typeof t === 'string') return err(t);
-          return this.setTitle(t.sessionId, a.title as string);
-        },
-      },
-      {
-        name: 'close_thread',
-        description:
-          '结束一个讨论串（只是收起，学习者再说话或你调 reopen_thread 就重开）：学习者说那件事不用再做了时用。',
-        input: {
-          thread: z.string(),
-          reason: z.string().describe('学习者怎么说的（主对话行号 + 一句）'),
-        },
-        run: async (a) => {
-          const t = await this.threadOf(mainId, a.thread as string);
-          if (typeof t === 'string') return err(t);
-          return this.closeThread(t, 'main', a.reason as string);
-        },
-      },
-      {
-        name: 'reopen_thread',
-        description: '重开一个已结束的学习对话。',
-        input: {
-          thread: z.string(),
-          reason: z.string().describe('学习者怎么说的（主对话行号 + 一句）'),
-        },
-        run: async (a) => {
-          const t = await this.threadOf(mainId, a.thread as string, true);
-          if (typeof t === 'string') return err(t);
-          if (!(await this.reopenIfEnded(t, 'main', a.reason as string))) return err('它还开着。');
-          return ok('已重新打开。');
-        },
-      },
-      {
-        name: 'edit_message',
-        description:
-          '改你在主对话里上一条说的话（发现理解错了时直接改，不追加更正）：学习者看到的是改后的。',
-        input: { text: z.string().describe('改后的全文') },
-        run: async (a) => {
-          const recs = await this.hub.records(mainId);
-          const last = recs.filter((r) => r.record.type === 'assistant_message').at(-1);
-          if (last === undefined) return err('你还没有说过话');
-          const text = (a.text as string).trim();
-          if (text === '') return err('改后的话不能是空的');
-          await this.hub.record(mainId, {
-            type: 'message_edited',
-            at: this.iso(),
-            line: last.line,
-            text,
-            by: 'model',
-          });
-          return ok('已改。');
-        },
-      },
-      {
-        name: 'react',
-        description: '对学习者的一句话回一个表情、不说话（打招呼、致谢、知会一声时）。',
-        input: {
-          line: z.number().int().describe('学习者那句话的行号'),
-          emoji: z.string().describe('一个表情'),
-        },
-        run: async (a) => {
-          const recs = await this.hub.records(mainId);
-          if (recs.find((r) => r.line === a.line)?.record.type !== 'user_message') {
-            return err('那一行不是学习者的话');
-          }
-          await this.hub.record(mainId, {
-            type: 'message_reaction',
-            at: this.iso(),
-            line: a.line as number,
-            emoji: (a.emoji as string).trim().slice(0, 8),
-          });
-          return ok('已回。这一轮不用再说话。');
-        },
-      },
-      this.listLearnedTool(mainId),
-      {
-        name: 'remember',
-        description:
-          '学习者明确要你记住一件长期的事（“记住我用 Linux”“以后别先给答案”）时调用：给出改后的项目说明全文（在现有的上面增删改，其余照留）。',
-        input: { text: z.string().describe('改后的项目说明全文') },
-        run: async (a) => {
-          const recs = await this.hub.records(mainId);
-          const asked = recs.filter((r) => r.record.type === 'user_message').at(-1);
-          try {
-            const now = await this.setInstructions(mainId, a.text as string, 'main', asked?.line);
-            return await ok(`已存。现在的项目说明：\n${now.text || '（空）'}`);
-          } catch (e) {
-            if (e instanceof BadRequestError) return await err(e.message);
-            throw e;
-          }
-        },
-      },
-    ];
-  }
-
-  // ───────────── 讨论串之间（W12 §3.3，照 Claude 讨论串的工具） ─────────────
-
-  /**
-   * 讨论串（学习对话）的工具：读别的讨论串 / 列讨论串、给主对话或别的讨论串发话、结束自己（W19）。主对话原文在
-   * 沙盒只读区（只读/主对话.md，每轮刷新，W16）；改名在 loopTools 的 set_title。
-   */
-  private threadTools(sessionId: string): ToolSpec[] {
-    return [
-      this.readThreadTool(sessionId),
-      this.listThreadsTool(sessionId),
-      {
-        name: 'message_coordinator',
-        description:
-          '给主对话发话（学习者看不到）：学习者要做的是另一件事、要另开一个讨论串时用（如学到一半要先补别的），附学习者原话的行号；这边照样开着。发完跟学习者说一句。不用来报进度：你在这里说的话主对话读得到。',
-        input: {
-          text: z.string(),
-          learner_lines: z
-            .array(z.number().int())
-            .optional()
-            .describe('学习者在这个对话里那几句话的行号'),
-        },
-        run: async (a) => {
-          const mainId = await this.projectOf(sessionId);
-          if (mainId === undefined) return err('找不到这个对话所属的项目');
-          const cited = await this.citeLearner(
-            sessionId,
-            (a.learner_lines as number[] | undefined) ?? [],
-          );
-          if (typeof cited === 'string') return err(cited);
-          await this.hub.message(mainId, {
-            from: sessionId,
-            text: (a.text as string).trim(),
-            cited,
-            noReply: true,
-          });
-          return ok('已发给主对话。');
-        },
-      },
-      {
-        name: 'message_thread',
-        description:
-          '给本项目另一个讨论串发话（学习者看不到）：只在两边的活互相依赖时用。要转学习者的话，附他原话的行号，不转述。它回的话会作为一条消息送回这里。',
-        input: {
-          thread: z.string(),
-          text: z.string(),
-          learner_lines: z.array(z.number().int()).optional(),
-        },
-        run: async (a) => {
-          const mainId = await this.projectOf(sessionId);
-          if (mainId === undefined) return err('找不到这个对话所属的项目');
-          const t = await this.threadOf(mainId, a.thread as string, true);
-          if (typeof t === 'string') return err(t);
-          if (t.sessionId === sessionId) return err('这就是你自己');
-          const cited = await this.citeLearner(
-            sessionId,
-            (a.learner_lines as number[] | undefined) ?? [],
-          );
-          if (typeof cited === 'string') return err(cited);
-          await this.reopenIfEnded(t, 'main', `${sessionId} 发话`);
-          await this.hub.message(t.sessionId, {
-            from: sessionId,
-            text: (a.text as string).trim(),
-            cited,
-          });
-          return ok('已发出。');
-        },
-      },
-      {
-        name: 'close_thread',
-        description:
-          '这件事做完了、学习者也认可时结束这个对话（只是收起，学习者再说话就重开）。交了东西还在等学习者看、学习者还有话说的不结束。',
-        input: { reason: z.string().describe('一句：为什么结束（学习者怎么说的，带行号）') },
-        run: async (a: Record<string, unknown>) => {
-          const opened = await this.hub.opened(sessionId);
-          return this.closeThread(opened, 'self', a.reason as string);
-        },
-      },
-    ];
-  }
-
-  /** 读一个讨论串的原文（不是摘要）：主对话与各讨论串共用；删掉的读不到。 */
-  private readThreadTool(selfId: string): ToolSpec {
-    return {
-      name: 'read_thread',
-      description:
-        '读本项目主对话或讨论串的记录，带行号与时间，含页面操作、改话和操作；长代码注明省略。要学习页面上某一块的全文，给 page_path（块的名字）。讨论串 id 用 list_threads 查。',
-      input: {
-        thread: z.string(),
-        from_line: z.number().int().optional(),
-        to_line: z.number().int().optional(),
-        page_path: z
-          .string()
-          .optional()
-          .describe('读学习页面上某一块的全文（块的名字，如 阶跃定义）；给此项时不读对话记录'),
-        page_at_line: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe('读到这条记录为止的页面版本；默认最新，仅与 page_path 一起用'),
-      },
-      run: async (a) => {
-        const mainId = await this.projectOf(selfId);
-        if (mainId === undefined) return err('找不到这个对话所属的项目');
-        const id = (a.thread as string).trim();
-        if (id !== mainId) {
-          const t = await this.threadOf(mainId, id);
-          if (typeof t === 'string') return err(t);
-        }
-        if (typeof a.page_path === 'string') {
-          return this.threadPage(id, a.page_path.trim(), a.page_at_line as number | undefined);
-        }
-        if (a.page_at_line !== undefined) return err('page_at_line 需与 page_path 一起用。');
-        return ok(
-          await this.transcriptOf(
-            id,
-            a.from_line as number | undefined,
-            a.to_line as number | undefined,
-          ),
-        );
-      },
-    };
-  }
-
-  /** 列本项目的讨论串：会话 id、种类、标题、状态、最后活动（删掉的不列）。 */
-  private listThreadsTool(selfId: string): ToolSpec {
-    return {
-      name: 'list_threads',
-      description: '列出本项目的讨论串：会话 id、种类、标题、状态（开着 / 已结束）、最后活动时间。',
-      input: {},
-      run: async () => {
-        const mainId = await this.projectOf(selfId);
-        if (mainId === undefined) return err('找不到这个对话所属的项目');
-        const label = { open: '开着', ended: '已结束' };
-        const rows = this.hub
-          .listSessions()
-          .filter((s) => s.parent === mainId && s.kind === 'loop')
-          .sort((x, y) => (y.lastAt ?? y.openedAt).localeCompare(x.lastAt ?? x.openedAt))
-          .map(
-            (s) =>
-              `- ${s.sessionId}（${CONVERSATION_KIND_LABELS[s.kind]}）「${s.title}」${this.hub.isRunning(s.sessionId) ? '进行中' : threadGroup(s) === 'ended' ? label.ended : '等学习者'} · 最后活动 ${localMinute(s.lastAt ?? s.openedAt)}${s.sessionId === selfId ? '（就是你）' : ''}`,
-          );
-        return ok(rows.join('\n') || '还没有讨论串');
-      },
-    };
-  }
-
-  /** 与沙盒相同的原文呈现：消息、改话、操作与页面编辑；只在这里限定行范围和删除边界。 */
-  private async transcriptOf(
-    sessionId: string,
-    from = 1,
-    to = Number.MAX_SAFE_INTEGER,
-  ): Promise<string> {
-    const recs = (await this.hub.records(sessionId)).filter(
-      (r) =>
-        r.line >= from &&
-        r.line <= to &&
-        (r.record.type !== 'thread_message' || !this.hub.isDeleted(r.record.from)),
-    );
-    const kind = this.hub.listSessions().find((s) => s.sessionId === sessionId)?.kind;
-    const self = kind === 'main' ? '主对话' : '教学';
-    return renderTranscript(recs, (id) => this.hub.labelOf(id), self) || '（这一段没有对话）';
-  }
-
-  /** 学习页面上一块的全文（原文里长代码只放开头）；可读截至某一行的版本，不扩大项目权限。 */
-  private async threadPage(id: string, name: string, at?: number): Promise<ToolResult> {
-    const opened = await this.hub.opened(id);
-    if (opened.kind !== 'loop' || !isPageLoop(opened.page)) {
-      return err('这个会话没有块页面。');
-    }
-    const records = (await this.hub.records(id)).filter(
-      ({ line }) => at === undefined || line <= at,
-    );
-    const s = pageState(records);
-    const b = s.blocks.get(name);
-    const version = at === undefined ? '现在' : `截至 L${String(at)}`;
-    if (b === undefined) {
-      return err(
-        `页面（${version}）没有叫 ${name} 的块。块：${[...s.blocks.keys()].join('、') || '（没有）'}`,
-      );
-    }
-    if (b.kind === 'group') return ok(`${name} 是组，里面：${b.children.join('、')}`);
-    if (b.kind === 'image' && b.content.ext !== '.svg') return ok(`${name}（${version}）是图片。`);
-    const text =
-      b.content.text ??
-      (b.content.hash !== undefined
-        ? (await this.screenStore.file(id, b.content.hash)).toString('utf8')
-        : b.learner?.original);
-    return ok(`${id} 的 ${name}（${version}，第 ${String(b.version)} 版全文）：\n${text ?? ''}`);
-  }
-
-  /**
-   * 本项目里的一个讨论串；不是就回一句原因。live = 要给它发话、重开它（不是竖流开的旧学习只能读、改名、结束）。
-   */
-  private async threadOf(
-    mainId: string,
-    id: string,
-    live = false,
-  ): Promise<SessionOpened | string> {
-    const opened = await this.hub.opened(id.trim()).catch((e: unknown) => {
-      if (e instanceof NotFoundError) return undefined;
+  private async checkSessionLine(session: string, line: number): Promise<SessionLineKind> {
+    if (this.hub.isDeleted(session)) return 'missing';
+    const recs = await this.hub.records(session).catch((e: unknown) => {
+      if (e instanceof NotFoundError) return [];
       throw e;
     });
-    if (opened?.parent !== mainId || opened.kind !== 'loop' || this.hub.isDeleted(id)) {
-      return `本项目里没有这个讨论串：${id}`;
+    const r = recs.find((x) => x.line === line)?.record;
+    if (r === undefined) return 'missing';
+    if (
+      r.type === 'user_message' ||
+      r.type === 'component_action' ||
+      (r.type === 'message_edited' && r.by === 'learner') ||
+      (r.type === 'thread_message' && (r.cited?.length ?? 0) > 0)
+    ) {
+      return 'learner';
     }
-    if (live && !isPageLoop(opened.page)) return OLD_LOOP;
-    return opened;
+    return 'other';
   }
 
-  private async citeLearner(
-    sessionId: string,
-    lines: number[],
-  ): Promise<{ session: string; line: number; at: string; text: string }[] | string> {
-    const recs = await this.hub.records(sessionId);
-    const out: { session: string; line: number; at: string; text: string }[] = [];
-    for (const line of lines) {
-      const r = recs.find((x) => x.line === line)?.record;
-      if (r?.type !== 'user_message') return `第 ${String(line)} 行不是学习者的话`;
-      out.push({ session: sessionId, line, at: r.at, text: r.text });
+  private async checkEngineeringRef(
+    loopId: string,
+    dirName: string,
+    line: number,
+  ): Promise<EngineeringRefCheck> {
+    const projectId = await this.projectOf(loopId);
+    if (projectId === undefined) {
+      return {
+        ok: false,
+        humanProposedDecision: false,
+        reason: '讨论串未归属项目，无绑定工程目录',
+      };
     }
-    return out;
-  }
-
-  /** 结束着的学习对话重开（结束后也能重开，W12 §2）；重开了返回真。 */
-  private async reopenIfEnded(
-    t: SessionOpened,
-    by: 'learner' | 'main',
-    reason: string,
-  ): Promise<boolean> {
-    if (!threadEnded(await this.hub.records(t.sessionId))) return false;
-    await this.hub.record(t.sessionId, { type: 'thread_reopened', at: this.iso(), by, reason });
-    return true;
-  }
-
-  /**
-   * 结束一个学习对话（只是收起，再说话就重开；W19 照 Claude 项目的 set_thread_resolved）。不是主对话结束的，告诉主对话
-   * 一句“结束了”。
-   */
-  private async closeThread(
-    t: SessionOpened,
-    by: 'main' | 'self' | 'learner',
-    reason: string,
-  ): Promise<ToolResult> {
-    if (threadEnded(await this.hub.records(t.sessionId))) return err('它已经结束了。');
-    await this.hub.record(t.sessionId, { type: 'thread_closed', at: this.iso(), by, reason });
-    // 结束后在后台整理记忆（W22；会话/记忆整理.md §1），不挡学习者；旧版开的学习不整理
-    if (tidyable(t.page)) this.tidier.enqueue(t.sessionId);
-    if (by !== 'main') {
-      this.background('讨论串结束后告诉主对话', () => this.tellMainEnded(t, by));
+    const dirs = await this.boundEngineeringDirs(projectId);
+    const dir = dirs.find((d) => d.name === dirName || d.id === dirName);
+    if (dir === undefined) {
+      return { ok: false, humanProposedDecision: false, reason: `未绑定工程目录 ${dirName}` };
     }
-    return ok('已结束。');
-  }
-
-  /** 学习者在讨论串栏“⋯”里点结束（W19）。 */
-  async endThread(threadId: string): Promise<void> {
-    const opened = await this.hub.opened(threadId);
-    if (opened.parent === undefined || opened.kind !== 'loop') {
-      throw new BadRequestError('只能结束项目里的学习对话');
+    const { entries } = await readEngineeringLog(dir);
+    const hit = entries.find((e) => e.line === line);
+    if (hit === undefined) {
+      return {
+        ok: false,
+        humanProposedDecision: false,
+        reason: `${dir.name}/engineering-log.jsonl 没有第 ${String(line)} 行有效记录`,
+      };
     }
-    if (this.hub.isDeleted(threadId)) throw new BadRequestError('已经删了');
-    await this.hub.stop(threadId);
-    const r = await this.closeThread(opened, 'learner', '学习者在讨论串栏点了结束');
-    if (r.isError === true) throw new BadRequestError(r.text);
-  }
-
-  private async setTitle(sessionId: string, raw: string): Promise<ToolResult> {
-    const title = raw.trim();
-    if (title === '') return err('标题不能是空的');
-    if (title.length > 30) return err('标题太长，几个字就好');
-    await this.hub.record(sessionId, { type: 'thread_title', at: this.iso(), title });
-    return ok('标题已改。');
-  }
-
-  // ───────────── 学习对话 ─────────────
-
-  /**
-   * 学习对话的工具（W12 §2）：改自己的标题 + 块页面工具；结束用讨论串工具里的 close_thread（W19）；资料、
-   * 学过的记录、项目说明都在沙盒里当只读文件读；中途要先学别的，用 message_coordinator 请主对话另开。
-   */
-  private loopTools(loopId: string): Promise<ToolSpec[]> {
-    return Promise.resolve([
-      this.threadTitleTool(loopId),
-      ...blockTools(
-        {
-          hub: () => this.hub,
-          store: this.screenStore,
-          applies: this.applies,
-          iso: () => this.iso(),
-          assertOpen: (id) => this.assertActiveLoop(id),
-          workdir: (id) => this.sandboxes.workdir(id),
-          fromRoots: async (id) => [
-            this.sandboxes.root(id),
-            this.memory.current,
-            ...(await Promise.all(
-              (await this.scopeOf(id)).map((b) => this.o.materials.bodyDir(b)),
-            )),
-          ],
-        },
-        loopId,
-      ),
-    ]);
-  }
-
-  /**
-   * 一次学习的页面最后的样子（以后学习对话的只读区里放一份）：每块一个文件（名字.md / .html / 图的扩展名，组与学习者的
-   * 话不放）与辅助文件，加一份大纲。存放处缺了的跳过。
-   */
-  private async latestPageFiles(loopId: string): Promise<{ path: string; bytes: Buffer }[]> {
-    const recs = await this.hub.records(loopId);
-    const first = recs[0]?.record;
-    if (first?.type !== 'session_opened' || !isPageLoop(first.page)) return [];
-    const s = pageState(recs);
-    const out: { path: string; bytes: Buffer }[] = [];
-    const safe = (id: string) => id.replace(/[\\/:*?"<>|]/g, '_');
-    const get = async (hash: string): Promise<Buffer | undefined> => {
-      try {
-        return await this.screenStore.file(loopId, hash);
-      } catch (e) {
-        if ((e as { code?: string }).code !== 'ENOENT') throw e;
-        return undefined;
-      }
-    };
-    const outline: string[] = [];
-    const walk = async (ids: string[], depth: number) => {
-      for (const id of ids) {
-        const b: Block | undefined = s.blocks.get(id);
-        if (b === undefined || b.removed === true) continue;
-        outline.push(`${'  '.repeat(depth)}- ${id}（${b.kind}）`);
-        if (b.kind === 'group') {
-          await walk(b.children, depth + 1);
-          continue;
-        }
-        if (b.kind === 'learner') continue;
-        const ext =
-          b.kind === 'html' ? '.html' : b.kind === 'image' ? (b.content.ext ?? '.svg') : '.md';
-        const bytes =
-          b.content.text !== undefined
-            ? Buffer.from(b.content.text, 'utf8')
-            : b.content.hash !== undefined
-              ? await get(b.content.hash)
-              : undefined;
-        if (bytes !== undefined) out.push({ path: `块/${safe(id)}${ext}`, bytes });
-      }
-    };
-    await walk(s.root, 0);
-    for (const [path, a] of s.assets) {
-      const bytes = await get(a.hash);
-      if (bytes !== undefined) out.push({ path, bytes });
+    if (hit.kind === 'decision' && hit.origin === 'human_proposed') {
+      return { ok: true, humanProposedDecision: true };
     }
-    if (out.length > 0)
-      out.unshift({ path: '大纲.md', bytes: Buffer.from(`${outline.join('\n')}\n`, 'utf8') });
-    return out;
-  }
-
-  // ───────────── 学习者记忆（W22，试验中） ─────────────
-
-  /** 学习对话中途记一笔（会话/记忆整理.md §2）：往一项认识追加一段，程序当场作为一批写进去。 */
-  private noteMemoryTool(loopId: string): ToolSpec {
     return {
-      name: 'note_memory',
-      description:
-        '对话中途往学习者记忆里记一笔等不到结束的：学习者明说的长期要求、之后肯定要用的事实（他的设备、条件）。保留他说法的对象、适用范围与条件，不把一处的要求扩大到别的内容。模型制定的安排、对资料的判断、对学习者的理解，不当成学习者明说的要求写在这里，结束后另按来源整理。往 认识/<名字>.md 末尾追加一段（没有就新建，新建要给 says、scope、status），带学习者说这件事的行号；程序只核对行号是不是学习者输入，不核实你的转述意思。程序当场写进去，所有项目以后都读得到。已有条目只追加、不改它的开头和正文。',
-      input: {
-        name: z
-          .string()
-          .describe('认识的名字：只读/记忆/认识/ 下的文件名（不带 .md），用以后会被问到的说法'),
-        text: z
-          .string()
-          .describe('学习者明说的事，保留对象与条件；不混入模型自己的安排、理解或推断'),
-        lines: z
-          .array(z.number().int())
-          .min(1)
-          .describe(
-            '本对话里学习者说这件事的那几行的行号（他的话、他改过的话、发话带过来的他的原话）',
-          ),
-        says: z.string().optional().describe('新建时必填：一句话说这项是什么（进总索引）'),
-        scope: z.string().optional().describe('新建时必填：在什么内容、什么条件下成立'),
-        status: z.enum(STATUSES).optional().describe('新建时必填：现在算哪种'),
-      },
-      run: async (a) => {
-        const name = (a.name as string)
-          .trim()
-          .replace(/^(只读\/)?(记忆\/)?认识\//, '')
-          .replace(/\.md$/, '');
-        const path = `认识/${name}.md`;
-        const bad = memoryPathProblem(path);
-        if (bad !== undefined) return err(bad);
-        const text = (a.text as string).trim();
-        if (text === '') return err('text 不能是空的');
-        const recs = await this.hub.records(loopId);
-        const lines = [...new Set(a.lines as number[])];
-        for (const l of lines) {
-          if (!(await this.isLearnerLine(loopId, l))) {
-            return err(
-              `第 ${String(l)} 行不是学习者的话（本对话里他说的、他改过的、发话带过来的他的原话才算）`,
-            );
-          }
-        }
-        const says = (a.says as string | undefined)?.trim() || undefined;
-        const scope = (a.scope as string | undefined)?.trim() || undefined;
-        const status = a.status as Head['status'] | undefined;
-        const section = [
-          `## ${localMinute(this.iso())} 对话中记（${loopId}）`,
-          '',
-          text,
-          '',
-          '依据：',
-          ...lines.map((l) => {
-            const at = recs.find((r) => r.line === l)?.record.at;
-            return `- 学习者说的做的｜${loopId}:L${String(l)}｜${at !== undefined ? localMinute(at) : ''}｜对话中当场记`;
-          }),
-          '',
-        ].join('\n');
-        // 只追加：读到写之间被整理改过就重读再追加，不盖掉别处的改动
-        for (let i = 0; i < 3; i++) {
-          const current = this.memory.text(path);
-          const base = this.memory.version(path);
-          let next: string;
-          if (current === undefined) {
-            if (says === undefined || scope === undefined || status === undefined) {
-              return err(`还没有 ${path}：新建要给 says、scope、status`);
-            }
-            next = `${withHead('', { says, scope, status })}\n${section}`;
-          } else {
-            next = `${current.replace(/\n*$/, '\n')}\n${section}`;
-          }
-          const { conflicts } = await this.memory.commit({ kind: 'note', session: loopId }, [
-            { path, text: next, base },
-          ]);
-          if (conflicts.length === 0) {
-            return ok(
-              `已记进 只读/记忆/${path}${current !== undefined && (says ?? scope ?? status) !== undefined ? '（已有条目只追加，says、scope、status 没改；要改等结束整理）' : ''}。`,
-            );
-          }
-        }
-        return err('记忆这一项正在被整理反复改动，稍后再记');
-      },
+      ok: true,
+      humanProposedDecision: false,
+      reason:
+        hit.kind !== 'decision'
+          ? `第 ${String(line)} 行是 ${hit.kind} 而非学习者设计决策`
+          : `origin=${hit.origin ?? '未标'}（非 human_proposed）`,
     };
   }
 
-  /** 主对话读学习者记忆的总索引（读写权限表：主对话只读索引）。 */
-  private readMemoryTool(): ToolSpec {
-    return {
-      name: 'read_memory',
-      description:
-        '读学习者记忆的总索引（按人存，各项目共用）：每项认识一行（说的是、范围、现在算哪种），每次学习对话一条经历（项目、标题、时间）。学习者问进度、问学过什么时先读。认识是可修正的起点，不是结论。',
-      input: {},
-      run: () => ok(this.memory.indexText()),
-    };
-  }
-
-  /** 讨论串自己起的标题（照 Claude 项目的讨论串标题）：开头起一个，做的事变了再改。 */
-  private threadTitleTool(sessionId: string): ToolSpec {
-    return {
-      name: 'set_title',
-      description:
-        '给这个对话起标题：几个字、动词开头，说清这里在做什么（学习者在列表里只凭它找回这里）；做的事变了再改。不用跟学习者提。',
-      input: { title: z.string().describe('几个字，用学习者的说法') },
-      run: (a) => this.setTitle(sessionId, a.title as string),
-    };
-  }
-
-  // ───────────── 共用 ─────────────
-
-  /** 页面操作的显示结果在工具返回之后才到、还报了错：记进正本，下一轮附给学习对话。 */
-  async lateApplied(loopId: string, line: number, errors: string[]): Promise<void> {
-    await this.hub.record(loopId, {
-      type: 'page_applied',
-      at: this.iso(),
-      line,
-      errors,
-      late: true,
-    });
-  }
-
-  /** 这次学习还开着、且是标准学习环境开的（页面工具、页面上的操作要它）。 */
-  private async assertActiveLoop(loopId: string): Promise<void> {
-    const opened = await this.hub.opened(loopId);
-    if (opened.kind !== 'loop') throw new BadRequestError('这段对话不是一次学习任务。');
-    // 结束后能重开（W12 §2）：看最后一次结束之后有没有重开过
-    if (threadEnded(await this.hub.records(loopId))) {
-      throw new BadRequestError('这部分已经结束了。');
-    }
-    // 旧版学习页开的（开场时提示词与工具已定死）只看，不再跑
-    if (!isPageLoop(opened.page)) throw new BadRequestError(OLD_LOOP);
-  }
-
-  /** 资料范围的说明，接在工具结果后面。 */
-  private scopeHint(scope: string[]): string {
-    return `\n（只在本项目能读的 ${String(scope.length)} 份资料里查）`;
-  }
-
-  /** 资料清单：每份一行（id、标题、种类、归属、版本、日期、状态、大小、说明），给工具与沙盒目录共用。 */
   async materialLines(ids: string[]): Promise<string[]> {
     const out: string[] = [];
     for (const id of ids) {
@@ -2296,35 +2048,34 @@ export class Studium {
         bytes === 0 ? '正文尚无内容' : `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
       const guide = (await this.o.materials.guide(id))?.replace(/\s+/g, ' ').trim();
       out.push(
-        `- ${id}｜${s.title}｜${s.kind}｜${owner}${s.learned === undefined ? '' : s.learned.channel === '对话记录' ? '·学过的（对话记录：了解学习者用，AI 讲的不作讲解依据）' : `·学过的（${s.learned.channel}）`}｜版本 ${s.version || '—'}｜${s.fetchedAt.slice(0, 10)}｜${s.status}${s.status === '处理中' ? '（正文可能尚未齐全）' : ''}${s.classify !== undefined ? '｜类别与归属待判' : ''}${s.problems !== undefined ? `｜有问题：${s.problems.join('；')}` : ''}｜${size}${guide !== undefined && guide !== '' ? `｜说明：${guide.length > 300 ? `${guide.slice(0, 300)}…` : guide}` : ''}`,
+        `- ${id}｜${s.title}｜${s.kind}｜${owner}${s.learned === undefined ? '' : s.learned.channel === '对话记录' ? '·学过的（对话记录：AI 讲的不作讲解依据）' : `·学过的（${s.learned.channel}）`}｜版本 ${s.version || '—'}｜${s.fetchedAt.slice(0, 10)}｜${s.status}${s.status === '处理中' ? '（正文可能尚未齐全）' : ''}${s.classify !== undefined ? '｜类别与归属待判' : ''}${s.problems !== undefined ? `｜有问题：${s.problems.join('；')}` : ''}｜${size}${guide !== undefined && guide !== '' ? `｜说明：${guide.length > 300 ? `${guide.slice(0, 300)}…` : guide}` : ''}`,
       );
     }
     return out;
   }
 
-  /**
-   * 只读查询工具：本项目能读的资料（按归属：本项目的 + 学习者的笔记等）的原文与出处（记录/读写权限.md
-   * 「读资料的范围」）；别的项目的读不到，由程序挡。
-   */
+  private scopeHint(scope: string[]): string {
+    return `\n（只在本项目可读的 ${String(scope.length)} 份资料里检索）`;
+  }
+
   private readTools(sessionId: string): ToolSpec[] {
     const inScope = async (material: string): Promise<string | undefined> => {
       const scope = await this.scopeOf(sessionId);
       return scope.includes(material)
         ? undefined
-        : `本项目读不到这份资料：${material}（只读本项目的与学习者的；别的项目的要用，请学习者把归属改成学习者或加上本项目）`;
+        : `本项目读不到这份资料：${material}（只读本项目的与学习者的；要用其他项目的资料，请学习者调整归属）`;
     };
-    const tools: ToolSpec[] = [];
-    tools.push(
+    return [
       {
         name: 'materials_index',
         description:
-          '不给资料 id：列出本项目能读的资料（本项目导入的 PDF、网页、代码仓库、文档等，加上学习者的笔记、别处的学习记录；每份一行：id、标题、种类、归属、版本、日期、状态、说明）；给资料 id：读这份资料的文件清单（有 说明.md 的排第一）。',
+          '不给资料 id：列出当前会话可读的静态资料清单；给资料 id：列出该份资料的文件清单。',
         input: { material: z.string().optional().describe('资料 id') },
         run: async (a) => {
           const material = a.material as string | undefined;
           if (material === undefined || material === '') {
             const scope = await this.scopeOf(sessionId);
-            if (scope.length === 0) return ok('本项目还没有能用的资料（缺资料依据）');
+            if (scope.length === 0) return ok('当前没有可读的静态资料');
             return ok((await this.materialLines(scope)).join('\n'));
           }
           const bad = await inScope(material);
@@ -2334,13 +2085,10 @@ export class Studium {
       },
       {
         name: 'read_material',
-        description:
-          '读资料里一个文件的原文，每行前印行号；可只读一段。末尾给出引用这段时要附的出处标记。',
+        description: '读资料中某文件的原文（带行号与引用出处标记）。',
         input: {
           material: z.string().describe('资料 id'),
-          file: z
-            .string()
-            .describe('文件清单里的路径，如 p1-200.md、笔记/第一章.md 或 src/main.py'),
+          file: z.string().describe('资料内文件相对路径'),
           from_line: z.number().int().optional(),
           to_line: z.number().int().optional(),
         },
@@ -2358,19 +2106,18 @@ export class Studium {
           const body = r.lines.map((l) => `${String(l.n)}\t${l.text}`).join('\n');
           return ok(
             r.lines.length === 0
-              ? `（这个文件共 ${String(r.total)} 行，没有第 ${String((a.from_line as number | undefined) ?? 1)} 行起的内容）`
-              : `${body}\n\n（引用上面的话时，在那句话后附：${formatCitation({ material, file, from: r.from, to: r.to })}；依据串写 ${material}/${file}:${String(r.from)}，行段按你实际引用的缩小）`,
+              ? `（文件共 ${String(r.total)} 行，无指定起始行后的内容）`
+              : `${body}\n\n（引用时附：${formatCitation({ material, file, from: r.from, to: r.to })}）`,
           );
         },
       },
       {
         name: 'search_materials',
-        description:
-          '检索本项目可读资料原文：空白分隔的词须同时命中同一段。返回文件、行号、片段和出处标记；未命中可换词或读原文核对，不代表资料里没有。',
+        description: '全文检索当前可读静态资料（空白分隔的词须同时命中同一段）。',
         input: {
           query: z.string(),
-          material: z.string().optional().describe('只搜这一份（资料 id）'),
-          limit: z.number().int().optional().describe('最多几条，默认 10'),
+          material: z.string().optional().describe('限定某份资料 id'),
+          limit: z.number().int().optional().describe('最多返回条数，默认 10'),
         },
         run: async (a) => {
           const material = (a.material as string | undefined) || undefined;
@@ -2379,7 +2126,7 @@ export class Studium {
             if (bad !== undefined) return err(bad);
           }
           const scope = await this.scopeOf(sessionId);
-          if (scope.length === 0) return ok('本项目还没有能用的资料（缺资料依据）');
+          if (scope.length === 0) return ok('当前没有可读的静态资料');
           const r = await this.o.sources.search(
             a.query as string,
             material,
@@ -2387,7 +2134,7 @@ export class Studium {
             scope,
           );
           if (r.hits.length === 0) {
-            return ok(`没找到（原文里没有同时含这些词的一段）${this.scopeHint(scope)}`);
+            return ok(`没找到同时含这些词的段落${this.scopeHint(scope)}`);
           }
           const rows = r.hits.map(
             (h) =>
@@ -2398,8 +2145,7 @@ export class Studium {
           );
         },
       },
-    );
-    return tools;
+    ];
   }
 }
 
@@ -2418,15 +2164,28 @@ function formatDuration(ms: number): string {
   return `${String(Math.round(h / 24))} 天`;
 }
 
-/** 开场写“隔了多久”：上次学习到现在。 */
+function mergeWatermarks(base: AckedWatermarks, own: AckedWatermarks): AckedWatermarks {
+  const childRouteWatermarks: Record<string, number> = { ...base.childRouteWatermarks };
+  for (const [cid, wl] of Object.entries(own.childRouteWatermarks)) {
+    childRouteWatermarks[cid] = Math.max(childRouteWatermarks[cid] ?? 0, wl);
+  }
+  const engLogWatermarks: Record<string, number> = { ...base.engLogWatermarks };
+  for (const [did, wl] of Object.entries(own.engLogWatermarks)) {
+    engLogWatermarks[did] = Math.max(engLogWatermarks[did] ?? 0, wl);
+  }
+  return {
+    openingDelivered: base.openingDelivered || own.openingDelivered,
+    globalInstructionsRev: Math.max(base.globalInstructionsRev, own.globalInstructionsRev),
+    projectInstructionsRev: Math.max(base.projectInstructionsRev, own.projectInstructionsRev),
+    assignedProjectNotified: own.assignedProjectNotified ?? base.assignedProjectNotified,
+    childRouteWatermarks,
+    engLogWatermarks,
+  };
+}
+
 function gap(ms: number): string {
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${String(m)} 分钟`;
   const h = Math.round(ms / 3_600_000);
   return h < 48 ? `${String(h)} 小时` : `${String(Math.round(h / 24))} 天`;
-}
-
-/** 结束后整理记忆的学习（W22）：块页面开的学习。 */
-function tidyable(page: SessionOpened['page']): boolean {
-  return isPageLoop(page);
 }

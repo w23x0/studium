@@ -162,7 +162,10 @@ export class Learned {
     const hub = this.o.hub();
     const loops = hub
       .listSessions()
-      .filter((s) => s.kind === 'loop' && (project === undefined || s.parent === project));
+      .filter(
+        (s) =>
+          s.kind === 'loop' && (project === undefined || (s.projectId ?? s.parent) === project),
+      );
     const out: Learning[] = [];
     for (const s of loops) {
       const ended = threadEnd(await hub.records(s.sessionId));

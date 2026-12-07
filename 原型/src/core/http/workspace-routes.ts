@@ -1,4 +1,4 @@
-// 原件只读与对话全文检索。由 server.ts 完成口令验证后调用；不读取思考、工具结果或记忆。
+// 原件只读与对话全文检索。由 server.ts 完成口令验证后调用；不读取思考、工具结果或记忆内部日志。
 import { createReadStream } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -19,7 +19,6 @@ import { NotFoundError, type Hub } from '../hub.ts';
 import { isNotFound } from '../log/session-log.ts';
 import type { SidebarStore } from '../sidebar.ts';
 import { BadRequestError, type Studium } from '../studium.ts';
-import { currentPageText, normalizePageText } from '../page/search-text.ts';
 
 interface WorkspaceDeps {
   hub: Hub;
@@ -58,7 +57,6 @@ export async function workspaceRoute(
   if (rawMaterial === undefined || (action !== 'originals' && action !== 'original')) return false;
   const projectId = inProject && parts[2] !== undefined ? decode(parts[2]) : undefined;
   const material = decode(rawMaterial);
-  // 全局资料搜索与原件浏览面向同一位已登录学习者；项目接口仍保留原来的归属限制。
   const { source, directory } =
     projectId !== undefined
       ? await deps.studium.originalMaterial(projectId, material)
@@ -119,7 +117,6 @@ async function originalFiles(
       a.name.localeCompare(b.name),
     );
     for (const entry of entries) {
-      // 原件只列真实文件/目录，不沿导入文件夹中的符号链接读到其他资料。
       if (!entry.isFile() && !entry.isDirectory()) continue;
       const path = await realpath(join(directory, entry.name));
       if (!inside(root, path)) continue;
@@ -157,7 +154,6 @@ function fileType(file: string): Pick<MaterialOriginalFile, 'mediaType' | 'previ
     '.bmp': 'image/bmp',
   };
   if (images[extension] !== undefined) return { mediaType: images[extension], preview: 'image' };
-  // HTML / SVG 和代码都按纯文字返回，防止在应用源下执行上传的内容。
   if (
     /\.(?:md|mdx|txt|text|csv|tsv|json|jsonl|xml|html?|svg|css|[cm]?js|jsx|ts|tsx|py|c|h|cpp|hpp|rs|go|java|sh|bash|sql|yaml|yml|toml|ini|cfg|log|srt|vtt|tex)$/i.test(
       file,
@@ -232,7 +228,6 @@ async function serveOriginal(
   try {
     await pipeline(createReadStream(path, range ?? {}), res);
   } catch (error) {
-    // 浏览器切换原件或 PDF 阅读器取消某段请求会主动断开，不把正常离开记成服务错误。
     if ((error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE') return;
     throw error;
   }
@@ -254,7 +249,6 @@ function byteRange(
   return { start, end };
 }
 
-/** 与现行发话视图一致：编辑替换原话，学习者重发后撤掉旧回答。 */
 function visibleMessages(records: NumberedRecord[]): WorkspaceMessage[] {
   const edits = new Map<number, string>();
   const hidden: { from: number; to: number }[] = [];
@@ -301,26 +295,46 @@ async function visibleSessions(deps: WorkspaceDeps): Promise<WorkspaceLocation[]
       if (hidden.has(current.sessionId) || deps.hub.isDeleted(current.sessionId)) return undefined;
       if (current.kind === 'main') return current.sessionId;
       seen.add(current.sessionId);
-      current = current.parent === undefined ? undefined : all.get(current.parent);
+      const nextId: string | undefined = current.projectId ?? current.parent;
+      current = nextId === undefined ? undefined : all.get(nextId);
     }
     return undefined;
   };
   return sessions.flatMap((session) => {
     if (session.kind !== 'main' && session.kind !== 'loop') return [];
+    if (hidden.has(session.sessionId) || deps.hub.isDeleted(session.sessionId)) return [];
     const projectId = projectOf(session);
-    const projectTitle = projectId === undefined ? undefined : projects.get(projectId);
-    if (projectId === undefined || projectTitle === undefined) return [];
-    return [
-      {
-        projectId,
-        projectTitle,
-        sessionId: session.sessionId,
-        sessionTitle:
-          session.kind === 'main'
-            ? projectTitle
-            : (sidebar.titles[session.sessionId] ?? session.title),
-      },
-    ];
+    if (projectId !== undefined) {
+      const projectTitle = projects.get(projectId);
+      if (projectTitle === undefined) return [];
+      return [
+        {
+          projectId,
+          projectTitle,
+          sessionId: session.sessionId,
+          sessionTitle:
+            session.kind === 'main'
+              ? `${projectTitle}（历史主对话）`
+              : (sidebar.titles[session.sessionId] ?? session.title),
+        },
+      ];
+    }
+    // 未归项目的随手快问串
+    if (
+      session.kind === 'loop' &&
+      session.projectId === undefined &&
+      session.parent === undefined
+    ) {
+      return [
+        {
+          projectId: '',
+          projectTitle: '随手快问',
+          sessionId: session.sessionId,
+          sessionTitle: sidebar.titles[session.sessionId] ?? session.title,
+        },
+      ];
+    }
+    return [];
   });
 }
 
@@ -337,14 +351,12 @@ async function searchWorkspace(
 ): Promise<WorkspaceSearchResponse> {
   const query = (params.get('q') ?? '').trim();
   if (query.length > 300) throw new BadRequestError('检索词最多 300 个字。');
-  const source = params.get('source') ?? 'messages';
-  if (source !== 'page' && source !== 'messages') throw new BadRequestError('检索范围不正确。');
-  if (query === '') return { query, source, hits: [], total: 0 };
+  if (query === '') return { query, source: 'messages', hits: [], total: 0 };
   const project = params.get('project');
   const locations = (await visibleSessions(deps)).filter(
-    (location) => project === null || location.projectId === project,
+    (location) => project === null || project === '' || location.projectId === project,
   );
-  const needle = (source === 'page' ? normalizePageText(query) : query).toLocaleLowerCase();
+  const needle = query.toLocaleLowerCase();
   const hits: WorkspaceSearchHit[] = [];
   let total = 0;
   const keep = (hit: WorkspaceSearchHit) => {
@@ -355,24 +367,6 @@ async function searchWorkspace(
   };
   for (const location of locations) {
     const records = await deps.hub.records(location.sessionId);
-    if (source === 'page') {
-      for (const page of await currentPageText(
-        deps.studium.screenStore,
-        location.sessionId,
-        records,
-      )) {
-        if (!page.text.toLocaleLowerCase().includes(needle)) continue;
-        keep({
-          ...location,
-          kind: 'page',
-          line: page.line,
-          at: page.at,
-          snippet: snippet(page.text, needle),
-          target: { path: page.path, text: normalizePageText(query) },
-        });
-      }
-      continue;
-    }
     const messages = visibleMessages(records);
     for (const [index, message] of messages.entries()) {
       if (!message.text.toLocaleLowerCase().includes(needle)) continue;
@@ -390,7 +384,7 @@ async function searchWorkspace(
       });
     }
   }
-  return { query, source, hits, total };
+  return { query, source: 'messages', hits, total };
 }
 
 async function workspaceExcerpt(

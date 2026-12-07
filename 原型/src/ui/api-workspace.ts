@@ -14,7 +14,7 @@ export const workspaceApi = {
     q: string,
     project?: string,
     signal?: AbortSignal,
-    source: WorkspaceSearchSource = 'page',
+    source: WorkspaceSearchSource = 'messages',
   ) =>
     call<WorkspaceSearchResponse>(`/workspace/search?${qs({ q, project, source })}`, {
       ...(signal !== undefined ? { signal } : {}),
@@ -34,7 +34,6 @@ export const workspaceApi = {
         download: download ? 1 : undefined,
       })}`,
     ),
-  /** 与全局资料正文搜索同范围，不依赖当前打开的项目。 */
   globalOriginals: (material: string, signal?: AbortSignal) =>
     call<Omit<MaterialOriginalsResponse, 'projectId'>>(
       `/materials/${encodeURIComponent(material)}/originals`,

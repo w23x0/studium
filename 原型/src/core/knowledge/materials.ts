@@ -143,6 +143,14 @@ export class Materials {
     return src.owner.kind === 'learner' || src.owner.projects.includes(mainId);
   }
 
+  /** 学习者全局共享的资料（供未归属项目的随手快问串读取）。 */
+  async ofLearner(): Promise<MaterialSource[]> {
+    return [...(await this.scan()).values()]
+      .map((e) => e.src)
+      .filter((s) => s.removed === undefined && s.owner.kind === 'learner')
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
   /**
    * 本项目能读的资料（含处理中、失败的），按 id：归学习者的全部 + 归属里有这个项目的；删掉的不算。
    * 沙盒只读区、读资料的工具、出处核对、定位都从这里算（记录/资料.md「存在一处、按归属读」）。

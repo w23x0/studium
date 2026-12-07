@@ -1,61 +1,84 @@
-// 正本记录 → 界面上的消息列表与对话状态。纯函数。
-// 学习者看到的程序文字一律日常话：程序事实（给模型看的）不显示。主对话走这里，学习对话走竖流学习页。
-// 模型用了什么工具、别的对话发来的话（学习者看不到）都不显示。
-// 一个讨论串在主对话里只有一张卡片，标题与状态跟着它现在的样子（W12 §4.1）。
-import type { NumberedRecord } from '../shared/records.ts';
+// 正本记录（含热分叉继承前缀） → 界面单栏时间线消息列表。纯函数。
+import type { LineageView } from '../shared/protocol.ts';
+import type { MessageImage } from '../shared/protocol-images.ts';
+import type { MessageQuote, NumberedRecord, SnapshotImage } from '../shared/records.ts';
 import type { ThreadGroup } from '../shared/threads.ts';
+import { processGroups, type ProcessGroup } from './process-model.ts';
 import { WT } from './wording-tools.ts';
+
+export interface InstructionsChangeCard {
+  line: number;
+  scope: 'global' | 'project';
+  rev: number;
+  prevText: string;
+  text: string;
+  undone: boolean;
+}
 
 export interface UiMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
-  /** 这条消息起始的正本行号。 */
+  /** 物理行号（热分叉继承消息为母串行号）。 */
   line: number;
-  /** 什么时候说的（鼠标移上去时左下角显示，W12 §4.2）。 */
+  /** 物理所属会话 id（热分叉继承消息指向母串）。 */
+  sessionId?: string;
+  inherited?: true;
   at?: string;
-  /** 改过（学习者停下后改的那句、主对话改了自己上一条）：显示的是改后的。 */
   edited?: true;
-  /** 主对话对这句回了一个表情（W12 §3.2）。 */
   reaction?: string;
-  /** 学习者停下之后能改这一句、重新生成（W12 §4.4）。 */
   editable?: true;
-  /** 讨论串卡片（W12 §4.1）：点开去那边；标题与状态现取。 */
+  quotes?: MessageQuote[];
+  images?: MessageImage[];
+  process?: ProcessGroup;
   card?: { sessionId: string; title: string; group?: ThreadGroup };
+  instructionsCard?: InstructionsChangeCard;
+  routeNote?: string;
+  forkDivider?: { parentSessionId: string; parentTitle: string; line: number };
   failed?: boolean;
 }
 
 export interface UiContext {
-  /** 模型这一轮还在跑：没有流式文字时也放一条“正在回答”的占位。 */
+  sessionId?: string;
+  inherited?: NumberedRecord[];
+  lineage?: LineageView;
   running?: boolean;
-  /** 会话名（回到某个对话的入口用）。 */
+  thinking?: string;
   titleOf?: (sessionId: string) => string | undefined;
-  /** 讨论串现在的标题与状态（卡片用；删掉的给空，卡片就不显示）。 */
   statusOf?: (sessionId: string) => { title: string; group: ThreadGroup } | undefined;
 }
 
-/**
- * 学习者改过的那句（W12 §4.4）：被改的行 → 改后的文字；改前那句之后、改的那一行之前的回答不再显示。
- * 主对话改了自己上一条：被改的行 → 改后的文字。
- */
-function editsOf(records: NumberedRecord[]): {
-  text: Map<number, string>;
-  hidden: Set<number>;
+function rowKey(sessionId: string | undefined, line: number): string {
+  return `${sessionId ?? ''}:${String(line)}`;
+}
+
+function editsOf(
+  records: readonly NumberedRecord[],
+  defaultSessionId?: string,
+): {
+  text: Map<string, string>;
+  hidden: Set<string>;
 } {
-  const text = new Map<number, string>();
-  const hidden = new Set<number>();
-  for (const { line, record: r } of records) {
+  const text = new Map<string, string>();
+  const hidden = new Set<string>();
+  for (const { line, record: r, originSessionId } of records) {
     if (r.type !== 'message_edited') continue;
-    text.set(r.line, r.text);
+    const sid = originSessionId ?? defaultSessionId;
+    text.set(rowKey(sid, r.line), r.text);
     if (r.by === 'learner') {
-      for (const x of records) if (x.line > r.line && x.line < line) hidden.add(x.line);
+      for (const x of records) {
+        if ((x.originSessionId ?? defaultSessionId) !== sid) continue;
+        if (x.line > r.line && x.line < line) hidden.add(rowKey(sid, x.line));
+      }
     }
   }
   return { text, hidden };
 }
 
-/** 学习者最后那句能不能改（W12 §4.4）：停下了、之后没有完整的回答、也没在跑。 */
-export function lastEditable(records: NumberedRecord[], running: boolean): number | undefined {
+export function lastEditable(
+  records: readonly NumberedRecord[],
+  running: boolean,
+): number | undefined {
   if (running) return undefined;
   let lastUser: number | undefined;
   let stopped = false;
@@ -66,16 +89,242 @@ export function lastEditable(records: NumberedRecord[], running: boolean): numbe
       stopped = false;
       answered = false;
     } else if (r.type === 'turn_stopped') {
-      // 停之前写的半截不算答完（和核心 editLast 的判断一致）
       stopped = true;
       answered = false;
-    } else if (
-      (r.type === 'assistant_message' || (r.type === 'page_ops' && r.by === 'model')) &&
-      !stopped
-    )
+    } else if (r.type === 'assistant_message' && !stopped) {
       answered = true;
+    }
   }
   return lastUser !== undefined && stopped && !answered ? lastUser : undefined;
+}
+
+/** 将 Markdown 正文里引用的工作区相对图片路径替换为按轮固化的快照地址 `/snapshots/<sha256>.<ext>`。 */
+export function applySnapshotPaths(markdown: string, snapshots?: readonly SnapshotImage[]): string {
+  if (snapshots === undefined || snapshots.length === 0) return markdown;
+  const byPath = new Map(snapshots.map((s) => [s.path, `/snapshots/${s.sha256}${s.ext}`]));
+  return markdown.replace(
+    /!\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)/g,
+    (full, alt: string, rawPath: string, titlePart: string | undefined) => {
+      const target = byPath.get(rawPath.trim());
+      if (target === undefined) return full;
+      return `![${alt}](${target}${titlePart ?? ''})`;
+    },
+  );
+}
+
+function renderRecordSegment(
+  records: readonly NumberedRecord[],
+  opts: {
+    prefix: string;
+    inherited: boolean;
+    defaultSessionId?: string;
+    running: boolean;
+    titleOf?: (sessionId: string) => string | undefined;
+    statusOf?: (sessionId: string) => { title: string; group: ThreadGroup } | undefined;
+  },
+): { messages: UiMessage[]; trailingProcess?: ProcessGroup } {
+  const out: UiMessage[] = [];
+  const reactions = new Map<string, string>();
+  const undoneInstructionKeys = new Set<string>();
+  for (const { record: r, originSessionId } of records) {
+    const sid = originSessionId ?? opts.defaultSessionId;
+    if (r.type === 'message_reaction') reactions.set(rowKey(sid, r.line), r.emoji);
+    if (r.type === 'instructions_updated' && r.undone === true) {
+      if (r.undoneLine !== undefined) {
+        undoneInstructionKeys.add(rowKey(sid, r.undoneLine));
+      } else {
+        undoneInstructionKeys.add(`${sid ?? ''}:${r.scope}:${String(r.learnerLine)}`);
+      }
+    }
+  }
+  const edits = editsOf(records, opts.defaultSessionId);
+  const editable = opts.inherited ? undefined : lastEditable(records, opts.running);
+
+  // 按物理会话分段提取过程组，避免多级分叉（A→B→C）不同会话行号比较串台，也跳过中途停止轮次遗留的孤立过程组
+  const procBySession = new Map<string, { groups: ProcessGroup[]; idx: number; minLine: number }>();
+  const segBySession = new Map<string, NumberedRecord[]>();
+  for (const row of records) {
+    const sid = row.originSessionId ?? opts.defaultSessionId ?? '';
+    const arr = segBySession.get(sid) ?? [];
+    arr.push(row);
+    segBySession.set(sid, arr);
+  }
+  for (const [sid, seg] of segBySession) {
+    procBySession.set(sid, { groups: processGroups(seg), idx: 0, minLine: 0 });
+  }
+
+  const takeProcessForReply = (sid: string, replyLine: number): ProcessGroup | undefined => {
+    const state = procBySession.get(sid);
+    if (state === undefined) return undefined;
+    while (state.idx < state.groups.length) {
+      const g = state.groups[state.idx];
+      if (g === undefined || g.line > replyLine) break;
+      if (g.endLine <= state.minLine) {
+        state.idx++;
+        continue;
+      }
+      state.idx++;
+      state.minLine = replyLine;
+      return g;
+    }
+    state.minLine = Math.max(state.minLine, replyLine);
+    return undefined;
+  };
+
+  const advanceTurnBoundary = (sid: string, line: number) => {
+    const state = procBySession.get(sid);
+    if (state !== undefined) state.minLine = Math.max(state.minLine, line);
+  };
+
+  let canMergeAssistant = false;
+  const carded = new Set<string>();
+  for (const { line, record: r, originSessionId } of records) {
+    const rowSession = originSessionId ?? opts.defaultSessionId;
+    const key = rowKey(rowSession, line);
+    if (edits.hidden.has(key)) continue;
+    const sidKey = rowSession ?? '';
+    const id = `${opts.prefix}${rowSession !== undefined ? `${rowSession}-` : ''}l${String(line)}`;
+
+    switch (r.type) {
+      case 'user_message':
+        canMergeAssistant = false;
+        out.push({
+          id,
+          role: 'user',
+          text: edits.text.get(key) ?? r.text,
+          line,
+          ...(rowSession !== undefined ? { sessionId: rowSession } : {}),
+          ...(opts.inherited ? { inherited: true as const } : {}),
+          at: r.at,
+          ...(edits.text.has(key) ? { edited: true as const } : {}),
+          ...(reactions.has(key) ? { reaction: reactions.get(key) ?? '' } : {}),
+          ...(editable === line ? { editable: true as const } : {}),
+          ...(r.quotes !== undefined && r.quotes.length > 0 ? { quotes: r.quotes } : {}),
+          ...(r.images !== undefined && r.images.length > 0 ? { images: r.images } : {}),
+        });
+        break;
+      case 'turn_context':
+      case 'context_used':
+        canMergeAssistant = false;
+        break;
+      case 'assistant_message':
+      case 'turn_failed': {
+        const rawText =
+          r.type === 'assistant_message'
+            ? applySnapshotPaths(edits.text.get(key) ?? r.text, r.snapshots)
+            : r.notice !== undefined
+              ? `（这次回复没完成：${r.notice}；可以再发一次）`
+              : '（这次回复没完成，可以再发一次）';
+        const prev = out.at(-1);
+        if (
+          canMergeAssistant &&
+          r.type === 'assistant_message' &&
+          prev?.role === 'assistant' &&
+          prev.failed !== true &&
+          prev.inherited === (opts.inherited ? true : undefined) &&
+          prev.sessionId === rowSession
+        ) {
+          prev.text += `\n\n${rawText}`;
+          prev.line = line;
+          advanceTurnBoundary(sidKey, line);
+        } else {
+          const proc =
+            r.type === 'assistant_message' ? takeProcessForReply(sidKey, line) : undefined;
+          if (r.type === 'turn_failed') advanceTurnBoundary(sidKey, line);
+          out.push({
+            id,
+            role: 'assistant',
+            text: rawText,
+            line,
+            ...(rowSession !== undefined ? { sessionId: rowSession } : {}),
+            ...(opts.inherited ? { inherited: true as const } : {}),
+            at: r.at,
+            ...(edits.text.has(key) ? { edited: true as const } : {}),
+            ...(proc !== undefined ? { process: proc } : {}),
+          });
+        }
+        if (r.type === 'turn_failed') {
+          const last = out.at(-1);
+          if (last !== undefined) last.failed = true;
+          canMergeAssistant = false;
+        } else {
+          canMergeAssistant = true;
+        }
+        break;
+      }
+      case 'instructions_updated': {
+        if (r.undone === true) break;
+        const isUndone =
+          undoneInstructionKeys.has(key) ||
+          undoneInstructionKeys.has(`${sidKey}:${r.scope}:${String(r.learnerLine)}`);
+        out.push({
+          id,
+          role: 'system',
+          text: r.scope === 'global' ? '已更新全局个人说明' : '已更新本项目说明',
+          line,
+          ...(rowSession !== undefined ? { sessionId: rowSession } : {}),
+          instructionsCard: {
+            line,
+            scope: r.scope,
+            rev: r.rev,
+            prevText: r.prevText,
+            text: r.text,
+            undone: isUndone,
+          },
+        });
+        break;
+      }
+      case 'route_note':
+        out.push({
+          id,
+          role: 'system',
+          text: r.text,
+          line,
+          routeNote: r.text,
+        });
+        break;
+      case 'task_opened': {
+        if (carded.has(r.sessionId)) break;
+        carded.add(r.sessionId);
+        const status = opts.statusOf?.(r.sessionId);
+        if (opts.statusOf !== undefined && status === undefined) break;
+        const title = status?.title ?? opts.titleOf?.(r.sessionId) ?? r.title;
+        out.push({
+          id,
+          role: 'system',
+          text: title,
+          line,
+          card: {
+            sessionId: r.sessionId,
+            title,
+            ...(status !== undefined ? { group: status.group } : {}),
+          },
+        });
+        break;
+      }
+      case 'turn_stopped':
+        canMergeAssistant = false;
+        advanceTurnBoundary(sidKey, line);
+        out.push({ id, role: 'system', text: WT.stopped, line });
+        break;
+      default:
+        break;
+    }
+  }
+  const ownProcState = procBySession.get(opts.defaultSessionId ?? '');
+  let trailingProcess: ProcessGroup | undefined;
+  if (ownProcState !== undefined) {
+    while (ownProcState.idx < ownProcState.groups.length) {
+      const g = ownProcState.groups[ownProcState.idx++];
+      if (g !== undefined && g.endLine > ownProcState.minLine) {
+        trailingProcess = g;
+      }
+    }
+  }
+  return {
+    messages: out,
+    ...(trailingProcess !== undefined ? { trailingProcess } : {}),
+  };
 }
 
 export function toUiMessages(
@@ -84,87 +333,48 @@ export function toUiMessages(
   ctx: UiContext = {},
 ): UiMessage[] {
   const out: UiMessage[] = [];
-  const push = (m: UiMessage) => out.push(m);
-  const reactions = new Map<number, string>();
-  for (const { record: r } of records) {
-    if (r.type === 'message_reaction') reactions.set(r.line, r.emoji);
-  }
-  const edits = editsOf(records);
-  const editable = lastEditable(records, ctx.running === true);
-  /** 已经放过卡片的讨论串：一条讨论串在主对话里只有一张卡片（W12 §4.1）。 */
-  const carded = new Set<string>();
-  const card = (line: number, sessionId: string, fallback: string) => {
-    if (carded.has(sessionId)) return;
-    carded.add(sessionId);
-    const status = ctx.statusOf?.(sessionId);
-    // 删掉的讨论串、旧种类（列表里没有）不放卡片
-    if (ctx.statusOf !== undefined && status === undefined) return;
-    const title = status?.title ?? ctx.titleOf?.(sessionId) ?? fallback;
-    push({
-      id: `l${String(line)}`,
-      role: 'system',
-      text: title,
-      line,
-      card: { sessionId, title, ...(status !== undefined ? { group: status.group } : {}) },
+  if (ctx.inherited !== undefined && ctx.inherited.length > 0) {
+    const inh = renderRecordSegment(ctx.inherited, {
+      prefix: 'inh-',
+      inherited: true,
+      running: false,
+      ...(ctx.titleOf !== undefined ? { titleOf: ctx.titleOf } : {}),
+      ...(ctx.statusOf !== undefined ? { statusOf: ctx.statusOf } : {}),
     });
-  };
-  for (const { line, record: r } of records) {
-    const id = `l${String(line)}`;
-    if (edits.hidden.has(line)) continue;
-    switch (r.type) {
-      case 'user_message':
-        push({
-          id,
-          role: 'user',
-          text: edits.text.get(line) ?? r.text,
-          line,
-          at: r.at,
-          ...(edits.text.has(line) ? { edited: true as const } : {}),
-          ...(reactions.has(line) ? { reaction: reactions.get(line) ?? '' } : {}),
-          ...(editable === line ? { editable: true as const } : {}),
-        });
-        break;
-      case 'assistant_message':
-      case 'turn_failed': {
-        const text =
-          r.type === 'assistant_message'
-            ? (edits.text.get(line) ?? r.text)
-            : r.notice !== undefined
-              ? `（这次回复没完成：${r.notice}；可以再发一次）`
-              : '（这次回复没完成，可以再发一次）';
-        const prev = out.at(-1);
-        // 同一轮里的多段助手文字合成一条显示
-        if (prev?.role === 'assistant' && prev.failed !== true) {
-          prev.text += `\n\n${text}`;
-        } else {
-          push({
-            id,
-            role: 'assistant',
-            text,
-            line,
-            at: r.at,
-            ...(edits.text.has(line) ? { edited: true as const } : {}),
-          });
-        }
-        if (r.type === 'turn_failed') {
-          const last = out.at(-1);
-          if (last) last.failed = true;
-        }
-        break;
-      }
-      case 'task_opened':
-        card(line, r.sessionId, r.title);
-        break;
-      case 'turn_stopped':
-        push({ id, role: 'system', text: WT.stopped, line });
-        break;
-      default:
-        // 诊断记录、工具调用、原始消息等是给模型与审计用的，不显示
-        break;
+    out.push(...inh.messages);
+    if (ctx.lineage?.kind === 'fork') {
+      out.push({
+        id: 'fork-divider',
+        role: 'system',
+        text: `从「${ctx.lineage.parentTitle}」L${String(ctx.lineage.line)} 分叉`,
+        line: 0,
+        forkDivider: {
+          parentSessionId: ctx.lineage.parentSessionId,
+          parentTitle: ctx.lineage.parentTitle,
+          line: ctx.lineage.line,
+        },
+      });
     }
   }
+
+  const own = renderRecordSegment(records, {
+    prefix: '',
+    inherited: false,
+    ...(ctx.sessionId !== undefined ? { defaultSessionId: ctx.sessionId } : {}),
+    running: ctx.running === true,
+    ...(ctx.titleOf !== undefined ? { titleOf: ctx.titleOf } : {}),
+    ...(ctx.statusOf !== undefined ? { statusOf: ctx.statusOf } : {}),
+  });
+  out.push(...own.messages);
+
   if (draft !== '' || ctx.running === true) {
-    out.push({ id: 'draft', role: 'assistant', text: draft, line: 0 });
+    out.push({
+      id: 'draft',
+      role: 'assistant',
+      text: draft,
+      line: 0,
+      ...(own.trailingProcess !== undefined ? { process: own.trailingProcess } : {}),
+    });
   }
   return out;
 }

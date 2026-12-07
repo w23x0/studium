@@ -1,18 +1,20 @@
-// 驱动工具的 HTTP 客户端：一个 Studium 核心（正式服务或副本）上的全部动作。命令行（scripts/drive.ts）用它，
-// 以后要包成 MCP 也直接包这一层。接口与类型：界面那套在 src/shared/protocol.ts，驱动多出来的在 protocol-drive.ts。
+// 驱动工具的 HTTP 客户端（说明见 原型/驱动.md）。
 import type {
   ConversationModelSettings,
   EngineSettings,
   ModelSelection,
 } from '../../src/shared/model-settings.ts';
 import type {
-  DrivePageResponse,
+  DriveTidyResponse,
   DriveTranscriptResponse,
   DriveWaitResponse,
 } from '../../src/shared/protocol-drive.ts';
 import type {
+  CreateThreadRequest,
+  CreateThreadResponse,
   ListProjectsResponse,
   ListSessionsResponse,
+  ProjectHomeResponse,
   ProjectResponse,
   RecordsResponse,
   SessionSummary,
@@ -28,7 +30,6 @@ export class DriveError extends Error {
   }
 }
 
-/** 一次等待请求最多等多久（核心那边也封顶 240 秒）；更久的分几次。 */
 const WAIT_CHUNK_MS = 200_000;
 
 export class Client {
@@ -37,7 +38,6 @@ export class Client {
     private readonly token: string,
   ) {}
 
-  /** 核心在不在、口令对不对。 */
   async ping(): Promise<boolean> {
     try {
       await this.call('GET', '/auth');
@@ -48,8 +48,6 @@ export class Client {
     }
   }
 
-  // ── 项目与会话 ──
-
   async projects(): Promise<ListProjectsResponse['projects']> {
     return (await this.call<ListProjectsResponse>('GET', '/projects')).projects;
   }
@@ -57,6 +55,26 @@ export class Client {
   async createProject(title?: string): Promise<string> {
     const body = title !== undefined ? { title } : {};
     return (await this.call<ProjectResponse>('POST', '/projects', body)).mainSessionId;
+  }
+
+  async projectHome(projectId: string): Promise<ProjectHomeResponse> {
+    return this.call<ProjectHomeResponse>('GET', `/projects/${e(projectId)}/home`);
+  }
+
+  async createThread(req: CreateThreadRequest): Promise<SessionSummary> {
+    return (await this.call<CreateThreadResponse>('POST', '/threads', req)).session;
+  }
+
+  async assignThread(sessionId: string, projectId: string): Promise<SessionSummary> {
+    return (
+      await this.call<{ session: SessionSummary }>('POST', `/sessions/${e(sessionId)}/assign`, {
+        projectId,
+      })
+    ).session;
+  }
+
+  async tidy(sessionId: string): Promise<DriveTidyResponse> {
+    return this.call<DriveTidyResponse>('POST', `/sessions/${e(sessionId)}/tidy`, {});
   }
 
   async sessions(): Promise<SessionSummary[]> {
@@ -70,13 +88,6 @@ export class Client {
   async transcript(id: string, from = 1): Promise<DriveTranscriptResponse> {
     return this.call('GET', `/sessions/${e(id)}/transcript?from=${String(from)}`);
   }
-
-  async page(id: string, line?: number): Promise<DrivePageResponse> {
-    const q = line !== undefined ? `?line=${String(line)}` : '';
-    return this.call('GET', `/sessions/${e(id)}/page-content${q}`);
-  }
-
-  // ── 动作（同界面） ──
 
   async say(id: string, text: string, quotes?: MessageQuote[]): Promise<void> {
     await this.call('POST', `/sessions/${e(id)}/messages`, {
@@ -93,20 +104,9 @@ export class Client {
     await this.call('POST', `/sessions/${e(id)}/edit`, { text });
   }
 
-  async end(id: string): Promise<void> {
-    await this.call('POST', `/sessions/${e(id)}/end`, {});
-  }
-
   async remove(id: string): Promise<void> {
     await this.call('POST', `/sessions/${e(id)}/delete`, {});
   }
-
-  /** 学习者在页面组件上的操作（同底座里 window.studium 发的）。 */
-  async act(id: string, component: string, text: string): Promise<void> {
-    await this.call('POST', `/sessions/${e(id)}/screens/action`, { component, text });
-  }
-
-  // ── 模型 ──
 
   async settings(): Promise<EngineSettings> {
     return this.call('GET', '/settings/models');
@@ -124,11 +124,8 @@ export class Client {
     });
   }
 
-  // ── 等待 ──
-
-  /** 等项目安静（所有对话停下、没有在传的话；tidy = 连记忆整理一起等）。timeoutMs 可以超过单次请求上限。 */
   async wait(
-    project: string,
+    projectOrQuick: string,
     o: { timeoutMs: number; settleMs?: number; tidy?: boolean },
   ): Promise<DriveWaitResponse> {
     const t0 = Date.now();
@@ -137,27 +134,31 @@ export class Client {
       const q = new URLSearchParams({ timeout: String(Math.min(left, WAIT_CHUNK_MS)) });
       if (o.settleMs !== undefined) q.set('settle', String(o.settleMs));
       if (o.tidy === true) q.set('tidy', '1');
-      const r = await this.call<DriveWaitResponse>('GET', `/projects/${e(project)}/wait?${q}`);
+      const r = await this.call<DriveWaitResponse>(
+        'GET',
+        `/projects/${e(projectOrQuick)}/wait?${q.toString()}`,
+      );
       if (r.idle || Date.now() - t0 >= o.timeoutMs) return { ...r, waitedMs: Date.now() - t0 };
     }
   }
 
-  /** 会话所在项目的主对话 id。 */
+  /** 会话所属项目 id；未归属项目的随手快问串返回 `_quick`。 */
   async projectOf(id: string): Promise<string> {
     const all = await this.sessions();
     const byId = new Map(all.map((s) => [s.sessionId, s]));
     let cur = byId.get(id);
     if (cur === undefined) throw new DriveError(`没有这个会话（或已删）：${id}`);
-    for (let i = 0; i < 8 && cur.parent !== undefined; i++) {
-      const up = byId.get(cur.parent);
+    for (let i = 0; i < 8; i++) {
+      if (cur.kind === 'main') return cur.sessionId;
+      const next = cur.projectId ?? cur.parent;
+      if (next === undefined) return '_quick';
+      const up = byId.get(next);
       if (up === undefined) break;
       cur = up;
     }
-    if (cur.kind !== 'main') throw new DriveError(`${id} 没挂在项目下`);
-    return cur.sessionId;
+    return cur.kind === 'main' ? cur.sessionId : '_quick';
   }
 
-  /** 按 id 前缀、末尾的随机串或标题找会话（唯一才算）。 */
   async resolve(ref: string): Promise<SessionSummary> {
     const all = await this.sessions();
     const exact = all.find((s) => s.sessionId === ref);
@@ -172,19 +173,14 @@ export class Client {
     );
   }
 
-  /** 页面地址（带口令，浏览器打开就进这个对话）。 */
   uiUrl(project: string, session: string): string {
+    if (project === '_quick') {
+      return `${this.url}/?token=${encodeURIComponent(this.token)}#/c/${e(session)}`;
+    }
+    if (project === session) {
+      return `${this.url}/?token=${encodeURIComponent(this.token)}#/p/${e(project)}`;
+    }
     return `${this.url}/?token=${encodeURIComponent(this.token)}#/p/${e(project)}/c/${e(session)}`;
-  }
-
-  /** SSE 事件流（/api/events）。 */
-  async events(signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
-    const res = await fetch(`${this.url}/api/events`, {
-      headers: { authorization: `Bearer ${this.token}` },
-      signal,
-    });
-    if (!res.ok || res.body === null) throw new DriveError(`事件流打不开：${String(res.status)}`);
-    return res.body;
   }
 
   private async call<T = unknown>(method: string, path: string, body?: object): Promise<T> {
@@ -209,7 +205,7 @@ export class Client {
       try {
         msg = (JSON.parse(text) as { error?: string }).error ?? text;
       } catch {
-        // 不是 JSON 的报错（代理页等）：原样给出
+        // 保留原始文本
       }
       throw new DriveError(`${method} ${path} → ${String(res.status)}：${msg}`, res.status);
     }

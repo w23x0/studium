@@ -117,10 +117,38 @@ export function canDescend(sb: SandboxSpec, abs: string): boolean {
   return canRead(sb, abs) && !(sb.denyRead ?? []).some((d) => within(p, real(d)));
 }
 
+/** 只读挂载目录（含外部工程目录）内自动屏蔽的敏感凭据文件名（允许 .env.example / .sample / .template）。 */
+export function isSecretFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower === '.env') return true;
+  if (
+    lower.startsWith('.env.') &&
+    !lower.endsWith('.example') &&
+    !lower.endsWith('.sample') &&
+    !lower.endsWith('.template')
+  ) {
+    return true;
+  }
+  if (
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    lower === 'id_rsa' ||
+    lower === 'id_ed25519' ||
+    lower === '.netrc' ||
+    lower === '.git-credentials' ||
+    lower === 'credentials.json' ||
+    /^client_secret.*\.json$/.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** 能不能读：工作区之内，或某个只读目录 / 那个只读文件之内、又不在挡掉的位置（W11 §5）。 */
 export function canRead(sb: SandboxSpec, abs: string): boolean {
   const p = real(abs);
   if (inWorkdir(sb, p) || inWritable(sb, p)) return true;
+  if (isSecretFileName(basename(p))) return false;
   // 挡掉的位置在这个只读条目里面（如家目录下的 ~/.ssh、数据目录）才挡；只读条目本身在挡掉的位置里面
   // （学习对话的资料正文在数据目录里）照旧能读
   const deny = (sb.denyRead ?? []).map(real);

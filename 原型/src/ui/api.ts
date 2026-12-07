@@ -1,29 +1,33 @@
-// 与核心通话：登录页或旧的 ?token= 链接提供口令，浏览器记住后自动登录。
+// 与核心通话：登录页或 ?token= 链接提供口令，浏览器记住后自动登录。
 import type {
+  CreateThreadRequest,
+  CreateThreadResponse,
   ListProjectsResponse,
   ListSessionsResponse,
+  MaterialListResponse,
+  MineruTokenBody,
+  ProjectHomeResponse,
+  ProjectInstructionsResponse,
+  ProjectMaterialsResponse,
   ProjectResponse,
   RecordsResponse,
-  ServerEvent,
-  MaterialListResponse,
-  TocResponse,
-  SectionResponse,
-  SourceSearchResponse,
   ResolveCitationsResponse,
-  ProjectMaterialsResponse,
+  SectionResponse,
+  ServerEvent,
+  SessionSummary,
+  SourceSearchResponse,
+  TocResponse,
   UploadsResponse,
-  MineruTokenBody,
 } from '../shared/protocol.ts';
 import type {
-  EngineSettings,
   ConnectionInput,
   ConversationModelSettings,
+  EngineSettings,
   ModelSelection,
 } from '../shared/model-settings.ts';
 import type { MessageQuote } from '../shared/records.ts';
 import type { QuotaResponse, UsageResponse } from '../shared/usage.ts';
 import type { SidebarActionRequest, SidebarResponse } from '../shared/sidebar.ts';
-import type { ComponentActionRequest, ComponentErrorRequest } from '../shared/screen.ts';
 
 function token(): string {
   const fromUrl = new URLSearchParams(location.search).get('token');
@@ -31,13 +35,12 @@ function token(): string {
     try {
       localStorage.setItem('studium-token', fromUrl);
     } catch {
-      // 存不了（隐私窗口等）就只在这一页里有效
+      // 隐私窗口仅本页有效
     }
     history.replaceState(null, '', location.pathname + location.hash);
     return fromUrl;
   }
   try {
-    // 旧版存在 sessionStorage：同一标签页里升级后不用重新带口令
     return localStorage.getItem('studium-token') ?? sessionStorage.getItem('studium-token') ?? '';
   } catch {
     return '';
@@ -51,7 +54,6 @@ export function hasAccessToken(): boolean {
   return TOKEN !== '';
 }
 
-/** 单独验证口令，不读取项目，也不发模型消息。 */
 export async function checkAccessToken(value = TOKEN, signal?: AbortSignal): Promise<boolean> {
   const res = await fetch('/api/auth', {
     headers: { authorization: `Bearer ${value}` },
@@ -67,7 +69,7 @@ export function saveAccessToken(value: string): void {
   try {
     localStorage.setItem('studium-token', value);
   } catch {
-    // 浏览器不允许存储时仍可凭内存中的口令使用当前页面。
+    // 浏览器不允许存储时凭内存口令使用
   }
 }
 
@@ -75,13 +77,13 @@ function requireLogin(res: Response, usedToken: string): void {
   if (res.status === 401 && usedToken === TOKEN) window.dispatchEvent(new Event(ACCESS_DENIED));
 }
 
-/** 带口令调一个接口（练习等分出去的接口文件也用它）。 */
 export async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const usedToken = TOKEN;
   const headers = new Headers(init.headers);
   headers.set('authorization', `Bearer ${usedToken}`);
-  if (!headers.has('content-type') && !(init.body instanceof FormData))
+  if (!headers.has('content-type') && !(init.body instanceof FormData)) {
     headers.set('content-type', 'application/json');
+  }
   const res = await fetch(`/api${path}`, {
     ...init,
     headers,
@@ -92,14 +94,13 @@ export async function call<T>(path: string, init: RequestInit = {}): Promise<T> 
   return body;
 }
 
-/** img / iframe / 下载链接不能附加请求头，沿用核心的口令查询参数。path 相对 /api。 */
+/** img / 下载链接附加口令查询参数。path 相对 /api。 */
 export function authenticatedUrl(path: string): string {
   const url = new URL(`/api${path}`, window.location.origin);
   url.searchParams.set('token', TOKEN);
   return `${url.pathname}${url.search}`;
 }
 
-/** 查询串：值为空的参数不带。 */
 export function qs(params: Record<string, string | number | undefined>): string {
   const u = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined) u.set(k, String(v));
@@ -119,7 +120,6 @@ export function subscribeConnection(listener: () => void): () => void {
   return () => connectionListeners.delete(listener);
 }
 
-/** 重连和重新回到前台时，调用方从只读接口补齐视图。 */
 export function subscribeResync(listener: () => void): () => void {
   resyncListeners.add(listener);
   return () => resyncListeners.delete(listener);
@@ -156,7 +156,6 @@ function connect(): void {
   };
 }
 
-/** 手动重连也会在连接建立后补读，正在输入的草稿不受影响。 */
 export function retryConnection(): void {
   if (listeners.size > 0) connect();
 }
@@ -173,7 +172,6 @@ function foreground(): void {
 }
 
 function offline(): void {
-  // 短暂断网时浏览器可能仍把旧流标成 OPEN，恢复网络后不能复用这条连接。
   source?.close();
   setConnection('offline');
 }
@@ -204,7 +202,6 @@ export const api = {
       body: JSON.stringify({ selection, revision }),
     }),
   listSessions: () => call<ListSessionsResponse>('/sessions'),
-  // ── 额度与使用情况（W14） ──
   quota: () => call<QuotaResponse>('/quota'),
   usage: (projectId: string) => call<UsageResponse>(`/projects/${projectId}/usage`),
   projects: () => call<ListProjectsResponse>('/projects'),
@@ -213,53 +210,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(title !== undefined ? { title } : {}),
     }),
-  // ── 左栏：置顶、从列表删掉（只藏起来）、改名 ──
+  projectHome: (projectId: string) =>
+    call<ProjectHomeResponse>(`/projects/${encodeURIComponent(projectId)}/home`),
+  globalInstructions: () => call<ProjectInstructionsResponse>('/global-instructions'),
+  saveGlobalInstructions: (text: string, expectedLine?: number) =>
+    call<ProjectInstructionsResponse>('/global-instructions', {
+      method: 'PUT',
+      body: JSON.stringify({
+        text,
+        ...(expectedLine !== undefined ? { expectedLine } : {}),
+      }),
+    }),
+  createThread: (req: CreateThreadRequest) =>
+    call<CreateThreadResponse>('/threads', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  assignThread: (sessionId: string, projectId: string) =>
+    call<{ session: SessionSummary }>(`/sessions/${encodeURIComponent(sessionId)}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({ projectId }),
+    }),
+  undoInstructions: (sessionId: string, line: number) =>
+    call<{ scope: 'global' | 'project'; instructions: ProjectInstructionsResponse }>(
+      `/sessions/${encodeURIComponent(sessionId)}/undo-instructions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ line }),
+      },
+    ),
   sidebar: () => call<SidebarResponse>('/sidebar'),
   sidebarAct: (req: SidebarActionRequest) =>
     call<SidebarResponse>('/sidebar', { method: 'POST', body: JSON.stringify(req) }),
-  /** from：只要这一行起（含）的记录（正本只追加，手上已有的不用再拿）。 */
   records: (id: string, signal?: AbortSignal, from?: number) =>
     call<RecordsResponse>(
       `/sessions/${id}/records${from !== undefined && from > 1 ? `?from=${String(from)}` : ''}`,
       signal !== undefined ? { signal } : {},
     ),
-  /** 生成中途停止（W12 §4.4）。 */
   stop: (id: string) => call<object>(`/sessions/${id}/stop`, { method: 'POST', body: '{}' }),
-  /** 停下后改自己刚发的那句、重新生成（W12 §4.4）。 */
   editLast: (id: string, text: string) =>
     call<object>(`/sessions/${id}/edit`, { method: 'POST', body: JSON.stringify({ text }) }),
-  /** 学习者结束一个讨论串（W19，只是收起，说话就重开）。 */
-  endThread: (id: string) => call<object>(`/sessions/${id}/end`, { method: 'POST', body: '{}' }),
-  /** 删一个讨论串（W12 §4.3）。 */
   deleteThread: (id: string) =>
     call<object>(`/sessions/${id}/delete`, { method: 'POST', body: '{}' }),
-  // ── 学习页：组件（会话/学习对话.md §11） ──
-  screenAction: (loopId: string, body: ComponentActionRequest) =>
-    call<object>(`/sessions/${loopId}/screens/action`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  screenError: (loopId: string, body: ComponentErrorRequest) =>
-    call<object>(`/sessions/${loopId}/screens/error`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  // ── 标准学习环境（W23） ──
-  /** 页面小窗的地址前缀（带钥），后接 now/ 或 at-行号/ 再接路径。 */
-  pageBase: (loopId: string) => call<{ base: string }>(`/sessions/${loopId}/page`),
-  /** 页面改动在这个浏览器里应用了没有：先说收到，应用完交报错（页面工具写进结果）。 */
-  pageApplied: (loopId: string, body: { line: number; received?: true; errors?: string[] }) =>
-    call<object>(`/sessions/${loopId}/screens/applied`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  send: (
-    id: string,
-    text: string,
-    /** 竖流学习页：选中页面上几处再说的（10-29 #74；11-05 #92 起可多处）。 */
-    quotes?: MessageQuote[],
-    images?: string[],
-  ) =>
+  send: (id: string, text: string, quotes?: MessageQuote[], images?: string[]) =>
     call<object>(`/sessions/${id}/messages`, {
       method: 'POST',
       body: JSON.stringify({
@@ -268,21 +261,17 @@ export const api = {
         ...(images !== undefined && images.length > 0 ? { images } : {}),
       }),
     }),
-  // ── 设置：新开的学习用哪种学习页（10-29 #74）──
   mineruToken: () => call<MineruTokenBody>('/settings/mineru-token'),
   setMineruToken: (token: string) =>
     call<MineruTokenBody>('/settings/mineru-token', {
       method: 'PUT',
       body: JSON.stringify({ token }),
     }),
-  // ── 原文与出处 ──
-  /** 各项目的资料；给了项目就标出哪些是这个项目的。 */
   materialList: (project?: string) =>
     call<MaterialListResponse>(`/sources/materials?${qs({ project })}`),
   toc: (material: string) => call<TocResponse>(`/sources/toc?${qs({ material })}`),
   section: (material: string, file: string, from?: number) =>
     call<SectionResponse>(`/sources/section?${qs({ material, file, from })}`),
-  /** 给了项目：默认只搜本项目资料；all = 查全部项目的。 */
   search: (q: string, material?: string, limit?: number, project?: string, all?: boolean) =>
     call<SourceSearchResponse>(
       `/sources/search?${qs({ q, material, limit, project, all: all === true ? 1 : undefined })}`,
@@ -292,11 +281,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text }),
     }),
-  // ── 资料范围：项目资料 ──
   materials: (projectId: string) =>
     call<ProjectMaterialsResponse>(`/projects/${projectId}/materials`),
-  // ── 导入入口（工单 W9、W11）：上传、改判、改归属、重试、删、外部导入、项目说明 ──
-  /** 上传一批文件（文件夹按相对路径传）；核心收下后分流，回这次每份分到了哪。 */
   upload: async (projectId: string, files: { file: File; path: string }[]) => {
     const form = new FormData();
     for (const f of files) form.append('files', f.file, f.file.name);
@@ -317,14 +303,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ upload, file, to }),
     }),
-  /** 改一份资料归谁（W11 §2）：回本项目上传的现状。 */
   setMaterialOwner: (projectId: string, material: string, owner: 'learner' | 'project') =>
     call<UploadsResponse>(
       `/projects/${projectId}/materials/${encodeURIComponent(material)}/owner`,
       { method: 'POST', body: JSON.stringify({ owner }) },
     ),
-  // ── 学过的记录 ──
-  /** 订阅事件：整页共用一条事件连接（浏览器对同一地址的长连接数有限），最后一个退订时关掉。 */
   events(onEvent: (e: ServerEvent) => void): () => void {
     listeners.add(onEvent);
     if (source === undefined) {

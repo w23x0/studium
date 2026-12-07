@@ -1,4 +1,4 @@
-// 新建项目（版式照 T3 Code 新对话的大标题 + 输入卡片）：项目名由学习者自己起；想学什么可以先写一句，作为项目对话的第一句发出，然后进项目对话接着谈。
+// 新建项目：起好项目名；若同时写了第一个问题，直接在该项目下开启首条通用学习讨论串。
 import { useState, type ReactNode } from 'react';
 import { ArrowUpIcon, LoaderCircleIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ const S = W.sidebar;
 
 export function NewProject(props: {
   header: ReactNode;
-  onCreated: (mainSessionId: string) => void;
+  onCreated: (mainSessionId: string, firstThreadId?: string) => void;
   onError: (e: unknown) => void;
 }) {
   const [name, setName] = useState('');
@@ -23,15 +23,16 @@ export function NewProject(props: {
     api
       .createProject(n)
       .then(async (r) => {
-        // 项目已经建好：第一句没发出去也进项目对话（报错），不留在这页让人再点一次又建一个
+        let firstThreadId: string | undefined;
         if (t !== '') {
           try {
-            await api.send(r.mainSessionId, t);
+            const created = await api.createThread({ projectId: r.mainSessionId, text: t });
+            firstThreadId = created.session.sessionId;
           } catch (e) {
             props.onError(e);
           }
         }
-        props.onCreated(r.mainSessionId);
+        props.onCreated(r.mainSessionId, firstThreadId);
       })
       .catch((e: unknown) => {
         setBusy(false);
@@ -50,11 +51,9 @@ export function NewProject(props: {
           }}
         >
           <div className="flex flex-col items-center gap-2 text-center">
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">
-              想学点什么？
-            </h2>
+            <h2 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">新建项目</h2>
             <p className="text-muted-foreground text-sm">
-              给项目起个名字；想学的东西可以先写一句，作为项目对话的第一句发出去。
+              给项目起个名字；若已有具体问题，可直接写在下面立即开启第一条讨论串（也可留空先进项目主页配置资料与工程目录）。
             </p>
           </div>
           <div className="composer-surface flex flex-col">
@@ -72,7 +71,7 @@ export function NewProject(props: {
               aria-label={S.newAsk}
               data-testid="new-project-input"
               rows={3}
-              placeholder={S.newPlaceholder}
+              placeholder="第一个问题（可选，留空直接进入项目主页）…"
               className="placeholder:text-muted-foreground/70 max-h-60 min-h-20 w-full resize-none bg-transparent px-3.5 pt-2.5 text-[0.9375rem] leading-6 outline-none"
               value={text}
               onChange={(e) => setText(e.target.value)}

@@ -19,7 +19,7 @@ import { freshMaterialId, originalFingerprint } from '../knowledge/materials.ts'
 import { isNotFound } from './session-log.ts';
 
 /** 当前数据目录的版本（`原型/README.md`「存放处」）；单子与记录的形状变了就加一，同时在 MIGRATIONS 里写迁移。 */
-export const DATA_VERSION = '4';
+export const DATA_VERSION = '5';
 
 /**
  * 数据迁移：键 = 旧版本，值 = 把目录从这一版改到下一版（版本号加一）。
@@ -27,7 +27,17 @@ export const DATA_VERSION = '4';
  */
 const MIGRATIONS: Record<string, (root: string) => Promise<void>> = {
   '3': mergeMaterialsAndImports,
+  '4': prepareLinearArchitectureDirs,
 };
+
+/**
+ * 4 → 5（2026-12-07 深入 1–4 落地）：
+ * - 历史 `main` 与旧 `loop` 正本文件逐字节原样保留（不改写任何旧行）；
+ * - 准备轮次冻结图片快照目录 `snapshots/` 与全局删除/说明存储底座。
+ */
+async function prepareLinearArchitectureDirs(root: string): Promise<void> {
+  await mkdir(join(root, 'snapshots'), { recursive: true });
+}
 
 /**
  * 3 → 4（W11，记录/资料.md「存在一处、按归属读」）：资料与外部导入并成一处 `<数据>/资料/<资料 id>/`。

@@ -3,6 +3,8 @@ import type { ProjectInstructionsResponse } from '../../../shared/protocol.ts';
 import { api, subscribeResync } from '../../api.ts';
 import { projectApi } from '../../api-project.ts';
 
+export const GLOBAL_SCOPE_KEY = '__global__';
+
 interface Draft {
   text: string;
   baseText: string;
@@ -13,12 +15,12 @@ interface Editor extends Draft {
   restored: boolean;
 }
 const drafts = new Map<string, Draft>();
-const storageKey = (project: string) => `studium-instructions-draft:${project}`;
-const revision = (current: ProjectInstructionsResponse) => current.history.at(-1)?.line ?? 0;
+const storageKey = (scope: string) => `studium-instructions-draft:${scope}`;
+const revision = (current: ProjectInstructionsResponse) => current.rev;
 
-function readDraft(project: string): Draft | undefined {
+function readDraft(scope: string): Draft | undefined {
   try {
-    const stored = sessionStorage.getItem(storageKey(project));
+    const stored = sessionStorage.getItem(storageKey(scope));
     if (stored !== null) {
       const value: unknown = JSON.parse(stored);
       if (
@@ -36,25 +38,26 @@ function readDraft(project: string): Draft | undefined {
       }
     }
   } catch {
-    // 隐私模式或旧的损坏草稿：仍可用当前标签页内存里的草稿，不影响编辑。
+    // 忽略损坏草稿
   }
-  return drafts.get(project);
+  return drafts.get(scope);
 }
 
-function keepDraft(project: string, draft: Draft | undefined): void {
-  if (draft === undefined) drafts.delete(project);
-  else drafts.set(project, draft);
+function keepDraft(scope: string, draft: Draft | undefined): void {
+  if (draft === undefined) drafts.delete(scope);
+  else drafts.set(scope, draft);
   try {
-    if (draft === undefined) sessionStorage.removeItem(storageKey(project));
-    else sessionStorage.setItem(storageKey(project), JSON.stringify(draft));
+    if (draft === undefined) sessionStorage.removeItem(storageKey(scope));
+    else sessionStorage.setItem(storageKey(scope), JSON.stringify(draft));
   } catch {
-    // 浏览器禁用了存储时，页面切换仍由上面的内存副本保留；不能保证关闭标签后恢复。
+    // 隐私模式凭内存保留
   }
 }
 
-export function useInstructions(projectId: string) {
+export function useInstructions(scopeKey: string) {
+  const isGlobal = scopeKey === GLOBAL_SCOPE_KEY;
   const [editor, setEditor] = useState<Editor>(() => {
-    const saved = readDraft(projectId);
+    const saved = readDraft(scopeKey);
     return saved === undefined
       ? { text: '', baseText: '', baseLine: 0, restored: false }
       : { ...saved, restored: true };
@@ -68,12 +71,14 @@ export function useInstructions(projectId: string) {
     const request = ++sequence.current;
     setLoading(true);
     try {
-      const current = await projectApi.instructions(projectId);
+      const current = isGlobal
+        ? await api.globalInstructions()
+        : await projectApi.instructions(scopeKey);
       if (request !== sequence.current) return;
       setEditor((previous) => {
         const untouched = previous.text.trim() === previous.baseText;
         const same = previous.text.trim() === current.text;
-        if (untouched || same)
+        if (untouched || same) {
           return {
             current,
             text: current.text,
@@ -81,6 +86,7 @@ export function useInstructions(projectId: string) {
             baseLine: revision(current),
             restored: false,
           };
+        }
         return { ...previous, current };
       });
       setError('');
@@ -89,19 +95,23 @@ export function useInstructions(projectId: string) {
     } finally {
       if (request === sequence.current) setLoading(false);
     }
-  }, [projectId]);
+  }, [scopeKey, isGlobal]);
+
   useEffect(() => {
     void reload();
     const resync = subscribeResync(() => {
       void reload();
     });
     const stop = api.events((event) => {
+      if (isGlobal && event.type === 'global_instructions') void reload();
       if (
+        !isGlobal &&
         event.type === 'record' &&
-        event.sessionId === projectId &&
+        event.sessionId === scopeKey &&
         event.record.type === 'project_instructions'
-      )
+      ) {
         void reload();
+      }
     });
     const visible = () => {
       if (!document.hidden) void reload();
@@ -115,7 +125,8 @@ export function useInstructions(projectId: string) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [projectId, reload]);
+  }, [scopeKey, isGlobal, reload]);
+
   const dirty = editor.text.trim() !== editor.baseText;
   const conflict =
     editor.current !== undefined &&
@@ -124,17 +135,17 @@ export function useInstructions(projectId: string) {
   useEffect(() => {
     if (editor.current === undefined) return;
     keepDraft(
-      projectId,
+      scopeKey,
       dirty || conflict
         ? { text: editor.text, baseText: editor.baseText, baseLine: editor.baseLine }
         : undefined,
     );
-  }, [projectId, editor, dirty, conflict]);
+  }, [scopeKey, editor, dirty, conflict]);
+
   const edit = (text: string) => {
     setSaved(false);
     setEditor((previous) => ({ ...previous, text }));
   };
-  /** 只换编辑器内容，不写到服务器；历史版本也从当前版本继续产生新的一版。 */
   const useText = (text: string) => {
     setSaved(false);
     setEditor((previous) =>
@@ -156,7 +167,9 @@ export function useInstructions(projectId: string) {
     setSaving(true);
     setError('');
     try {
-      const current = await projectApi.saveInstructions(projectId, submitted, editor.baseLine);
+      const current = isGlobal
+        ? await api.saveGlobalInstructions(submitted, editor.baseLine)
+        : await projectApi.saveInstructions(scopeKey, submitted, editor.baseLine);
       sequence.current++;
       setLoading(false);
       setEditor((previous) => ({

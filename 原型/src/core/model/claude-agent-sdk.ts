@@ -4,7 +4,9 @@ import type { ApiConnection } from './api-connection.ts';
 // 按 04-实现选型：关掉内置工具、不读 CLAUDE.md 与设置、用我们自己的系统提示；
 // 登录走产品负责人本机的 Claude 订阅（先在本机用 `claude` 登录一次）。
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   createSdkMcpServer,
   query,
@@ -155,7 +157,7 @@ export function sdkOptionsFor(spec: ConversationSpec, o: ClaudeAgentSdkOptions):
           },
         }
       : {}),
-    env: claudeEnv(o.api),
+    env: claudeEnv(o.api, sb),
   };
 }
 
@@ -975,13 +977,26 @@ function failReason(msg: { subtype: string; errors?: string[] }): string {
   return `Agent SDK 本轮失败：${msg.subtype}${detail}`;
 }
 
-function claudeEnv(api: ApiConnection | undefined): Record<string, string> {
+/** 离线科学绘图虚拟环境（matplotlib / numpy / scipy / sympy）。 */
+const PYTHON_VENV_BIN = resolve(dirname(fileURLToPath(import.meta.url)), '../../../.venv/bin');
+
+function claudeEnv(api: ApiConnection | undefined, sb?: SandboxSpec): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(cleanEnv()).filter(
       ([name]) =>
         api === undefined || !/^(ANTHROPIC_|CLAUDE_CODE_OAUTH_|CLAUDE_CODE_USE_)/.test(name),
     ),
   );
+  if (existsSync(PYTHON_VENV_BIN)) {
+    env.PATH =
+      env.PATH !== undefined && env.PATH !== ''
+        ? `${PYTHON_VENV_BIN}:${env.PATH}`
+        : PYTHON_VENV_BIN;
+  }
+  if (sb !== undefined) {
+    env.MPLBACKEND = 'Agg';
+    env.MPLCONFIGDIR = join(sb.workdir, '.matplotlib');
+  }
   if (api !== undefined) {
     env.ANTHROPIC_BASE_URL = api.baseUrl;
     env.ANTHROPIC_API_KEY = api.apiKey;
