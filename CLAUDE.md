@@ -1,3 +1,3 @@
 # Studium
 
-Studium 是一个供个人自学大学数理与工程的系统。项目目录见 [README.md](README.md)。
+Studium 是一个用 AI 学习的系统，还在设计中。项目目录见 [README.md](README.md)。
