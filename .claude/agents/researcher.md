@@ -1,6 +1,6 @@
 ---
 name: researcher
-description: 联网调研与源码核对的子代理（Sonnet 5.5 · high）。用于 agent 框架学习等需要读讲解文章、找一手来源、到源码里核对说法的任务；只读，不改仓库。
+description: 联网调研与源码核对的子代理（Sonnet 5.5 · high）。用于需要读讲解文章、找一手来源、到源码里核对说法的任务；只读，不改仓库。
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 model: claude-sonnet-5-5
 effort: high
